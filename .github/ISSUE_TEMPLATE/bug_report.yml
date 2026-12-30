@@ -1,0 +1,23 @@
+name: Bug / Landmark Feedback
+description: Report a rendering issue, broken interaction, or campus landmark suggestion
+title: "[Feedback]: "
+labels: ["triage"]
+body:
+  - type: textarea
+    id: desc
+    attributes:
+      label: Description / 问题描述或地标建议
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device & Browser / 设备与浏览器
+      options:
+        - Windows (Chrome / Edge)
+        - macOS (Safari / Chrome)
+        - iOS Safari / PWA
+        - Android Chrome / WeChat
+        - Linux
+    validations:
+      required: true

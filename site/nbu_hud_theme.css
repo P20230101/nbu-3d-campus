@@ -1,0 +1,282 @@
+/* nbu_hud_theme.css — 统一日/黄昏/烟雨/夜景 HUD 主题、响应式防溢出、弹窗互斥与双模视觉对齐 */
+
+/* 1. 开屏与通用焦点降噪（鼠标点击不留丑框，键盘 Tab 保留清晰无障碍焦点，覆盖 button 与 a） */
+button:focus:not(:focus-visible), a:focus:not(:focus-visible) { outline: none; }
+a:focus-visible { outline: 2px solid var(--pink, var(--mint-dark, #047857)); outline-offset: 2px; }
+html[data-theme="vice"] .btn-play { background: linear-gradient(115deg, #be123c, #d91b4c 54%, #b45309) !important; }
+html[data-theme="cozy"] .btn-play { background: linear-gradient(115deg, #047857, #065f46) !important; }
+html[data-theme="vice"] #load-txt { color: #475569 !important; }
+.splash-sub { text-wrap: balance; }
+#gta-splash .splash-progress {
+  margin-top: 10px; font-size: 12px; font-weight: 600; color: var(--sub, #475569);
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 18px;
+}
+#gta-splash .splash-progress i {
+  width: 7px; height: 7px; border-radius: 50%; background: #10b981; display: inline-block;
+}
+#gta-splash .splash-progress.loading i { background: #f59e0b; animation: nbuPulseDot 1.1s ease-in-out infinite; }
+@keyframes nbuPulseDot { 0%,100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.15); } }
+
+/* Loading 遮罩保持品牌质感（杜绝秒点进入后白屏闪切） */
+html[data-theme="vice"] #loading {
+  background: linear-gradient(108deg, rgba(255,251,246,0.92), rgba(255,245,235,0.82)), url('assets/share_cover.jpg') center/cover no-repeat;
+}
+html[data-theme="cozy"] #loading {
+  background: linear-gradient(108deg, rgba(236,253,245,0.94), rgba(220,252,231,0.84)), url('assets/share_cover.jpg') center/cover no-repeat;
+}
+
+/* 2. 顶部栏防挤压与静音激活态 */
+.brand { white-space: nowrap; flex-shrink: 0; }
+#hud-top { gap: 8px; }
+#hud-top > .hud-pill:last-child {
+  max-width: calc(100vw - 124px); overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+}
+#hud-top > .hud-pill:last-child::-webkit-scrollbar { display: none; }
+#btn-mute.muted-on { background: rgba(239, 68, 68, 0.16); color: #dc2626; }
+body.night-mode #btn-mute.muted-on { background: rgba(248, 113, 113, 0.24); color: #fca5a5; }
+
+/* 3. 校区筛选标签单行紧凑横滑（彻底根治“东校区”孤立折行） */
+#gta-map .mp-cats, #nbu-tp-pop .mp-cats {
+  display: flex !important; flex-wrap: nowrap !important; overflow-x: auto; scrollbar-width: none; gap: 5px;
+}
+#gta-map .mp-cats::-webkit-scrollbar, #nbu-tp-pop .mp-cats::-webkit-scrollbar { display: none; }
+#gta-map .mp-cat, #nbu-tp-pop .mp-cat { flex-shrink: 0; white-space: nowrap; }
+
+/* 4. 极简新手键位提示胶囊（进场展示、开始探索后自动淡出，不抢画面） */
+#walk-hint.nbu-ftue-hint {
+  position: fixed; bottom: max(18px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+  z-index: 16; display: inline-flex; align-items: center; gap: 10px; max-width: min(92vw, 760px);
+  padding: 7px 14px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap;
+  background: var(--bg, rgba(255,252,248,0.9)); color: var(--fg, #0f172a);
+  border: 1px solid rgba(255,255,255,0.82); backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px rgba(15,23,42,0.12); pointer-events: auto;
+  transition: opacity .45s ease, transform .45s ease;
+}
+#walk-hint.nbu-ftue-hint.faded { opacity: 0.22; }
+#walk-hint.nbu-ftue-hint.faded:hover { opacity: 0.96; }
+#walk-hint.nbu-ftue-hint.dismissed { opacity: 0; pointer-events: none; transform: translate(-50%, 8px); }
+body:is(.in-vehicle, .in-interior, .missile-mode) #walk-hint.nbu-ftue-hint { display: none !important; }
+#walk-hint.nbu-ftue-hint kbd {
+  display: inline-block; padding: 1px 6px; border-radius: 5px; font: 700 11px/1.4 ui-monospace, "Segoe UI", monospace;
+  background: rgba(15,23,42,0.08); border: 1px solid rgba(15,23,42,0.12); color: inherit;
+}
+#walk-hint.nbu-ftue-hint .wh-close {
+  border: none; background: transparent; color: inherit; opacity: 0.55; padding: 0 2px; font-size: 13px; line-height: 1;
+}
+#walk-hint.nbu-ftue-hint .wh-close:hover { opacity: 1; }
+#stamp-toast.clickable { pointer-events: auto; cursor: pointer; }
+#stamp-toast.clickable:hover { filter: brightness(1.04); }
+
+/* 5. 顶中上下文条防叠撞（武器条 + 竞速条错开） */
+body.missile-mode #vice-race-hud { top: calc(env(safe-area-inset-top, 0px) + 112px) !important; }
+
+/* 6. gta6.html 对话框内部样式补齐 */
+html[data-theme="vice"] #npc-dialog > div { flex: 1; min-width: 0; }
+html[data-theme="vice"] #dlg-name {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 13px; font-weight: 800; color: var(--pink, #d91b4c); margin-bottom: 6px;
+}
+html[data-theme="vice"] #dlg-text { font-size: 14px; line-height: 1.55; color: var(--fg, #0f172a); margin-bottom: 10px; }
+html[data-theme="vice"] #dlg-choices { display: flex; flex-wrap: wrap; gap: 7px; }
+html[data-theme="vice"] .dlg-btn {
+  border: none; background: var(--pink, #d91b4c); color: #fff; padding: 6px 13px;
+  border-radius: 999px; font-size: 12.5px; font-weight: 700; transition: filter .15s ease;
+}
+html[data-theme="vice"] .dlg-btn.secondary { background: rgba(15,23,42,0.09); color: #1e293b; }
+html[data-theme="vice"] .dlg-btn:hover { filter: brightness(1.06); }
+
+/* 7. 奶蛙宁大（cozy）完整主题变量桥接 + 图鉴/地铁/拍照/展开详情统一 */
+html[data-theme="cozy"] {
+  --nbu-red: #047857; --nbu-red-soft: rgba(4, 120, 87, 0.12);
+  --dialog-bg: rgba(255, 255, 255, 0.97); --card-bg: #ffffff;
+  --text-main: #0f2922; --text-sub: #47695e; --dlg-sec-bg: rgba(15, 41, 34, 0.08);
+  --card-border: rgba(4, 120, 87, 0.18); --divider: rgba(15, 41, 34, 0.12);
+}
+html[data-theme="cozy"] #nbu-nai-atlas .na-tab.active,
+html[data-theme="cozy"] #nbu-nai-atlas .na-abtn.p,
+html[data-theme="cozy"] #nbu-nai-atlas .na-abtn.l,
+html[data-theme="cozy"] #nbu-nai-atlas .na-qbtn.hot,
+html[data-theme="cozy"] #nbu-nai-atlas .na-qbtn.bgm.on,
+html[data-theme="cozy"] #nbu-nai-dlg [data-act="play"],
+html[data-theme="cozy"] #nbu-ps-studio .ps-pill.on,
+html[data-theme="cozy"] #nbu-ps-acts button.pri,
+html[data-theme="cozy"] .nbu-tbtn.on,
+html[data-theme="cozy"] .nbu-tbtn.hot,
+html[data-theme="cozy"] .nbu-upill.on {
+  background: #047857 !important; border-color: #065f46 !important; color: #ffffff !important;
+}
+html[data-theme="cozy"] #nbu-ps-shutter {
+  background: linear-gradient(115deg, #047857, #065f46) !important;
+  box-shadow: 0 6px 20px rgba(4, 120, 87, 0.36) !important;
+}
+html[data-theme="cozy"] #nbu-metro-prompt,
+html[data-theme="cozy"] #nbu-metro-hud {
+  background: rgba(6, 78, 59, 0.92) !important; border-color: rgba(52, 211, 153, 0.65) !important;
+}
+html[data-theme="cozy"] #nbu-metro-prompt:hover { background: #047857 !important; }
+html[data-theme="cozy"] #nbu-metro-hud .mb.exit { background: #059669 !important; border-color: #6ee7b7 !important; }
+html[data-theme="cozy"] .tp-item:hover { background: #ecfdf5 !important; }
+html[data-theme="cozy"] #nbu-nr-prompt { background: rgba(6, 95, 70, 0.94) !important; border-color: rgba(110, 231, 183, 0.5) !important; }
+
+/* 图鉴技能徽章日间高对比度 + 卡片点击展开完整简介与经典台词 */
+#nbu-nai-atlas .na-skill-pill { color: #92400e !important; background: rgba(245, 158, 11, 0.14) !important; }
+#nbu-nai-atlas .na-bio-wrap { display: flex; flex-direction: column; gap: 4px; }
+#nbu-nai-atlas .na-more-info { display: none; font-size: 12px; color: var(--text-sub, #475569); font-style: italic; line-height: 1.5; }
+#nbu-nai-atlas .na-card.expanded .na-bio { -webkit-line-clamp: unset !important; display: block !important; overflow: visible !important; }
+#nbu-nai-atlas .na-card.expanded .na-more-info { display: block; }
+#nbu-nai-atlas .na-exp {
+  align-self: flex-start; border: none; background: transparent; padding: 2px 0;
+  font-size: 11.5px; font-weight: 700; color: var(--nbu-red, #047857); text-decoration: underline;
+}
+
+/* 拍照工坊窄屏网格排布（永不横向裁切比例与天气按钮） */
+#nbu-ps-fmt { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: visible !important; }
+#nbu-ps-weather { display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: visible !important; }
+#nbu-ps-fmt .ps-pill, #nbu-ps-weather .ps-pill { text-align: center; padding: 7px 6px !important; }
+#nbu-ps-tag { flex-wrap: wrap; }
+
+/* 8. 传送瞬间柔和过渡遮罩 */
+#nbu-tp-flash {
+  position: fixed; inset: 0; z-index: 45; pointer-events: none; opacity: 0;
+  background: radial-gradient(circle at center, rgba(255,255,255,0.42), rgba(255,255,255,0.16));
+  transition: opacity .16s ease;
+}
+body.night-mode #nbu-tp-flash {
+  background: radial-gradient(circle at center, rgba(15,23,42,0.58), rgba(2,6,23,0.34));
+}
+#nbu-tp-flash.show { opacity: 1; }
+
+/* 9. 夜景 / 黄昏 / 烟雨 全套暗色磨砂玻璃主题（根治夜景刺眼白板！） */
+html[data-weather="dusk"] { --bg: rgba(255, 246, 236, 0.88); }
+html[data-weather="rain"] { --bg: rgba(238, 244, 250, 0.88); }
+
+body.night-mode {
+  --bg: rgba(13, 21, 38, 0.84);
+  --panel: #0f172a;
+  --border: rgba(148, 163, 184, 0.24);
+  --fg: #f1f5f9;
+  --sub: #94a3b8;
+  --ink: #f1f5f9;
+  --dialog-bg: rgba(15, 23, 42, 0.96);
+  --card-bg: rgba(30, 41, 59, 0.92);
+  --text-main: #f1f5f9;
+  --text-sub: #94a3b8;
+  --card-border: rgba(148, 163, 184, 0.24);
+  --divider: rgba(148, 163, 184, 0.18);
+  --dlg-sec-bg: rgba(148, 163, 184, 0.20);
+  --shadow: 0 12px 34px rgba(2, 6, 23, 0.55);
+}
+body.night-mode #nbu-nai-atlas .na-skill-pill { color: #fde68a !important; background: rgba(251, 191, 36, 0.16) !important; }
+body.night-mode #nbu-nai-atlas .na-exp { color: #34d399; }
+body.night-mode #nbu-nai-dlg { background: rgba(15, 23, 42, 0.95) !important; color: #f1f5f9 !important; border-color: rgba(148, 163, 184, 0.28) !important; }
+body.night-mode .hud-pill,
+body.night-mode #minimap-wrap,
+body.night-mode #drive-hud,
+body.night-mode #missile-hud,
+body.night-mode #interior-hud,
+body.night-mode #walk-hint.nbu-ftue-hint,
+body.night-mode #stamp-toast {
+  background: rgba(13, 21, 38, 0.86) !important;
+  border-color: rgba(148, 163, 184, 0.24) !important;
+  color: #f1f5f9 !important;
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.52) !important;
+}
+body.night-mode .brand { color: #f8fafc !important; }
+body.night-mode .mode-btn { color: #e2e8f0 !important; }
+body.night-mode .mode-btn:hover { background: rgba(255, 255, 255, 0.11) !important; color: #fff !important; }
+body.night-mode .mode-btn.active { color: #fff !important; }
+body.night-mode .meter-col span, body.night-mode #drive-hint { color: #cbd5e1 !important; }
+body.night-mode .pill-ctl { background: rgba(30, 41, 59, 0.9); color: #f1f5f9; border-color: rgba(148, 163, 184, 0.28); }
+body.night-mode #walk-hint.nbu-ftue-hint kbd { background: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.18); }
+body.night-mode #fpv-dot { background: #f8fafc; border-color: rgba(15, 23, 42, 0.85); box-shadow: 0 0 6px rgba(56, 189, 248, 0.65); }
+body.night-mode #npc-prompt { background: rgba(15, 23, 42, 0.92); color: #f8fafc; }
+body.night-mode #npc-dialog {
+  background: rgba(15, 23, 42, 0.94) !important; color: #f1f5f9 !important;
+  border-color: rgba(148, 163, 184, 0.30) !important;
+}
+body.night-mode #dlg-text { color: #e2e8f0 !important; }
+body.night-mode .dlg-btn.secondary { background: rgba(148, 163, 184, 0.22) !important; color: #f1f5f9 !important; }
+body.night-mode #nbu-weapon-pill { background: rgba(13, 21, 38, 0.88) !important; color: #f1f5f9 !important; border-color: rgba(148,163,184,0.28) !important; }
+body.night-mode #nbu-wanted-strip { background: rgba(13, 21, 38, 0.88) !important; color: #fbbf24 !important; }
+body.night-mode #passed { background: linear-gradient(90deg, transparent, rgba(13,21,38,0.92) 28% 72%, transparent) !important; color: #fbbf24 !important; }
+body.night-mode #passed small { color: #f8fafc !important; }
+
+/* 夜景下 手机 / 全屏地图 / 快速传送 / 导航条 / 区域横幅 / 竞速条 全面暗色玻璃化 */
+body.night-mode #gta-phone,
+body.night-mode #nbu-tp-pop,
+body.night-mode #nav-banner,
+body.night-mode #zone-banner,
+body.night-mode #vice-race-hud {
+  background: rgba(13, 21, 38, 0.92) !important;
+  color: #f1f5f9 !important;
+  border-color: rgba(148, 163, 184, 0.26) !important;
+  box-shadow: 0 18px 46px rgba(2, 6, 23, 0.62) !important;
+}
+body.night-mode #gta-map { background: rgba(9, 14, 28, 0.95) !important; color: #f1f5f9 !important; }
+body.night-mode .mp-side { background: rgba(15, 23, 42, 0.96) !important; border-color: rgba(148, 163, 184, 0.2) !important; }
+body.night-mode .ph-top, body.night-mode .ph-head, body.night-mode .tp-head, body.night-mode .mp-title, body.night-mode .mp-bar {
+  border-color: rgba(148, 163, 184, 0.18) !important; color: #f8fafc !important;
+}
+body.night-mode .mp-bar { background: rgba(13, 21, 38, 0.90) !important; }
+body.night-mode .ph-item, body.night-mode .ph-msg-box, body.night-mode .mp-loc, body.night-mode .tp-item {
+  background: rgba(30, 41, 59, 0.84) !important; color: #f1f5f9 !important; border-color: rgba(148, 163, 184, 0.2) !important;
+}
+body.night-mode .ph-item:hover, body.night-mode .mp-loc:hover, body.night-mode .tp-item:hover {
+  background: rgba(51, 65, 85, 0.92) !important;
+}
+body.night-mode .mp-loc.active {
+  background: rgba(244, 63, 94, 0.20) !important; border-color: rgba(244, 63, 94, 0.55) !important;
+}
+html[data-theme="cozy"] body.night-mode .mp-loc.active {
+  background: rgba(16, 185, 129, 0.22) !important; border-color: rgba(16, 185, 129, 0.55) !important;
+}
+body.night-mode .ph-prev, body.night-mode .mp-loc small, body.night-mode .tp-item small, body.night-mode .nav-s {
+  color: #94a3b8 !important;
+}
+body.night-mode .mp-search, body.night-mode .mp-seg, body.night-mode .mp-seg button, body.night-mode .mp-cat, body.night-mode .ph-close, body.night-mode .ph-cta.sec, body.night-mode .mp-tp-btn.sec {
+  background: rgba(30, 41, 59, 0.92) !important; color: #e2e8f0 !important; border-color: rgba(148, 163, 184, 0.24) !important;
+}
+body.night-mode .mp-seg button.active, body.night-mode .mp-cat.active {
+  background: #f43f5e !important; color: #fff !important; border-color: transparent !important;
+}
+html[data-theme="cozy"] body.night-mode .mp-seg button.active,
+html[data-theme="cozy"] body.night-mode .mp-cat.active {
+  background: #10b981 !important;
+}
+body.night-mode .mp-zoom-ctl button {
+  background: rgba(15, 23, 42, 0.9) !important; color: #f1f5f9 !important; border-color: rgba(148, 163, 184, 0.28) !important;
+}
+body.night-mode #vice-race-hud span:first-child { color: #f8fafc !important; }
+body.night-mode .mp-canvas-wrap { background: #0b1324 !important; }
+
+/* 10. 拍照模式 & 纯净模式（H 键）统一隐藏所有新浮层 */
+body.nbu-photo-mode :is(#gta-phone, #gta-map, #nbu-tp-pop, #nav-banner, #zone-banner, #vice-race-hud, #walk-hint, #stamp-toast),
+body.nbu-clean-hud :is(#gta-phone, #gta-map, #nbu-tp-pop, #nav-banner, #zone-banner, #vice-race-hud, #walk-hint, #stamp-toast) {
+  opacity: 0 !important; pointer-events: none !important; visibility: hidden !important;
+}
+
+/* 11. 桌面窄屏（<=1160px）与手机竖屏（<=760px）彻底零裁切、零叠罗汉 */
+@media (max-width: 1160px) {
+  html[data-theme="cozy"] .mode-btn { padding: 6px 7px; font-size: 12px; gap: 3px; }
+}
+@media (max-width: 960px) {
+  html[data-theme="cozy"] .mode-btn span { display: none; }
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .ph-close, .na-close, #nbu-ps-top button { min-width: 40px; min-height: 40px; }
+  .na-abtn, .mp-tp-btn, .ps-pill { min-height: 36px; }
+}
+@media (max-width: 760px) {
+  #hud-top { top: max(8px, env(safe-area-inset-top)) !important; left: 8px !important; right: 8px !important; gap: 6px !important; }
+  #hud-top > .hud-pill:first-child { padding: 5px 8px; }
+  .brand { font-size: 13px !important; padding: 0 4px !important; }
+  #hud-top > .hud-pill:last-child { max-width: calc(100vw - 102px) !important; padding: 4px 5px; gap: 2px; }
+  .mode-btn { padding: 6px 8px !important; min-width: 38px; min-height: 38px; justify-content: center; }
+  .mode-btn span { display: none !important; }
+  #minimap-wrap { display: none !important; }
+  #walk-hint.nbu-ftue-hint { display: none !important; }
+  #drive-hud { right: 10px !important; left: 10px !important; bottom: max(12px, env(safe-area-inset-bottom)) !important; justify-content: space-between; }
+  #drive-hint { display: none !important; }
+  #nbu-tp-pop { top: calc(max(8px, env(safe-area-inset-top)) + 52px) !important; right: 8px !important; left: 8px !important; width: auto !important; max-height: 68dvh !important; }
+  #gta-phone { right: 8px !important; left: 8px !important; width: auto !important; bottom: max(10px, env(safe-area-inset-bottom)) !important; max-height: 76dvh !important; }
+}

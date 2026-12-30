@@ -1,0 +1,15 @@
+[
+  {
+    "file": "assets/tripo_aligned/landmark_south_boulder.glb",
+    "pos": [
+      0.0,
+      -0.06,
+      94.0
+    ],
+    "ry": 0.0,
+    "hide_names": [
+      "SouthGate_Jagged_Boulder",
+      "SouthGate_NBU_Title"
+    ]
+  }
+]

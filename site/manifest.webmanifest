@@ -1,0 +1,25 @@
+{
+  "name": "风华宁大 · 宁波大学 3D 校园",
+  "short_name": "风华宁大",
+  "version": "r184",
+  "description": "宁波大学 1:1 实时 3D 互动开放世界校园（风华宁大 / 奶蛙宁大双版本）",
+  "start_url": "./gta6.html?v=r184",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#cce4fa",
+  "theme_color": "#a7202c",
+  "icons": [
+    {
+      "src": "assets/nai_official/founder.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/nai_official/founder.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

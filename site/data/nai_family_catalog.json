@@ -1,0 +1,2556 @@
+{
+  "metadata": {
+    "version": "2.0.0",
+    "generated_at": "2026-12-26T15:58:04Z",
+    "character_source": "https://nicolat777.github.io/nai-family/map.html (GitHub: nicolat777/nai-family)",
+    "audio_sources": [
+      "nicolat777/nai-family (family-song.mp3)",
+      "gezi-wen/dsh-naiwa-laugh (naiwa-main.mp3, laugh-01.mp3, clip-02..05/13.mp3)",
+      "sdjasj/naiwa-arcade (nailong_laugh.mp3, kakatte.mp3, andy-v3.mp3)",
+      "yugh6/Naiwa (原版笑声.wav)",
+      "Diyeego/naiwa-pet (laugh.mp3, gagadilaxia.mp3, gajiaosei.mp3, ganbadie.mp3, dogdog.mp3)",
+      "Lurek-st/codex-pet-naiwa-enhanced (nailong-laugh.mp3)",
+      "local-existing (naiwa_laugh_1..3.mp3, naiwa_laugh_full.mp3)"
+    ],
+    "counts": {
+      "total_characters": 44,
+      "classic_members": 15,
+      "atlas_top30_extra": 15,
+      "extra_branch_members": 14,
+      "expressions_and_costumes": 12,
+      "total_audio_clips": 22,
+      "laugh_clips": 15,
+      "voice_and_sfx_clips": 6,
+      "bgm_clips": 1
+    },
+    "available_3d_species": [
+      "angel",
+      "cat",
+      "dog",
+      "egg",
+      "founder",
+      "pink",
+      "rabbit",
+      "sigma"
+    ]
+  },
+  "relationships": [
+    {
+      "from": "hen",
+      "to": "egg",
+      "label": "生出",
+      "directed": true,
+      "note": "《奶家族谱》记载：奶鸡可以生出奶蛋。"
+    },
+    {
+      "from": "mouse",
+      "to": "pink",
+      "label": "欢喜冤家",
+      "directed": false,
+      "note": "《奶家族谱》称奶鼠与奶粉是欢喜冤家。"
+    },
+    {
+      "from": "dog",
+      "to": "poo",
+      "label": "爱找",
+      "directed": true,
+      "note": "《奶家族谱》记载：乐观的奶狗常去找奶屎。"
+    },
+    {
+      "from": "founder",
+      "to": "soy",
+      "label": "双亲之一",
+      "directed": true,
+      "note": "奶神教族谱设定：豆奶是奶蛙与豆包杂交的产物。"
+    }
+  ],
+  "audio_pools": {
+    "laugh": [
+      "assets/audio/naiwa_dsh_main.mp3",
+      "assets/audio/naiwa_original_laugh.wav",
+      "assets/audio/naiwa_dsh_laugh_01.mp3",
+      "assets/audio/naiwa_arcade_laugh.mp3",
+      "assets/audio/naiwa_pet_laugh.mp3",
+      "assets/audio/naiwa_loop_laugh.mp3",
+      "assets/audio/naiwa_laugh_1.mp3",
+      "assets/audio/naiwa_laugh_2.mp3",
+      "assets/audio/naiwa_laugh_3.mp3",
+      "assets/audio/naiwa_laugh_full.mp3",
+      "assets/audio/naiwa_dsh_clip_02.mp3",
+      "assets/audio/naiwa_dsh_clip_03.mp3",
+      "assets/audio/naiwa_dsh_clip_04.mp3",
+      "assets/audio/naiwa_dsh_clip_05.mp3",
+      "assets/audio/naiwa_dsh_clip_13.mp3"
+    ],
+    "voice": [
+      "assets/audio/naiwa_voice_kakatte.mp3",
+      "assets/audio/naiwa_voice_andy.mp3",
+      "assets/audio/naiwa_voice_gagadilaxia.mp3",
+      "assets/audio/naiwa_voice_gajiaosei.mp3",
+      "assets/audio/naiwa_voice_ganbadie.mp3"
+    ],
+    "sfx": [
+      "assets/audio/naigou_bark.mp3"
+    ],
+    "bgm": [
+      "assets/audio/nai_family_song.mp3"
+    ]
+  },
+  "characters": [
+    {
+      "id": "founder",
+      "source_id": "founder",
+      "name": "奶蛙",
+      "aliases": [
+        "大笑奶蛙",
+        "奶蛙开创者"
+      ],
+      "group": "classic",
+      "top30_rank": 1,
+      "title": "奶家族开创者 · 捧腹大笑之王",
+      "role": "奶家族开创者",
+      "bio": "绿眼睛、黄皮肤、双手扶腹的奶家族开创者。源自一张为奶龙智能体生成的AI头像，弯腰闭眼捧腹大笑的魔性动图火遍全网，也是《奶家族谱》的排头兵。",
+      "catchphrases": [
+        "哈哈哈哈哈哈！扶住我的大肚皮！",
+        "似龙非龙，似蛙非蛙，先笑为敬！",
+        "刚刚跌落水！放马过来！",
+        "宁大白鹭林的风吹得我肚皮凉飕飕的~"
+      ],
+      "img_path": "assets/nai_official/founder.png",
+      "alt_imgs": [
+        "assets/nai_official/founder_side.png",
+        "assets/nai_official/police_avatar.png",
+        "assets/nai_official/maid.png",
+        "assets/nai_official/red_face.webp",
+        "assets/nai_official/raised_fist.webp",
+        "assets/nai_official/framed_belly.webp"
+      ],
+      "audio_path": "assets/audio/naiwa_dsh_main.mp3",
+      "3d_species_match": "founder",
+      "personality": "魔性大笑教主",
+      "trait_color": "#f59e0b",
+      "greetings": [
+        "风华路818号南门打卡成功！先跟老祖我扶住肚皮笑三声，再进宁大！",
+        "实事求是，经世致用——顺便大笑解压！欢迎来到奶蛙教主驻守的南门礼仪轴！",
+        "什么？你问我到底是龙是蛙？别管分类学了，先听我现场来段原声捧腹狂笑！"
+      ],
+      "rain_line": "宁波这梅雨下得南门石板反光，风大雨大宁大，我肚皮都笑出回音了哈哈哈！",
+      "night_line": "夜里的南门校名碑一亮，全校数我这身明黄最反光，晚归同学记得笑一个再回寝！",
+      "interactions": [
+        {
+          "label": "请教老祖宗的发家史",
+          "reply": "当年只是网友顺手生成的AI头像，谁知道弯腰笑两下直接建起了44员大族谱，哈哈哈！",
+          "effect": "laugh"
+        },
+        {
+          "label": "来一句经典空耳口号",
+          "reply": "刚刚跌落水！放马过来！听完这句保证你明天早八精气神拉满！",
+          "effect": "voice"
+        },
+        {
+          "label": "领取南门校训迎新buff",
+          "reply": "记住宁大校训“实事求是、经世致用”，再收下老祖20点探索经验，全校横着走！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "egg",
+      "source_id": "egg",
+      "name": "奶蛋",
+      "aliases": [
+        "圆蛋"
+      ],
+      "group": "classic",
+      "top30_rank": 4,
+      "title": "人气掰手腕担当 · 奶鸡亲生",
+      "role": "人气掰手腕担当",
+      "bio": "身体呈光滑卵形、面部有一对深色圆眼。由奶鸡生出，在人气投票中的得票能与奶蛙正面掰手腕，经典表情是平直嘴角配一句“哦。”。",
+      "catchphrases": [
+        "哦。",
+        "人气投票我和老祖奶蛙五五开！",
+        "圆滚滚的怎么滚去图书馆都不会累！",
+        "奶鸡妈妈喊我回窝睡午觉啦~"
+      ],
+      "img_path": "assets/nai_official/egg.png",
+      "alt_imgs": [
+        "assets/nai_official/santa.png",
+        "assets/nai_official/milk_carton.png"
+      ],
+      "audio_path": "assets/audio/naiwa_dsh_laugh_01.mp3",
+      "3d_species_match": "egg",
+      "personality": "淡定圆滚顶流",
+      "trait_color": "#fbbf24",
+      "greetings": [
+        "哦。刚从西区餐厅滚出来，今天的荷包蛋窗口差点把我当食材收编了。",
+        "哦。听说人气投票我跟奶蛙老祖五五开，其实我只是懒得动弹而已。",
+        "哦。西区餐厅二楼香味飘到我蛋壳上了，你要不要顺便帮我带根烤肠？"
+      ],
+      "rain_line": "哦。下雨了，雨水顺着我的光滑蛋壳直接滑走，天然防水涂层，羡慕吧。",
+      "night_line": "哦。西区宵夜摊收摊前我得滚回去，不然奶鸡妈妈又要满校园广播找蛋了。",
+      "interactions": [
+        {
+          "label": "吐槽它只会说“哦。”",
+          "reply": "哦。其实我内心戏已经演完八十集宁大青春剧了，只是嘴角比较省电。",
+          "effect": "roast"
+        },
+        {
+          "label": "悄悄问奶鸡妈妈管得严吗",
+          "reply": "每天查我有没有去西区好好吃早饭，还怕我滚下钟楼台阶摔裂，嘴上唠叨心里暖着呢。",
+          "effect": "cheer"
+        },
+        {
+          "label": "一起去测圆蛋滚动速度",
+          "reply": "从西区餐厅门口助跑三秒就能滑到路口，今天带你解锁圆滚滚流体力学经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "little",
+      "source_id": "little",
+      "name": "小奶蛙",
+      "aliases": [
+        "掌心小蛙"
+      ],
+      "group": "classic",
+      "top30_rank": 3,
+      "title": "单脚蹦跶显眼包 · 表情包常客",
+      "role": "单脚蹦跶显眼包",
+      "bio": "在族谱中以单脚站立、双臂张开的跳跃姿态亮相，体形小到能被双手捧在掌心，一眨眼就蹦离手掌，在聊天表情包里流传极广。",
+      "catchphrases": [
+        "我单脚站着也能笑出声！哈哈！",
+        "别捧着我啦，我要蹦去东门买奶茶！",
+        "小归小，笑声分贝一点不输大奶蛙！"
+      ],
+      "img_path": "assets/nai_official/little.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_05.mp3",
+      "3d_species_match": "founder",
+      "personality": "掌心蹦迪精灵",
+      "trait_color": "#84cc16",
+      "greetings": [
+        "快看白鹭林树梢！我单脚蹦起来差点跟刚起飞的白鹭击掌啦！",
+        "嘘——前面那只宁大网红大肥猫正盯着我呢，它不会把我当黄色毛线球吧？",
+        "别看我小到能捧在手心，我在这片白鹭林里一跳三米高，声量比大奶蛙还亮！"
+      ],
+      "rain_line": "白鹭林一下雨树叶滴水噼里啪啦的，我拿一片樟树叶当伞，刚刚好盖住整个脑袋！",
+      "night_line": "晚上白鹭都回巢睡觉啦，我悄悄放低笑声，只敢在路灯下偷偷单脚蹦两下~",
+      "interactions": [
+        {
+          "label": "比一比谁能单脚站更久",
+          "reply": "我已经单脚站了一整个课间！你站稳别晃，咱们给白鹭林的鸟儿们表演个绝活！",
+          "effect": "cheer"
+        },
+        {
+          "label": "模仿白鹭展翅大笑",
+          "reply": "咕呱哈哈哈！刚笑两声树上的白鹭齐刷刷回头看我，社牛就是这么自信！",
+          "effect": "laugh"
+        },
+        {
+          "label": "打听白鹭林撸猫秘籍",
+          "reply": "带包小鱼干蹲在林荫道长椅旁，三秒集齐宁大动物园三巨头，攻略送你涨涨见识！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "mouse",
+      "source_id": "mouse",
+      "name": "奶鼠",
+      "aliases": [
+        "干饭鼠"
+      ],
+      "group": "classic",
+      "top30_rank": 2,
+      "title": "贪吃显眼包 · 奶粉欢喜冤家",
+      "role": "贪吃显眼包",
+      "bio": "有着超过头部宽度的大圆耳和细长上翘的尾巴。《奶家族谱》称其格外贪吃，背着书包穿梭校园，与奶粉是一对知名的“欢喜冤家”。",
+      "catchphrases": [
+        "甬江食堂今天有没有加鸡腿？",
+        "奶粉别叉腰瞪我，我真没偷吃你零食！",
+        "大耳朵已经雷达锁定干饭方向！"
+      ],
+      "img_path": "assets/nai_official/mouse.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_02.mp3",
+      "3d_species_match": "rabbit",
+      "personality": "馋嘴雷达冤家",
+      "trait_color": "#eab308",
+      "greetings": [
+        "大耳朵雷达全开！锦绣活动中心社团排练完肯定点奶茶炸鸡了，快带我蹭一口！",
+        "嘘，小声点！奶粉就在隔壁叉腰呢，千万别告诉她我书包里藏着两袋海苔脆！",
+        "刚从一餐一路溜达到锦绣，我这对超大圆耳朵方圆五百米有鸡腿香味都能听见！"
+      ],
+      "rain_line": "哎呀宁波这雨把我的大耳朵淋塌了一半！快让我钻进锦绣屋檐下避避雨啃饼干！",
+      "night_line": "锦绣晚上灯火通明全是排练完的社团人，正是我奶鼠开启夜宵雷达的黄金时段！",
+      "interactions": [
+        {
+          "label": "当面拆穿它偷吃奶粉零食",
+          "reply": "胡说！那叫帮她试吃有没有过期！哎哟奶粉别瞪了，下次请你喝双倍芝士奶盖行不行！",
+          "effect": "roast"
+        },
+        {
+          "label": "分享宁大隐藏干饭地图",
+          "reply": "一餐二楼砂锅、西区鸡排饭、东门夜市烤冷面，收好鼠鼠私藏清单，干饭经验暴涨！",
+          "effect": "xp"
+        },
+        {
+          "label": "一起在锦绣后台魔性大笑",
+          "reply": "吱哈哈哈！排练累了就该这么笑，刚才话剧社的同学还以为放错音效了！",
+          "effect": "laugh"
+        }
+      ]
+    },
+    {
+      "id": "bean",
+      "source_id": "bean",
+      "name": "奶豆",
+      "aliases": [
+        "小黄豆"
+      ],
+      "group": "classic",
+      "top30_rank": 5,
+      "title": "迷你豆形萌物 · 泡汤达人",
+      "role": "迷你豆形萌物",
+      "bio": "体形小而略扁如一颗黄豆，腹部下缘露出两只圆圆的短足。常成群结队头顶毛巾泡温泉，人气节节攀升。",
+      "catchphrases": [
+        "别看我像颗小黄豆，我有两只小脚哒！",
+        "谁要一起去泡温泉顶毛巾？",
+        "哒哒哒，小短腿也能跑完宁大操场！"
+      ],
+      "img_path": "assets/nai_official/bean.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_05.mp3",
+      "3d_species_match": "egg",
+      "personality": "温泉泡汤小豆",
+      "trait_color": "#facc15",
+      "greetings": [
+        "哒哒哒——别踩着我呀！我在至真楼门口迈着小短腿狂奔，早八铃还有一分钟！",
+        "像一颗滚圆小黄豆怎么了？我底盘稳得很，宁波八级台风刮过来都吹不翻我！",
+        "上完至真楼的高数课，好想立刻头顶热毛巾跟族里兄弟组团去泡温泉啊~"
+      ],
+      "rain_line": "下雨天至真楼门口积水对我来说简直像泳池，正好顺便头顶毛巾免费泡个脚！",
+      "night_line": "晚自习下课的至真楼安安静静的，我圆滚滚地贴墙散步，谁也别想抓我赶DDL！",
+      "interactions": [
+        {
+          "label": "往它头顶放一块小毛巾",
+          "reply": "舒服——感觉整颗豆子瞬间进入了温泉恒温模式，所有早八烦恼全都蒸发啦~",
+          "effect": "zen"
+        },
+        {
+          "label": "围观小短腿百米冲刺",
+          "reply": "哒哒哒哒哒！虽然一步只有五厘米，但我频率高呀，绝不比大长腿奶鸟慢！",
+          "effect": "cheer"
+        },
+        {
+          "label": "听豆子传授早八抢前排秘诀",
+          "reply": "贴着走廊边线滑行进至真楼教室，老师刚点名我已经稳坐第三排，学霸经验收好！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "dog",
+      "source_id": "dog",
+      "name": "奶狗",
+      "aliases": [
+        "乐观大狗"
+      ],
+      "group": "classic",
+      "top30_rank": 7,
+      "title": "乐观派社交悍匪 · 奶屎头号粉丝",
+      "role": "乐观派社交悍匪",
+      "bio": "两耳深色下垂、尾部上翘，常眯眼张口露齿大笑。族谱评价其性格极度乐观，不仅会学奶蛙坐着捧腹摇晃，还总爱到处找奶屎玩。",
+      "catchphrases": [
+        "汪汪！哈哈哈哈今天也是超开心的一天！",
+        "奶屎呢？有人看见奶屎去哪儿了吗？",
+        "看我的粉色小肉垫，击个掌吧！"
+      ],
+      "img_path": "assets/nai_official/dog.png",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naigou_bark.mp3",
+      "3d_species_match": "dog",
+      "personality": "乐天社交悍匪",
+      "trait_color": "#fb923c",
+      "greetings": [
+        "汪汪哈哈！林杏琴会堂今天又有大型晚会吗？我尾巴已经摇成螺旋桨啦！",
+        "同学你好呀！你有没有看见奶屎？它刚还在林杏琴会堂台阶那儿跟我捉迷藏呢！",
+        "伸出你的手！看我这双粉色小肉垫，击个掌今天保证顺风顺水不挂科！"
+      ],
+      "rain_line": "下雨也挡不住本汪开心！就是甩毛的时候大家记得退后三步，不然免费淋一场小雨！",
+      "night_line": "林杏琴会堂散场的人潮最热闹了，我挨个摇尾巴送大家回寝，夜风都是甜的！",
+      "interactions": [
+        {
+          "label": "来两声招牌奶狗开心叫",
+          "reply": "汪！汪汪！哈哈哈哈听见没，这就是全宁大含氧量最高的快乐信号！",
+          "effect": "bark"
+        },
+        {
+          "label": "帮它一起找好哥们奶屎",
+          "reply": "就在会堂东侧草坪边发金光那个！我就知道它躲不过我这双自带滤镜的雷达眼！",
+          "effect": "xp"
+        },
+        {
+          "label": "和奶狗击掌互相打气",
+          "reply": "啪！粉色肉垫盖章认证：你今天就是林杏琴会堂门口最靓的仔！",
+          "effect": "cheer"
+        }
+      ]
+    },
+    {
+      "id": "pink",
+      "source_id": "pink",
+      "name": "奶粉",
+      "aliases": [
+        "粉红奶蛙"
+      ],
+      "group": "classic",
+      "top30_rank": 6,
+      "title": "叉腰甜酷担当 · 奶鼠欢喜冤家",
+      "role": "叉腰甜酷担当",
+      "bio": "通体呈亮眼粉色，图鉴肖像双手叉腰、气场十足，也有著名的委屈“哭泣奶粉”造型。与贪吃的奶鼠是一对欢喜冤家。",
+      "catchphrases": [
+        "哼！奶鼠又跑去偷吃零食了是吧！",
+        "粉色就是奶家族最耀眼的应援色！",
+        "别惹我，不然叉腰给你看哦~"
+      ],
+      "img_path": "assets/nai_official/pink.png",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_03.mp3",
+      "3d_species_match": "pink",
+      "personality": "叉腰甜酷傲娇",
+      "trait_color": "#ec4899",
+      "greetings": [
+        "哼，站在锦绣活动中心门口一眼就能看见本公主吧？通体亮粉就是天生的视觉C位！",
+        "奶鼠那家伙是不是又躲在锦绣角落啃零食？抓到它看我不双手叉腰教训它十分钟！",
+        "别一直盯着我的粉色皮肤夸啦——好吧，你要是真心想夸，我再勉为其难听三句~"
+      ],
+      "rain_line": "烦死了！宁波一到梅雨季空气湿漉漉的，差点把我精心打理的粉嫩气场淋出委屈哭哭脸！",
+      "night_line": "晚上的锦绣灯光打在我这身亮粉上超绝！快帮我拍张逆光剪影，发朋友圈肯定点赞爆表！",
+      "interactions": [
+        {
+          "label": "递上草莓味零食哄她开心",
+          "reply": "算你懂事！比只会偷吃我薯片的奶鼠强一百倍，勉强分你一颗粉色应援糖！",
+          "effect": "cheer"
+        },
+        {
+          "label": "故意提奶鼠说她爱哭鼻子",
+          "reply": "谁哭了！那只是“哭泣奶粉”限定皮肤！哼，现在就叉腰笑回去给奶鼠听！",
+          "effect": "roast"
+        },
+        {
+          "label": "请教锦绣社团招新C位穿搭",
+          "reply": "明度拉满、站姿叉腰、眼神自信，记住这三招你也是百团大战全场焦点，拿去涨经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "hen",
+      "source_id": "hen",
+      "name": "奶鸡",
+      "aliases": [
+        "生蛋母鸡"
+      ],
+      "group": "classic",
+      "top30_rank": 10,
+      "title": "家族产蛋功臣 · 奶蛋生母",
+      "role": "家族产蛋功臣",
+      "bio": "头顶醒目红色鸡冠、身后展开扇形尾羽，还有能把金黄身体卷起来的神奇面包卷造型。按《奶家族谱》设定，可以生出人气超高的奶蛋。",
+      "catchphrases": [
+        "咯咯哒~ 奶蛋今天有没有好好听课？",
+        "想看我表演一秒变身金黄面包卷吗？",
+        "红冠一甩，谁都不爱！"
+      ],
+      "img_path": "assets/nai_official/hen.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_04.mp3",
+      "3d_species_match": "egg",
+      "personality": "护崽卷饼老妈",
+      "trait_color": "#ef4444",
+      "greetings": [
+        "咯咯哒~ 同学，你刚才在西区餐厅有没有看见我家奶蛋？这孩子滚着滚着就没影了！",
+        "西区餐厅早餐的豆浆油条真香，我天天守在这儿督促奶蛋别光说“哦”不吃早饭！",
+        "看我头顶这抹大红鸡冠精神不？随时能给你现场表演一秒蜷成金黄面包卷！"
+      ],
+      "rain_line": "一下雨西区路面滑溜溜的，我最担心奶蛋刹不住车直接滚进花坛里，急得我红冠直抖！",
+      "night_line": "天黑了，西区餐厅的灯一盏盏熄了，该把贪玩的奶蛋领回窝盖被子睡觉咯~",
+      "interactions": [
+        {
+          "label": "围观绝活“金黄面包卷”",
+          "reply": "咯咯——啪！卷好了！怎么样，比西区烘培窗口刚出炉的牛角包还圆润吧！",
+          "effect": "laugh"
+        },
+        {
+          "label": "安慰她奶蛋其实人气超火",
+          "reply": "哎哟那当然，我家蛋崽投票都敢跟老祖奶蛙掰手腕，就是性格太淡定让我操碎心！",
+          "effect": "cheer"
+        },
+        {
+          "label": "讨教西区餐厅隐藏必点菜",
+          "reply": "二楼砂锅粉配现煎溏心蛋——咳，普通鸡蛋别碰我娃就行！实用美食情报送你加经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "cat",
+      "source_id": "cat",
+      "name": "奶猫",
+      "aliases": [
+        "猫形火车"
+      ],
+      "group": "classic",
+      "top30_rank": 9,
+      "title": "冷门宝藏萌宠 · 伏地扑跃手",
+      "role": "冷门宝藏萌宠",
+      "bio": "有着一对三角形尖耳，肖像呈低伏蹲姿、两前爪并列。族谱作者评价其“比较冷门但超可爱”，在二创中还能拉长身体变身猫形火车。",
+      "catchphrases": [
+        "喵呜~ 冷门宝藏说的就是本喵！",
+        "奶猫号特快列车即将驶过安中大楼~",
+        "蹲好蓄力，准备一个大扑跃！"
+      ],
+      "img_path": "assets/nai_official/cat.png",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_03.mp3",
+      "3d_species_match": "cat",
+      "personality": "伏地宝藏校宠",
+      "trait_color": "#f97316",
+      "greetings": [
+        "喵呜~ 别把我和宁大南门草坪上那些圆成煤气罐的大肥猫混为一谈，我是奶猫限定款！",
+        "虽然族谱说我比较冷门，但只要我在南门中轴低伏蓄力一扑，路过同学全得掏手机拍照！",
+        "呜呜——奶猫号特快列车准备发车，下一站直达安中大楼前的大草坪晒太阳！"
+      ],
+      "rain_line": "梅雨天猫爪最讨厌沾湿了！我现在宣布南门屋檐底下这块干燥石砖归本喵永久占领！",
+      "night_line": "夜里的南门中轴视野最好，本喵瞳孔放大开启夜视模式，顺便监督晚归学子别掉队~",
+      "interactions": [
+        {
+          "label": "悄悄挠一下它的下巴",
+          "reply": "呼噜呼噜……别以为摸两下就能让我变身猫形火车带你逃早八，除非加一根猫条！",
+          "effect": "zen"
+        },
+        {
+          "label": "吐槽它是族谱冷门选手",
+          "reply": "冷门才显珍稀懂不懂！这就叫宝藏隐藏款，信不信本喵一个飞扑让你笑到扶墙！",
+          "effect": "roast"
+        },
+        {
+          "label": "开启奶猫号校园巡礼",
+          "reply": "嘀嘀——全员拉长车身！跟着本喵熟记南门中轴每一处最佳撸猫机位，探索度飙升！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "poo",
+      "source_id": "poo",
+      "name": "奶屎",
+      "aliases": [
+        "奶蛙屎"
+      ],
+      "group": "classic",
+      "top30_rank": 15,
+      "title": "金黄盘旋奇才 · 小众硬核偶像",
+      "role": "金黄盘旋奇才",
+      "bio": "通体金黄、自下而上逐层盘绕顶部收尖，顶层藏着一对经典绿眼。虽然受众小众但粉丝偏好极度鲜明，也是奶狗最爱找的铁哥们。",
+      "catchphrases": [
+        "别笑！本尊可是纯金螺旋美学！",
+        "奶狗怎么又追着我满校园跑啊！",
+        "懂欣赏我的都是奶家族铁杆硬核粉！"
+      ],
+      "img_path": "assets/nai_official/poo.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_13.mp3",
+      "3d_species_match": "egg",
+      "personality": "硬核螺旋美学",
+      "trait_color": "#ca8a04",
+      "greetings": [
+        "先声明一下，站在林杏琴会堂门口这尊是纯金黄金比例螺旋艺术，不许掩鼻偷笑！",
+        "嘘，快帮我挡一下！奶狗那个铁粉又摇着尾巴朝林杏琴会堂这边冲过来了！",
+        "全族谱44个角色里能一眼记住我的，绝对都是品位极度硬核的资深抽象大师！"
+      ],
+      "rain_line": "下雨天千万别说我会被冲淡！本尊是固态高纯度金黄雕塑，淋了雨反而更透亮！",
+      "night_line": "晚上林杏琴会堂的暖黄地灯一打，我整个人金光灿灿，路人还以为新装了先锋雕塑！",
+      "interactions": [
+        {
+          "label": "认真鉴赏它的黄金螺旋结构",
+          "reply": "懂行！从底盘到收尖严格遵循斐波那契螺旋，连建筑学院路过都得停下来速写两笔！",
+          "effect": "xp"
+        },
+        {
+          "label": "大喊“奶狗来找你玩啦！”",
+          "reply": "啊别喊别喊！它一激动就围着我转十圈还狂笑，我顶层的绿眼睛都要转晕啦哈哈！",
+          "effect": "laugh"
+        },
+        {
+          "label": "跟它比拼抽象整活功力",
+          "reply": "敢在林杏琴会堂这么庄重的地方做小众偶像，我的心理素质比西格玛还抗压，不服来辩！",
+          "effect": "roast"
+        }
+      ]
+    },
+    {
+      "id": "soy",
+      "source_id": "soy",
+      "name": "豆奶",
+      "aliases": [
+        "豆包奶蛙",
+        "混血豆奶"
+      ],
+      "group": "classic",
+      "top30_rank": 8,
+      "title": "奶蛙×豆包混血 · 发型百变学霸",
+      "role": "奶蛙×豆包混血",
+      "bio": "按奶神教族谱设定，是奶蛙与豆包杂交的混血品种。留着齐下巴的偏分黑色短发和人形五官，躯干保留奶黄配色，常戴学士帽或在镜前换发型。",
+      "catchphrases": [
+        "作为奶蛙和豆包的混血，我主打一个AI智慧！",
+        "刚在理发店被奶蛙剪了个新刘海，帅吗？",
+        "戴上学士帽，包玉刚图书馆自习走起！"
+      ],
+      "img_path": "assets/nai_official/soy.webp",
+      "alt_imgs": [
+        "assets/nai_official/soy_bowl.webp"
+      ],
+      "audio_path": "assets/audio/naiwa_voice_ganbadie.mp3",
+      "3d_species_match": "founder",
+      "personality": "混血AI卷王",
+      "trait_color": "#0ea5e9",
+      "greetings": [
+        "你好，我是奶蛙与豆包的跨界混血儿。刚在真诚图书馆四楼抢到靠窗插座座，顺便给你留了半张桌子。",
+        "别盯着我这头齐下巴偏分黑短发看啦，奶蛙老祖昨天刚给我修剪完，是不是很有学霸范？",
+        "真诚图书馆一开馆我就带着学士帽冲进来了——毕竟一半血统是AI，检索文献比谁都快！"
+      ],
+      "rain_line": "宁波雨天最适合泡在真诚图书馆听雨声刷论文了，窗外烟雨朦胧，窗内效率翻倍！",
+      "night_line": "闭馆音乐快响了，真诚图书馆亮到最后的这排灯光，是我和全校考研人的浪漫勋章。",
+      "interactions": [
+        {
+          "label": "请教奶蛙×豆包混血基因学",
+          "reply": "简单来说就是继承了奶蛙的松弛肚皮和豆包的AI算力：写论文不卡壳，写完立刻狂笑！",
+          "effect": "xp"
+        },
+        {
+          "label": "让它用空耳语音给期末打气",
+          "reply": "干巴爹！复习累了就来真诚图书馆找我充会儿电，高数和英语四六级统统稳过！",
+          "effect": "voice"
+        },
+        {
+          "label": "吐槽它天天换发型像理发店模特",
+          "reply": "人靠衣装蛙靠刘海！上次顶着一碗豆浆造型出门，图书馆保安差点把我当早餐拦在闸机外！",
+          "effect": "roast"
+        }
+      ]
+    },
+    {
+      "id": "rabbit",
+      "source_id": "rabbit",
+      "name": "奶兔",
+      "aliases": [
+        "长耳奶兔"
+      ],
+      "group": "classic",
+      "top30_rank": 13,
+      "title": "竖耳萌神 · 屈爪站姿担当",
+      "role": "竖耳萌神",
+      "bio": "拥有两只细长直立、耳尖圆钝的长耳与圆鼓鼓的浅色肚皮，常屈着两只短爪立于胸前，是族谱末行极具神秘感的人气萌物。",
+      "catchphrases": [
+        "耳朵竖起来，正在接收宁大八卦信号！",
+        "蹦蹦跳跳，两只长耳朵绝不认输！",
+        "别把我跟垂耳的大耳奶兜搞混啦~"
+      ],
+      "img_path": "assets/nai_official/rabbit.png",
+      "alt_imgs": [
+        "assets/nai_official/rabbit_paws.png"
+      ],
+      "audio_path": "assets/audio/naiwa_dsh_clip_02.mp3",
+      "3d_species_match": "rabbit",
+      "personality": "竖耳八卦雷达",
+      "trait_color": "#f472b6",
+      "greetings": [
+        "长耳朵竖直180度！潘天寿艺术院今天展厅上新啦，我刚才还截获了三条校园新鲜八卦！",
+        "先说清楚哦，耳朵直挺挺竖着的是本奶兔，垂下来带粉尖的是叶耀珍楼那位大耳奶兜！",
+        "两只短爪乖乖屈在胸前，站在潘天寿江南庭院的白墙灰瓦前，我是不是自带国风滤镜？"
+      ],
+      "rain_line": "江南烟雨配潘天寿艺术院绝美！就是雨水顺着我直立的耳朵往里灌，赶紧歪头倒一倒！",
+      "night_line": "夜里的潘天寿院子静悄悄的，连风吹竹叶的沙沙声都被我的长耳朵高清收音啦~",
+      "interactions": [
+        {
+          "label": "打听今天宁大最新鲜的八卦",
+          "reply": "听说北区猫老大今天巡逻迟到了五分钟，还有奶汉堡和奶茶为了食堂第一名吵起来了！",
+          "effect": "xp"
+        },
+        {
+          "label": "故意叫它“大耳奶兜”逗它",
+          "reply": "喂！看清楚这两只笔直冲天的大长耳！叫错了罚你请我逛三圈潘天寿设计展！",
+          "effect": "roast"
+        },
+        {
+          "label": "学它屈爪站姿一起卖萌",
+          "reply": "对对对，短爪收在圆肚皮前再笑出声，恭喜你解锁潘天寿最出片打卡姿势！",
+          "effect": "laugh"
+        }
+      ]
+    },
+    {
+      "id": "fish",
+      "source_id": "fish",
+      "name": "奶鱼",
+      "aliases": [
+        "斜游奶鱼"
+      ],
+      "group": "classic",
+      "top30_rank": 14,
+      "title": "甬江冲浪健将 · 绕杆舞王",
+      "role": "甬江冲浪健将",
+      "bio": "头腹连成细长流线型，腹部两侧长有小鳍、尾部是标志性分叉尾鳍。常斜向上浮游，在动图里甚至能抓住竖杆大秀绕杆舞。",
+      "catchphrases": [
+        "咕噜咕噜~ 我在甬江边游得比谁都快！",
+        "摸鱼？本鱼天生就是来校园摸鱼的！",
+        "看我分叉尾鳍一个漂亮甩尾！"
+      ],
+      "img_path": "assets/nai_official/fish.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_04.mp3",
+      "3d_species_match": "founder",
+      "personality": "甬江摸鱼大师",
+      "trait_color": "#06b6d4",
+      "greetings": [
+        "咕噜咕噜~ 刚从甬江河畔顺着潮水冲浪上来，风华路边的江风吹得鱼鳍超舒服！",
+        "同学别卷啦，既然路过甬江河畔，不如跟我这条天生摸鱼专家一起斜浮发呆五分钟？",
+        "别小看我分叉的小尾鳍，刚才抓着河边栏杆跳了一段绕杆舞，把散步大爷都看乐了！"
+      ],
+      "rain_line": "下雨对一条鱼来说等于全域主场扩容！雨水落进甬江溅起的水花，简直是我的私人舞台！",
+      "night_line": "夜晚甬江倒映着对岸灯火，我贴着水面悠哉甩尾，整条江都是我的静音摸鱼包间~",
+      "interactions": [
+        {
+          "label": "现场点播一段绕杆甩尾舞",
+          "reply": "咕噜哒！抓稳栏杆、核心收紧、尾鳍360度甩浪——这波甬江舞王含金量拉满吧！",
+          "effect": "cheer"
+        },
+        {
+          "label": "一起进入合法摸鱼放空模式",
+          "reply": "听着甬江水声深呼吸，大脑清空十秒，摸鱼不是摆烂，是为了下一波高效冲浪~",
+          "effect": "zen"
+        },
+        {
+          "label": "解锁甬江河畔风华路散步路线",
+          "reply": "傍晚从白鹭林穿出来一路沿江看落日，是宁大人私藏的治愈动线，经验值收好！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "sigma",
+      "source_id": "sigma",
+      "name": "西格玛奶蛙",
+      "aliases": [
+        "奶格玛",
+        "猛男奶蛙"
+      ],
+      "group": "classic",
+      "top30_rank": 11,
+      "title": "宽肩托腮型男 · 绝对气场",
+      "role": "宽肩托腮型男",
+      "bio": "又称奶格玛，宽肩厚背、胸腹与上臂肌肉线条拉满，标志动作是一手托腮、另一臂横过腹前托住手肘，自带高冷猛男气场。",
+      "catchphrases": [
+        "西格玛奶蛙从不回头看爆炸。",
+        "先练三组卧推，再思考宇宙终极问题。",
+        "托腮不是在发呆，是在散发绝对气场。"
+      ],
+      "img_path": "assets/nai_official/sigma.png",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_voice_kakatte.mp3",
+      "3d_species_match": "sigma",
+      "personality": "高冷西格玛神",
+      "trait_color": "#475569",
+      "greetings": [
+        "……别打扰我托腮。北区体育场跑完十公里再加五组卧推，才配谈西格玛法则。",
+        "全家族都在捧腹狂笑的时候，总得有一位宽肩猛男在北区操场保持绝对冷峻。",
+        "你问我为什么面无表情？真正的西格玛奶蛙，连情绪波动都在精确控制范围内。"
+      ],
+      "rain_line": "雨淋在肩头正好免费降温。弱者忙着躲雨，西格玛在北区跑道雨中冲刺。",
+      "night_line": "深夜十点的北区体育场人去楼空，唯有铁块、夜风与我托腮的侧影永不背叛。",
+      "interactions": [
+        {
+          "label": "求传授一条西格玛人生忠告",
+          "reply": "法则第一条：少内耗，多卧推；早八不迟到，期末不临时抱佛脚。拿好你的成长经验。",
+          "effect": "xp"
+        },
+        {
+          "label": "试图逗他笑出奶蛙原声",
+          "reply": "哼，这种小把戏对我没用——咳，放马过来！刚刚跌落水！（立刻重新冷脸托腮）",
+          "effect": "voice"
+        },
+        {
+          "label": "吐槽他托腮其实是在偷偷发呆",
+          "reply": "……那是深度冥想状态。既然被你识破了，罚你现在原地跟我做十个标准深蹲。",
+          "effect": "roast"
+        }
+      ]
+    },
+    {
+      "id": "bottle",
+      "source_id": "bottle",
+      "name": "奶瓶",
+      "aliases": [
+        "奶瓶蛙"
+      ],
+      "group": "classic",
+      "top30_rank": null,
+      "title": "瓶身曲线担当 · 封面二选一主角",
+      "role": "瓶身曲线担当",
+      "bio": "头部窄圆、身体向下逐渐增宽呈标准奶瓶轮廓，腹部有大面积奶白色斑块。在经典视频《选择奶瓶还是奶蛙？》封面中与奶蛙并列C位。",
+      "catchphrases": [
+        "选择奶瓶还是奶蛙？小孩子才做选择，全都要！",
+        "我这瓶身曲线，全家族独一份！",
+        "咕嘟咕嘟，今天也要补充满满奶能量！"
+      ],
+      "img_path": "assets/nai_official/bottle.jpg",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_pet_laugh.mp3",
+      "3d_species_match": "egg",
+      "personality": "二选一C位奶瓶",
+      "trait_color": "#38bdf8",
+      "greetings": [
+        "经典哲学题来了：在医学部综合大楼前，你选择奶瓶还是奶蛙？先说好，选我附赠补钙！",
+        "医学生熬夜背解剖图谱太耗能量啦，我这圆润瓶身装满温牛奶，随时给你们续命！",
+        "看看这流畅的宽底收口曲线，全族谱里也就我能做到既萌又自带计量刻度！"
+      ],
+      "rain_line": "外面下着宁波连绵小雨，窝在医学部走廊里抱一瓶热乎乎的奶瓶，幸福感瞬间回满！",
+      "night_line": "医学部实验楼深夜还亮着灯，我守在楼下当夜间能量补给站，咕嘟咕嘟陪你们撑过去！",
+      "interactions": [
+        {
+          "label": "回答：小孩子才做选择，全都要！",
+          "reply": "高情商！既爱老祖的笑声又爱奶瓶的续航，给你加满20点医学部生存能量！",
+          "effect": "xp"
+        },
+        {
+          "label": "轻轻摇一摇听瓶身咕嘟声",
+          "reply": "咕嘟咕嘟哈哈哈哈！别晃太猛，小心把里面的奶泡晃成奶盖喷出来啦！",
+          "effect": "laugh"
+        },
+        {
+          "label": "给熬夜背书的医学生送祝福",
+          "reply": "生理生化病理药理全都会，明天抽题全中重点！奶瓶给你满杯能量应援！",
+          "effect": "cheer"
+        }
+      ]
+    },
+    {
+      "id": "big_ears",
+      "source_id": "big-ears",
+      "name": "大耳奶兜",
+      "aliases": [
+        "奶兜",
+        "垂耳奶兜"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 16,
+      "title": "白粉垂耳天使系 · 30强16号",
+      "role": "白粉垂耳天使系",
+      "bio": "通体洁白、头顶舒展出一对长垂耳，耳端晕染着温柔粉色，双臂自然垂于体侧，与竖耳奶兔同列《奶家生物30强》却气质截然不同。",
+      "catchphrases": [
+        "耳朵垂下来挡住风，走路都飘着棉花糖香~",
+        "白色配粉耳尖，谁见了不想揉一揉！",
+        "我和奶兔是长耳双星，别认错哦！"
+      ],
+      "img_path": "assets/nai_official/big_ears.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_05.mp3",
+      "3d_species_match": "rabbit",
+      "personality": "垂耳软萌甜心",
+      "trait_color": "#f9a8d4",
+      "greetings": [
+        "风吹过叶耀珍楼前的林荫道，我的白粉垂耳轻轻晃着，是不是像两团软乎乎的棉花糖？",
+        "轻轻跟你打个招呼呀~ 要是今天上课有点累，可以借我这对温柔垂耳挡一挡风哦。",
+        "Top 30 第16号大耳奶兜报道！虽然常被和竖耳奶兔认混，但我走的是治愈慢热路线~"
+      ],
+      "rain_line": "下雨啦，我的长垂耳正好垂下来遮住脸颊，空气里有叶耀珍楼外湿润的青草香味呢。",
+      "night_line": "叶耀珍楼晚自习散场后风微凉，路灯把我的粉耳尖照得暖暖的，慢慢走回寝室吧~",
+      "interactions": [
+        {
+          "label": "轻轻摸一下粉色耳尖",
+          "reply": "呀~ 痒痒的！心情是不是立刻软下来啦？治愈系能量已经悄悄传给你咯~",
+          "effect": "zen"
+        },
+        {
+          "label": "夸她比棉花糖还可爱",
+          "reply": "嘿嘿，被这么直白地夸奖耳朵都要更粉啦，送你一份叶耀珍楼温柔加分！",
+          "effect": "cheer"
+        },
+        {
+          "label": "跟她打卡叶耀珍楼安静自习角",
+          "reply": "三楼靠窗的阳光位超适合背单词和读外刊，这个私藏宝藏角落分享给你涨经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "god",
+      "source_id": "god",
+      "name": "奶神",
+      "aliases": [
+        "奶神形态"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 17,
+      "title": "金光悬浮至高形态 · 30强17号",
+      "role": "金光悬浮至高形态",
+      "bio": "《奶氏家族图鉴》单列的至高悬浮形态。仰面展臂、双足并拢悬浮半空，周身笼罩一圈明亮金光轮廓，与有翼的奶天使遥相呼应。",
+      "catchphrases": [
+        "吾乃奶神，赐予全校同学期末不挂科之光！",
+        "凡蛙抬头，感受这圈神圣的金边轮廓！",
+        "无需羽翼，靠纯正奶力即可凌空悬浮！"
+      ],
+      "img_path": "assets/nai_official/god.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_arcade_laugh.mp3",
+      "3d_species_match": "angel",
+      "personality": "悬浮护考金身",
+      "trait_color": "#eab308",
+      "greetings": [
+        "凡人抬头！吾乃悬浮于钟楼广场之上的奶神，期末周香火最旺的许愿打卡点正是本尊！",
+        "无需羽翼，仅凭纯粹的奶力与金光轮廓即可凌空三尺，俯瞰整座包玉刚钟楼！",
+        "每逢钟楼整点报时，吾周身金光便自动增强三成——来吧，说出你这学期的GPA心愿！"
+      ],
+      "rain_line": "绵绵烟雨遇吾神圣金光便化作瑞气薄雾，钟楼广场的雨景反而更衬本尊威仪！",
+      "night_line": "夜幕降临，包玉刚钟楼亮灯，吾周身金边在夜空宛如明月，专治一切选课焦虑！",
+      "interactions": [
+        {
+          "label": "虔诚许愿：期末全科高分不挂科",
+          "reply": "准奏！赐予你钟楼奶神护体金光，考前复习全中考点，顺手收下神赐经验！",
+          "effect": "xp"
+        },
+        {
+          "label": "问他和奶天使谁飞得更高",
+          "reply": "奶天使靠拍翅膀，本神靠意念悬浮！不过论大笑的魔性回声，咱俩在天上能合唱！",
+          "effect": "laugh"
+        },
+        {
+          "label": "静心感受凌空悬浮气场",
+          "reply": "呼——吸——放空杂念，把焦虑交给钟楼的晚风，你已经稳操胜券了。",
+          "effect": "zen"
+        }
+      ]
+    },
+    {
+      "id": "angel",
+      "source_id": "angel",
+      "name": "奶天使",
+      "aliases": [
+        "天使奶蛙",
+        "有翼奶蛙"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 18,
+      "title": "白翼圣洁守护者 · 30强18号",
+      "role": "白翼圣洁守护者",
+      "bio": "背部生有一对洁白羽翼的奶蛙衍生角色，常高举一臂、双足离地斜向上升，延续了奶蛙的浅色肚皮与深色小手，圣洁又搞笑。",
+      "catchphrases": [
+        "扑棱扑棱~ 奶天使空降宁大校园巡逻啦！",
+        "别怕，我的白翅膀专治早八困意！",
+        "起飞咯！从天上往下笑声传播得更远！"
+      ],
+      "img_path": "assets/nai_official/angel.png",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_loop_laugh.mp3",
+      "3d_species_match": "angel",
+      "personality": "早八救星羽翼",
+      "trait_color": "#60a5fa",
+      "greetings": [
+        "扑棱扑棱~ 北门818号高空巡逻完毕！检测到你眼皮发沉，奶天使立刻降落驱散困意！",
+        "虽然我长着一对圣洁白羽翼，但肚皮和笑声还是百分百纯正奶蛙配方，绝不端架子！",
+        "从北门起飞俯瞰宁大全景超壮观的，下次我顺风捎你一程，三秒飞到教学楼不迟到！"
+      ],
+      "rain_line": "雨滴打在白羽毛上有点重，幸好我自带防水羽翼护理术，顺便给你头上撑起一片晴空！",
+      "night_line": "北门夜晚车灯流光溢彩，我扇着发光白翅膀在门头守望，欢迎每一位晚归的宁大人回家！",
+      "interactions": [
+        {
+          "label": "申请早八防迟到天使护航",
+          "reply": "收到！天使顺风加速已绑定，明天响第一个闹钟就能丝滑起床，活力满满！",
+          "effect": "cheer"
+        },
+        {
+          "label": "听一曲高空环绕魔性大笑",
+          "reply": "哈哈哈从二十米高空往下传笑声，连北门保安大叔都忍不住跟着嘴角上扬！",
+          "effect": "laugh"
+        },
+        {
+          "label": "请教北门818号周边宝藏攻略",
+          "reply": "北门出去交通超顺，早高峰避堵小路和夜宵好店全记在我的巡逻本里，分享给你涨经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "tea",
+      "source_id": "tea",
+      "name": "奶茶",
+      "aliases": [
+        "奶茶杯",
+        "笑脸茶杯"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 19,
+      "title": "笑脸茶杯萌物 · 30强19号",
+      "role": "笑脸茶杯萌物",
+      "bio": "以带柄茶杯为主体的笑脸角色，双眼弯成开心弧线，深色小手在胸前合十，与奶蛙咖啡杯、奶茶包并称奶家饮品三剑客。",
+      "catchphrases": [
+        "微糖去冰加珍珠，今天喝我了吗？",
+        "双手合十许愿：每天都有人请喝奶茶！",
+        "杯柄抓稳，笑脸奶茶永不洒出！"
+      ],
+      "img_path": "assets/nai_official/tea.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_02.mp3",
+      "3d_species_match": "egg",
+      "personality": "全糖续命茶杯",
+      "trait_color": "#d97706",
+      "greetings": [
+        "微糖去冰加双倍珍珠！第一餐厅门口站岗的笑脸奶茶杯今天也要承包你的快乐！",
+        "刚和东区餐厅那位奶汉堡辩论了半小时——谁才是宁大干饭续命榜第一？当然是我奶茶！",
+        "双手在胸前合十许愿：愿每一个从第一餐厅走出来的同学，手里都有一杯热乎好喝的奶茶！"
+      ],
+      "rain_line": "烟雨天最适合把冰奶茶换成三分糖热烤奶！捧在手心暖乎乎的，瞬间赶走宁波湿冷！",
+      "night_line": "晚上第一餐厅关灯前，我这杯低因晚安奶茶还能陪你散步，不用担心喝完失眠哦~",
+      "interactions": [
+        {
+          "label": "支持它打赢奶汉堡的食堂辩论",
+          "reply": "太有眼光啦！汉堡吃多了会噎，还得靠本奶茶一口顺下去，第一餐厅快乐加分送给你！",
+          "effect": "xp"
+        },
+        {
+          "label": "点一杯“少冰少糖多笑声”",
+          "reply": "叮咚！特调魔性奶茶出杯，喝一口甜到眯眼，顺便附赠两秒捧腹大笑！",
+          "effect": "laugh"
+        },
+        {
+          "label": "吐槽它杯柄这么细怕不怕洒",
+          "reply": "笑话！我端着杯身在第一餐厅高峰期穿行八百趟，一滴奶盖都没洒过，稳得很！",
+          "effect": "roast"
+        }
+      ]
+    },
+    {
+      "id": "jumper",
+      "source_id": "jumper",
+      "name": "奶跳蛙",
+      "aliases": [
+        "跳蛙",
+        "奶跳跳蛙"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 20,
+      "title": "圆拱蓄力弹跳手 · 30强20号",
+      "role": "圆拱蓄力弹跳手",
+      "bio": "《奶氏家族图鉴》收录的矮身弹跳角色，背部圆拱流线、前端宽厚，短足紧贴腹下，随时准备向前一跃千里。",
+      "catchphrases": [
+        "蹲低一点，下一秒直接跳上钟楼屋顶！",
+        "别把我当成奶豆，我后背是流线跑车型！",
+        "蓄力三秒——呱唧起跳！"
+      ],
+      "img_path": "assets/nai_official/jumper.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_05.mp3",
+      "3d_species_match": "founder",
+      "personality": "蓄力弹跳炮弹",
+      "trait_color": "#22c55e",
+      "greetings": [
+        "蹲低——蓄力——呱唧！欢迎来到南门广场，我的目标是一跳越过迎宾花坛！",
+        "别把我认成至真楼的奶豆哦！看我这流线型圆拱背脊，妥妥的校园弹跳跑车造型！",
+        "刚进南门腿脚发软？跟我做三组原地纵跳，瞬间激活逛遍宁大南北区的体力条！"
+      ],
+      "rain_line": "南门广场积了一层浅水洼，我一跳能踩出两米高的对称水花，路人记得保持安全距离！",
+      "night_line": "夜晚的南门广场空旷开阔，风阻刚刚好，最适合练习连续三级蛙跳刷新个人纪录！",
+      "interactions": [
+        {
+          "label": "帮它倒数三秒起跳冲刺",
+          "reply": "三、二、一——起飞！哇视野瞬间拔高三米，南门广场全景尽收眼底太爽了！",
+          "effect": "cheer"
+        },
+        {
+          "label": "吐槽它落地会不会震到脚麻",
+          "reply": "我底盘自带高弹减震肉垫！落地零噪音还能顺手笑出声，物理学都得给我点赞！",
+          "effect": "laugh"
+        },
+        {
+          "label": "学习南门出发最快逛校捷径",
+          "reply": "出南门直插中轴线，左边白鹭林右边真诚馆，少走两千步的黄金动线送你加经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "capybara",
+      "source_id": "capybara",
+      "name": "奶水豚",
+      "aliases": [
+        "水豚奶蛙",
+        "奶卡皮巴拉",
+        "卡皮巴拉"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 21,
+      "title": "情绪最稳佛系大师 · 30强21号",
+      "role": "情绪最稳佛系大师",
+      "bio": "以水豚为原型的四足坐姿奶家生物，吻部宽阔、头顶一对短圆耳、眼睑半垂，无论校园发生什么都稳如泰山。",
+      "catchphrases": [
+        "情绪稳定，头顶橘子，万事不慌。",
+        "天塌下来先坐着晒会儿太阳再说。",
+        "卡皮巴拉的松弛感，你学不来的~"
+      ],
+      "img_path": "assets/nai_official/capybara.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_pet_laugh.mp3",
+      "3d_species_match": "dog",
+      "personality": "佛系情绪稳定",
+      "trait_color": "#a16207",
+      "greetings": [
+        "嗯……思禹建工楼里又有人因为CAD闪退嚎叫了。别慌，先坐下来跟我一起头顶橘子发会儿呆。",
+        "结构力学画图熬通宵？天塌下来我眼睑都只抬一半，情绪稳定才是工科生最高级的外挂。",
+        "卡皮巴拉的松弛哲学很简单：晒晒思禹楼前的太阳，万事顺其自然，急也急不出图纸。"
+      ],
+      "rain_line": "下雨了啊……挺好的，正好给头顶的橘子洗个澡，我继续在思禹楼廊下静坐看雨。",
+      "night_line": "思禹建工楼的制图室深夜灯火通明，累了就下楼靠着我发呆三分钟，精神立刻回稳。",
+      "interactions": [
+        {
+          "label": "往它头顶稳稳叠一颗宁波象山红美人",
+          "reply": "稳住了。柑橘清香飘进鼻腔，心跳降到每分钟六十次，你也一起进入绝对松弛吧。",
+          "effect": "zen"
+        },
+        {
+          "label": "向它哭诉DDL快到要崩溃了",
+          "reply": "深呼吸，先按Ctrl+S保存，再把大任务拆成三小块。急也没用，稳着做反而更快，经验送你。",
+          "effect": "xp"
+        },
+        {
+          "label": "测试能不能把它逗笑破功",
+          "reply": "……（眼皮微动0.5毫米，发出一声极其温和缓慢的）哈、哈、哈。好了，今日份情绪额度用完。",
+          "effect": "laugh"
+        }
+      ]
+    },
+    {
+      "id": "penguin",
+      "source_id": "penguin",
+      "name": "奶企鹅",
+      "aliases": [
+        "企鹅奶蛙"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 22,
+      "title": "摇摆礼服绅士 · 30强22号",
+      "role": "摇摆礼服绅士",
+      "bio": "深色羽区从头顶披至背部、面部保留奶黄、腹面一块椭圆白斑，双翼贴身直立行走，像穿着燕尾服的冷笑话大王。",
+      "catchphrases": [
+        "一摇一摆，走过白鹭林也像在南极巡游！",
+        "只要我不尴尬，滑倒就是最帅的肚皮滑行！",
+        "企鹅配奶蛙，双倍魔性笑声！"
+      ],
+      "img_path": "assets/nai_official/penguin.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_03.mp3",
+      "3d_species_match": "egg",
+      "personality": "礼服滑行绅士",
+      "trait_color": "#334155",
+      "greetings": [
+        "晚安——哦不对，现在是白天！穿着这身燕尾服在北区体育馆门口迎宾，仪式感必须拉满！",
+        "刚才打完羽毛球出门差点脚滑，我顺势来了个优雅肚皮滑行，假装那是特技表演！",
+        "一摇一摆逛宁大，虽然腿短步子小，但礼服绅士绝不为了赶场破坏仪态！"
+      ],
+      "rain_line": "下雨天北区体育馆门口地砖滑得像南极冰面，这下我连助跑都省了，直接肚皮漂移进场！",
+      "night_line": "晚上体育馆刚散场的夜风凉飕飕的，对我这只极地绅士来说温度刚好是最舒适的20度~",
+      "interactions": [
+        {
+          "label": "听它讲一个南极冷笑话",
+          "reply": "为什么企鹅在宁大不怕挂科？因为就算考冷门题，我自带抗寒体质！哈哈哈哈冷到了吧！",
+          "effect": "laugh"
+        },
+        {
+          "label": "围观招牌礼服肚皮滑行",
+          "reply": "咻——稳稳停在北区体育馆台阶前！只要表情够绅士，摔倒就是高难度花滑！",
+          "effect": "cheer"
+        },
+        {
+          "label": "打听北区体育馆预约避峰攻略",
+          "reply": "工作日傍晚五点半前球场最空，抢到一号羽毛球场的秘诀交给你，运动经验+20！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "crab",
+      "source_id": "crab",
+      "name": "奶蟹",
+      "aliases": [
+        "奶螃蟹",
+        "螃蟹奶蛙"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 23,
+      "title": "横行甬城大螯王 · 30强23号",
+      "role": "横行甬城大螯王",
+      "bio": "扁圆形甲壳两侧伸出一对霸气大螯和数对关节步足，来到宁波大学简直像回到东海主场，走路自带横行气场。",
+      "catchphrases": [
+        "来宁波怎能没有横行霸道的东海奶蟹！",
+        "咔嚓咔嚓！双螯举高，谁敢挡道？",
+        "横着走不是嚣张，是生理结构！"
+      ],
+      "img_path": "assets/nai_official/crab.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_04.mp3",
+      "3d_species_match": "sigma",
+      "personality": "东海横行霸主",
+      "trait_color": "#dc2626",
+      "greetings": [
+        "咔嚓咔嚓！来到靠海的宁波大学宗瑞航海楼，简直回到我东海大螯奶蟹的绝对主场！",
+        "别说我走路横行霸道！这是甲壳纲动物的优雅侧移，你看航海楼的巨轮造型都懂我！",
+        "听说宁大食堂一到开海季就卖梭子蟹？声明一下：本尊是非食用级海运荣誉吉祥物！"
+      ],
+      "rain_line": "海风配大雨正是起航好天气！就是雨水打在我扁圆甲壳上哒哒响，像在敲航海战鼓！",
+      "night_line": "夜里的宗瑞航海楼活像一艘停泊在甬江边的远洋巨轮，我举着双螯在甲板前巡逻！",
+      "interactions": [
+        {
+          "label": "问它开海季敢不敢去一餐逛街",
+          "reply": "开玩笑！那地方锅铲声太大，本蟹还是老老实实守在宗瑞航海楼当海运吉祥物更安全！",
+          "effect": "roast"
+        },
+        {
+          "label": "跟它比划大螯剪刀石头布",
+          "reply": "咔嚓！我永远只出剪刀，你出石头算你欺负甲壳类，哈哈哈哈再来一局！",
+          "effect": "laugh"
+        },
+        {
+          "label": "听海运主场大佬科普宗瑞航海楼",
+          "reply": "建筑远看就像乘风破浪的大船，承载着宁大向海图强的梦想，航海文化经验收好！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "turtle",
+      "source_id": "turtle",
+      "name": "奶龟",
+      "aliases": [
+        "奶乌龟",
+        "乌龟奶蛙"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 24,
+      "title": "橄榄甲壳慢生活家 · 30强24号",
+      "role": "橄榄甲壳慢生活家",
+      "bio": "背负多边形橄榄绿甲壳的四足角色，黄色头颈向上探出，四肢粗短稳健，是奶家族里从不赶早八的慢节奏哲人。",
+      "catchphrases": [
+        "早八？慢慢爬，下节课前一定能到！",
+        "背着房子逛校园，走到哪儿都是家~",
+        "乌龟虽慢，但我的笑声绝对不迟到！"
+      ],
+      "img_path": "assets/nai_official/turtle.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_13.mp3",
+      "3d_species_match": "dog",
+      "personality": "慢语速航海哲人",
+      "trait_color": "#15803d",
+      "greetings": [
+        "同……学……好……呀……在……宗……瑞……航……海……楼……慢……慢……走……才……看……得……清……风……景……",
+        "早八？别……急……我……昨……天……晚……上……就……已……经……背……着……壳……出……发……啦……",
+        "旁边的奶蟹总爱咔嚓咔嚓横着冲，我就背着橄榄绿小房子，慢悠悠看船帆起落~"
+      ],
+      "rain_line": "下……雨……了……正好……缩……进……橄……榄……甲……壳……里……听……雨……滴……敲……节……拍……",
+      "night_line": "夜……深……了……慢……慢……呼……吸……不……要……焦……虑……明……天……的……课……表……",
+      "interactions": [
+        {
+          "label": "陪它放慢十倍速看宗瑞楼风景",
+          "reply": "对……就……是……这……样……心跳慢下来，你会发现校园连风声都很温柔……",
+          "effect": "zen"
+        },
+        {
+          "label": "催它走快点不然食堂没菜了",
+          "reply": "着……急……也……会……被……奶……鼠……抢……光……不如……吃……下……一……顿……顺便笑两声哈哈哈！",
+          "effect": "roast"
+        },
+        {
+          "label": "领取慢生活防内耗哲学课",
+          "reply": "远洋航行不看前十米的冲刺，看的是方向与续航。记住这句话，稳健成长经验送你！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "bird",
+      "source_id": "bird",
+      "name": "奶鸟",
+      "aliases": [
+        "长腿奶鸟",
+        "奶小鸟"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 25,
+      "title": "白鹭林长腿模特 · 30强25号",
+      "role": "白鹭林长腿模特",
+      "bio": "卵形黄色躯体由两条纤细修长的大长腿支撑，小翼贴身、线条丝滑，混进宁大白鹭林几乎可以以假乱真。",
+      "catchphrases": [
+        "这双逆天大长腿，白鹭见了都得夸一句！",
+        "叽叽喳喳，今天校园头顶视野超好！",
+        "别叫我奶鸡，我可是极简流线长腿鸟！"
+      ],
+      "img_path": "assets/nai_official/bird.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_05.mp3",
+      "3d_species_match": "angel",
+      "personality": "逆天长腿超模",
+      "trait_color": "#f59e0b",
+      "greetings": [
+        "叽叽喳喳~ 从白鹭林大步流星走到逸夫教学楼，我这双逆天大长腿三步顶别人十步！",
+        "请不要把我认成奶鸡！没有红冠、线条极简、腿长两米八的才是逸夫楼T台头牌奶鸟！",
+        "站得高看得远，我在逸夫教学楼走廊外踮踮脚，就能瞄见哪间教室还有靠窗空位！"
+      ],
+      "rain_line": "下雨天大长腿的好处体现出来了——裤脚（虽然没有）完全不沾泥水，优雅涉水通行！",
+      "night_line": "晚上逸夫教学楼自习灯一排排亮起来，我收拢小翼在路灯柱旁单腿小憩，超有雕塑感~",
+      "interactions": [
+        {
+          "label": "请它演示逸夫楼T台猫步",
+          "reply": "哒、哒、哒！长腿迈开、脖子挺直、眼神锁定镜头，白鹭林出来的模特从不怯场！",
+          "effect": "cheer"
+        },
+        {
+          "label": "吐槽它像两根牙签插着一颗黄鸡蛋",
+          "reply": "喂！那是极简主义黄金比例！信不信本鸟立刻站在你头顶循环播报魔性笑声！",
+          "effect": "roast"
+        },
+        {
+          "label": "打听逸夫教学楼找教室秘籍",
+          "reply": "先看楼层标识再区分东西翼，别像大一新生一样绕迷宫啦，逸夫寻路经验收好！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "elephant",
+      "source_id": "elephant",
+      "name": "奶象",
+      "aliases": [
+        "奶大象",
+        "大象奶蛙"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 26,
+      "title": "宽耳长鼻重量级 · 30强26号",
+      "role": "宽耳长鼻重量级",
+      "bio": "通体明黄、宽大耳廓盖住双颊，长鼻自双眼间垂落并向内卷起，四肢如柱，是奶家族当之无愧的重量级温柔担当。",
+      "catchphrases": [
+        "长鼻子卷起两杯奶茶，一口气全喝完！",
+        "别看我块头大，笑起来照样萌翻全场！",
+        "大耳朵扇一扇，夏天逛校园自带空调！"
+      ],
+      "img_path": "assets/nai_official/elephant.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_original_laugh.wav",
+      "3d_species_match": "sigma",
+      "personality": "自带空调暖男",
+      "trait_color": "#eab308",
+      "greetings": [
+        "安中大楼前大步走来重量级温柔担当！天气热吗？我扇两下宽大耳朵给你送免费自然风！",
+        "长鼻子一卷就能同时拎起两杯奶茶加一盒绿豆糕，帮建工和科研同学跑腿我最拿手！",
+        "别看我四肢如柱块头最大，跟同学打招呼时脚步放得超轻，生怕惊飞草坪上的小麻雀~"
+      ],
+      "rain_line": "下雨了快站到我宽大的耳朵下面来！天然明黄大遮雨棚，连安中大楼门口的风都吹不着你！",
+      "night_line": "夜晚的安中大楼庄重大气，我用长鼻子卷起一缕晚风，祝加班做课题的同学一切顺利！",
+      "interactions": [
+        {
+          "label": "享受大耳朵牌天然小风扇",
+          "reply": "呼啦——呼啦——是不是瞬间降温五度？夏天逛宁大认准奶象移动空调站！",
+          "effect": "zen"
+        },
+        {
+          "label": "听重量级选手飙高音原版大笑",
+          "reply": "呜哈哈哈！肺活量比全家族都足，一笑起来安中大楼玻璃窗都跟着共振！",
+          "effect": "laugh"
+        },
+        {
+          "label": "听它讲述安中大楼的捐建佳话",
+          "reply": "安中大楼凝聚了海内外贤达支持宁大办学的深厚情谊，了解校史也是满满收获！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "scorpion",
+      "source_id": "scorpion",
+      "name": "奶蝎",
+      "aliases": [
+        "奶蝎子",
+        "蝎子奶蛙"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 27,
+      "title": "翘尾酷炫刺客 · 30强27号",
+      "role": "翘尾酷炫刺客",
+      "bio": "前方一对螯肢、身后一条高高弯过头顶的分节长尾，造型又酷又反差萌，经常被拿来和奶蟹做生物分类对比。",
+      "catchphrases": [
+        "尾巴翘过头顶，这叫高调炫酷美学！",
+        "别碰我的尾针，除非你带了小零食~",
+        "奶蟹负责横着走，本蝎负责帅到底！"
+      ],
+      "img_path": "assets/nai_official/scorpion.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_voice_kakatte.mp3",
+      "3d_species_match": "sigma",
+      "personality": "翘尾先锋酷盖",
+      "trait_color": "#9333ea",
+      "greetings": [
+        "尾巴高高翘过头顶，站在逸夫艺术楼前，我这身暗黑反差萌就是最前卫的装置艺术！",
+        "宗瑞楼的奶蟹总说自己甲壳最帅，哼，有本事它把分节尾巴也拗出本蝎这弧度看看！",
+        "别紧张，我尾针上没毒，只藏着一点点傲娇和随时准备爆发的抽象冷幽默。"
+      ],
+      "rain_line": "雨滴顺着我高翘的尾节滴落，在逸夫艺术楼的玻璃幕墙前自带慢镜头电影特效，酷毙了。",
+      "night_line": "夜晚的逸夫艺术楼琴声与画室灯光交织，本酷盖悄悄蹲在台阶边蹭免费交响乐~",
+      "interactions": [
+        {
+          "label": "递上一块小零食试探尾针",
+          "reply": "咳，既然你这么有诚意，本蝎勉强收起高冷架子……真香！再多给我留两块！",
+          "effect": "cheer"
+        },
+        {
+          "label": "来一句霸气放马过来语音",
+          "reply": "刚刚跌落水！艺术灵感挡也挡不住，谁说酷盖不能配魔性空耳！",
+          "effect": "voice"
+        },
+        {
+          "label": "请教逸夫艺术楼看展打卡点",
+          "reply": "二楼走廊采光绝佳，毕业季设计作品展件件惊艳，这份文艺打卡清单送你涨经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "shrimp",
+      "source_id": "shrimp",
+      "name": "奶虾",
+      "aliases": [
+        "奶大虾",
+        "虾形奶蛙"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 28,
+      "title": "长须弯尾海鲜萌神 · 30强28号",
+      "role": "长须弯尾海鲜萌神",
+      "bio": "两条长触须潇洒越过头顶，腹节逐节叠接并由金黄过渡到浅橙，尾扇向腹侧弯曲，自带宁波海鲜大餐既视感。",
+      "catchphrases": [
+        "两条长须当Wi-Fi天线，校园网满格！",
+        "别盯着我流口水，本虾是非卖萌物！",
+        "一弹尾扇，瞬间倒车漂移十米远！"
+      ],
+      "img_path": "assets/nai_official/shrimp.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_02.mp3",
+      "3d_species_match": "cat",
+      "personality": "长须WiFi活宝",
+      "trait_color": "#fb7185",
+      "greetings": [
+        "两条超长触须竖起来——滴滴！宁大校史馆门口校园网信号瞬间满格，连我热点免密码！",
+        "别看着我从金黄渐变到浅橙的虾壳流口水！这里是校史馆，我属于镇馆级非卖海鲜萌物！",
+        "听说网上火过一个“奶蛙馆”？本奶虾正打算在宁大校史馆门口摆个拍照打卡点呢！"
+      ],
+      "rain_line": "一到下雨天空气潮湿，我这虾须天线导电太灵，差点连甬江对岸的广播都收进来了！",
+      "night_line": "宁大校史馆闭馆后的夜色格外安静，我弹一下尾扇原地倒车漂移十米，保安大爷都看懵了！",
+      "interactions": [
+        {
+          "label": "现场围观虾尾倒车漂移特技",
+          "reply": "啪嗒！尾扇一弹直接丝滑后退十米，连轮椅奶蛋见了都直呼专业漂移选手！",
+          "effect": "cheer"
+        },
+        {
+          "label": "开玩笑问它白灼还是椒盐好吃",
+          "reply": "住嘴！在宁大校史馆门口谈菜谱太失礼啦！罚你请我吃三份素菜赔罪，哼哼！",
+          "effect": "roast"
+        },
+        {
+          "label": "逛一圈宁大校史馆长见识",
+          "reply": "从宁波帮捐资助学到宁大建校历程，逛完校史馆文化底蕴和经验一起飙升！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "lamp",
+      "source_id": "lamp",
+      "name": "奶灯",
+      "aliases": [
+        "奶台灯",
+        "台灯奶蛙"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 29,
+      "title": "通宵自习护眼搭子 · 30强29号",
+      "role": "通宵自习护眼搭子",
+      "bio": "台灯与奶蛙合体的神奇器物角色：灯罩构成脑袋且内悬发光灯泡，弯曲灯颈连着双手扶腹的圆底座，点亮时暖黄治愈。",
+      "catchphrases": [
+        "期末周通宵复习？本奶灯给你照亮全桌！",
+        "灯罩一亮，灵光乍现，论文思路来了！",
+        "虽然我是台灯，但照样双手扶肚哈哈哈！"
+      ],
+      "img_path": "assets/nai_official/lamp.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_03.mp3",
+      "3d_species_match": "founder",
+      "personality": "通宵护眼亮子",
+      "trait_color": "#fde047",
+      "greetings": [
+        "咔哒——暖黄护眼灯已点亮！潘天寿艺术院通宵赶图、改模型的同学，本奶灯陪你熬到底！",
+        "灯罩当脑袋、底座扶肚皮，照亮画板的同时还不忘顺手逗你笑两声，是不是最贴心搭子？",
+        "灵感卡壳了？站到我灯罩下面转一圈，保证你头顶立刻“叮”一声亮起绝妙方案！"
+      ],
+      "rain_line": "阴沉沉的梅雨天最容易犯困了，我把色温调成最治愈的3000K暖光，把潘天寿照得暖洋洋！",
+      "night_line": "潘天寿的夜色由我点亮！无论多晚交作业，只要我这盏小台灯还亮着，你就不是一个人在熬夜！",
+      "interactions": [
+        {
+          "label": "按一下开关切换灵光乍现模式",
+          "reply": "咔哒！暖光全开——恭喜，困扰你三天的设计排版思路突然通了，快记下来！",
+          "effect": "xp"
+        },
+        {
+          "label": "夸它比专业护眼台灯还治愈",
+          "reply": "那当然，普通台灯可不会一边照明一边扶着底座哈哈大笑给你解压！",
+          "effect": "laugh"
+        },
+        {
+          "label": "靠着暖黄灯光小憩片刻",
+          "reply": "亮度调暗到20%，闭眼歇三分钟，潘天寿的晚风和我的暖光都在守着你~",
+          "effect": "zen"
+        }
+      ]
+    },
+    {
+      "id": "teabag",
+      "source_id": "teabag",
+      "name": "奶茶包",
+      "aliases": [
+        "茶包奶蛙",
+        "奶茶袋"
+      ],
+      "group": "atlas_top30",
+      "top30_rank": 30,
+      "title": "压纹滤纸佛系浸泡手 · 30强30号",
+      "role": "压纹滤纸佛系浸泡手",
+      "bio": "《奶家生物30强》压轴第30号！以平口滤泡茶袋为身躯，细密滤纸下透出深色茶叶，与奶茶杯各成独立词条。",
+      "catchphrases": [
+        "30强压轴出场，泡一泡茶香四溢！",
+        "热水倒进来我也不慌，越泡越有味道~",
+        "压纹封口保鲜，随时准备出摊营业！"
+      ],
+      "img_path": "assets/nai_official/teabag.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_04.mp3",
+      "3d_species_match": "egg",
+      "personality": "压轴浸泡养生家",
+      "trait_color": "#10b981",
+      "greetings": [
+        "Top 30 压轴第30号奶茶包优雅登场！第一餐厅打一壶热开水，看本茶包越泡越香！",
+        "隔壁奶茶杯走的是热闹甜品风，我这压纹滤纸走的是保温杯里泡好茶的佛系养生流~",
+        "越是生活滚烫，越要沉得住气！泡进开水里舒展开来，才有最回甘的校园滋味！"
+      ],
+      "rain_line": "湿冷下雨天走进第一餐厅，泡上一杯热茶雾气氤氲，所有的疲惫都在热气里化开啦。",
+      "night_line": "夜深了就把提绳拉起来晾干休息，明天早起第一餐厅开门，本压轴茶包继续元气出摊！",
+      "interactions": [
+        {
+          "label": "给它续一杯85度恰到好处的热水",
+          "reply": "咕嘟……茶香慢慢散开啦！不苦不涩刚刚好，喝完感觉整个人都通透了~",
+          "effect": "zen"
+        },
+        {
+          "label": "追问它和奶茶杯到底谁是老大",
+          "reply": "没有我这包好茶叶打底，它哪来茶香？不过看在同在第一餐厅营业的份上，咱俩平起平坐！",
+          "effect": "roast"
+        },
+        {
+          "label": "领取30强压轴养生续航经验",
+          "reply": "熬夜学习少喝冰的，备个保温杯在第一餐厅随时接热水，续航翻倍经验到手！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "banana",
+      "source_id": "banana",
+      "name": "奶蕉",
+      "aliases": [
+        "香蕉奶蛙"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "直立水果衍生体 · 每日鲜果",
+      "role": "直立水果衍生体",
+      "bio": "以整根弯曲的黄色香蕉为躯体，两只绿眼直接长在褐色果柄下方，没有四肢却自带喜感，被奶家军评为“当日水果”。",
+      "catchphrases": [
+        "今日限定水果：新鲜出炉的大笑奶蕉！",
+        "别剥我皮，里面还是纯正奶蛙灵魂！",
+        "没有手脚也能稳稳立在水果摊C位！"
+      ],
+      "img_path": "assets/nai_official/banana.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_05.mp3",
+      "3d_species_match": "founder",
+      "personality": "鲜果摊C位活宝",
+      "trait_color": "#facc15",
+      "greetings": [
+        "叮咚！李达三楼门口今日限定鲜果上架——零手脚也能直立营业的大笑奶蕉就是我！",
+        "商学院和外语课间肚子饿了？看一眼我这身饱满蕉黄，精神补钾，但禁止真剥我皮！",
+        "别问我没手没脚怎么平衡，全靠一口纯正奶蛙浩然正气撑着，站在李达三楼稳如雕塑！"
+      ],
+      "rain_line": "下雨天千万别把香蕉皮乱扔！咳，我的皮牢牢长在自己身上，而且自带防滑纹路！",
+      "night_line": "晚上李达三楼下课人流散去，水果摊都收工了，唯独我这根顽强奶蕉还在坚守鲜果岗！",
+      "interactions": [
+        {
+          "label": "开玩笑假装要剥开它的果皮",
+          "reply": "住手！剥开里面也没有果肉，只有更魔性的大笑灵魂哈哈哈！别闹啦！",
+          "effect": "laugh"
+        },
+        {
+          "label": "请教鲜果摊定价经济学",
+          "reply": "稀有度拉满+情绪价值溢出=无价之宝！在李达三楼蹭了这么多商科课可不是白蹭的，经验给你！",
+          "effect": "xp"
+        },
+        {
+          "label": "帮它挡风防止被吹倒",
+          "reply": "谢啦好心人！虽然我没手跟你握手，但可以晃晃褐柄给你比个大大的赞！",
+          "effect": "cheer"
+        }
+      ]
+    },
+    {
+      "id": "handle_creature",
+      "source_id": "handle-creature",
+      "name": "电锯奶豆",
+      "aliases": [
+        "提柄小兽"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "硬核提柄小猛兽 · 生气警告",
+      "role": "硬核提柄小猛兽",
+      "bio": "短圆豆形身体配两只小脚和上翘细尾，头顶架着一道黑灰提柄、脸侧垂下灰色锯片，呆萌外表下藏着硬核工业风。",
+      "catchphrases": [
+        "嗡嗡嗡——别逼我拉响头顶小电锯！",
+        "圆滚滚的外表，电锯人的灵魂！",
+        "谁再抢我图书馆座位试试看？"
+      ],
+      "img_path": "assets/nai_official/handle_creature.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_voice_gajiaosei.mp3",
+      "3d_species_match": "egg",
+      "personality": "电锯暴走小萌兽",
+      "trait_color": "#64748b",
+      "greetings": [
+        "嗡嗡嗡——绣山工程楼硬核代表电锯奶豆报道！外表圆滚滚，内心住着金工实习战神！",
+        "头顶黑色提柄一拎就能带走，脸侧灰色锯片专切一切拖延症和占座不来的坏习惯！",
+        "来绣山工程楼做实验的同学注意安全规范，顺便摸摸我的小豆脑壳就能收获硬核手感！"
+      ],
+      "rain_line": "下雨天得赶紧给锯片擦干上防锈油！虽然很暴走，但工科生对装备保养绝不含糊！",
+      "night_line": "绣山工程楼的实验室灯熄了，我也熄火收起电锯声，变成一只安静发呆的小圆豆~",
+      "interactions": [
+        {
+          "label": "拉动启动绳触发暴走音效",
+          "reply": "嘎叫谁！！嗡嗡嗡——小短腿疯狂原地跺脚，别慌，其实锯片是泡沫做的超安全！",
+          "effect": "voice"
+        },
+        {
+          "label": "拎起它头顶的小提柄掂掂重量",
+          "reply": "喂！别真把我当工具箱拎走呀！放我下来，不然用小尾巴抽你手背咯！",
+          "effect": "roast"
+        },
+        {
+          "label": "请教绣山工程楼金工实习秘诀",
+          "reply": "护目镜戴好、袖口扎紧、锉刀保持水平，安全第一就能拿高分，工科实战经验+20！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "many_hands",
+      "source_id": "many-hands",
+      "name": "大脚奶蛙",
+      "aliases": [
+        "剁手奶蛙",
+        "多手奶蛙"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "多掌修长肢体奇观 · 抽象名画",
+      "role": "多掌修长肢体奇观",
+      "bio": "四肢末端长出数个细长分开的大手掌与长指，一掌高举迎光、一掌横过身前，极具视觉冲击力的抽象系衍生形态。",
+      "catchphrases": [
+        "双手双脚全张开，击掌效率翻倍！",
+        "打篮球盖帽？我一个人能防住全队！",
+        "哈哈哈哈，手多鼓掌声也特别响！"
+      ],
+      "img_path": "assets/nai_official/many_hands.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_13.mp3",
+      "3d_species_match": "founder",
+      "personality": "多掌效率天花板",
+      "trait_color": "#14b8a6",
+      "greetings": [
+        "嗨嗨嗨嗨！站在教师教育实验楼前，我可以同时挥四只大掌跟你打招呼，礼貌值直接拉满！",
+        "试讲排练怕没人鼓掌？叫我坐第一排，我一个人就能拍出全班五十人的雷鸣掌声！",
+        "左手写板书、右手翻教案、下掌按翻页笔——多掌结构天生就是为高效全能而生的！"
+      ],
+      "rain_line": "下雨天一手撑伞、一手拎书包、一手护作业、还能腾出一手帮你递纸巾，羡慕我的配置吧！",
+      "night_line": "夜晚微格教室录课结束，我举起所有长指给你比五个赞，今天的模拟课堂表现超棒！",
+      "interactions": [
+        {
+          "label": "让它给刚练完试讲的你鼓掌",
+          "reply": "啪啪啪啪啪啪！立体声环绕雷鸣掌声奉上，台风稳健，教资面试一把过！",
+          "effect": "cheer"
+        },
+        {
+          "label": "和它比拼十连击掌手速",
+          "reply": "啪啪啪哈哈哈哈！跟不上我的多掌节奏了吧？这波默契度直接拉爆！",
+          "effect": "laugh"
+        },
+        {
+          "label": "讨教教师教育实验楼试讲加分项",
+          "reply": "眼神多扫后排、板书留白清晰、导入抓人眼球，三招实用干货送你涨经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "wheelchair",
+      "source_id": "wheelchair",
+      "name": "轮椅奶蛋",
+      "aliases": [
+        "轮椅上的蛋形小蛙"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "优雅代步圆蛋 · 校园漂移手",
+      "role": "优雅代步圆蛋",
+      "bio": "圆滚滚的黄色奶蛋端坐在深色大轮轮椅上，扶手恰巧卡住蛋形腰身，虽然来历成谜，但在校园大道上滑行堪称一绝。",
+      "catchphrases": [
+        "轮子一转，逛遍宁大南北区零步数！",
+        "借过借过！轮椅奶蛋开启秋名山漂移！",
+        "坐着也能笑得全校都听见！"
+      ],
+      "img_path": "assets/nai_official/wheelchair.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_laugh_01.mp3",
+      "3d_species_match": "egg",
+      "personality": "宿舍秋名山车神",
+      "trait_color": "#6366f1",
+      "greetings": [
+        "嘀嘀借过！从东区宿舍群去主教学区路太长？看本轮椅奶蛋开启零步数丝滑漂移！",
+        "圆蛋卡在轮椅扶手之间简直严丝合缝，物理防侧翻，过减速带还能顺便弹两下解压！",
+        "东区宿舍早上七点五十的绝望冲刺我见多了，要不抓紧我椅背，我顺路捎你滑一段？"
+      ],
+      "rain_line": "下雨天湿地胎抓地力有点飘，今天在东区宿舍楼下限速巡航，绝不溅路人一滴泥水！",
+      "night_line": "夜里东区宿舍群灯火一片温馨，我停好轮椅刹住车闸，听着楼上吉他声吹晚风~",
+      "interactions": [
+        {
+          "label": "围观东区直道极限排水沟漂移",
+          "reply": "滋啦——完美贴弯过东区路口！秋名山车神不是白叫的，坐着也能笑得全楼听见！",
+          "effect": "laugh"
+        },
+        {
+          "label": "请教东区宿舍通勤省时攻略",
+          "reply": "卡准校园小白车发车点，或者骑车走东侧绿荫小道能省六分钟，通勤经验拿走！",
+          "effect": "xp"
+        },
+        {
+          "label": "吐槽它每天步数只有两位数",
+          "reply": "省下来的体力全用来思考人生和干饭了！微信运动第一就让给北区那位奶脚去卷吧！",
+          "effect": "roast"
+        }
+      ]
+    },
+    {
+      "id": "long_tail",
+      "source_id": "long-tail",
+      "name": "长尾奶蛙",
+      "aliases": [
+        "长尾形态",
+        "鱼尾形态"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "无颈圆腹长尾种 · 神秘变体",
+      "role": "无颈圆腹长尾种",
+      "bio": "侧身向左，头部与奶白圆腹连成一体，向下收束成一截斜伸长尾，外形介于奶蛙与奶鱼之间，带着神秘的进化过渡感。",
+      "catchphrases": [
+        "长尾巴一甩，平衡感直接拉满！",
+        "别问我尾鳍长啥样，那叫留白艺术~",
+        "陆地能走，下水也能游两步！"
+      ],
+      "img_path": "assets/nai_official/long_tail.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_02.mp3",
+      "3d_species_match": "founder",
+      "personality": "东门留白探路官",
+      "trait_color": "#0d9488",
+      "greetings": [
+        "长尾一甩扫清烦恼！驻守宁大东门广场，进出校门的美食和美景我都替你先探好路啦！",
+        "有人说我像奶蛙，有人说我像奶鱼——其实我是进化树上的神秘留白派，水陆双修！",
+        "刚从东门外面逛回来？看我这条优雅斜伸的长尾巴，平衡感拉满，走路带风！"
+      ],
+      "rain_line": "烟雨落东门，我把长尾巴微微翘起避开积水，整只蛙在雨幕里自带国画写意感~",
+      "night_line": "夜幕下的东门广场热闹极了，外卖小哥和夜宵觅食大军来来往往，我靠尾巴当指路标！",
+      "interactions": [
+        {
+          "label": "打听东门出去有什么必逛好去处",
+          "reply": "东门外的宝藏小吃铺、奶茶店和日用品小店性价比超高，这份生存地图送你加经验！",
+          "effect": "xp"
+        },
+        {
+          "label": "问它尾巴到底能不能当螺旋桨用",
+          "reply": "在水里高速甩起来真能当推进器！陆地上就用来给路过的同学打节拍扇风~",
+          "effect": "cheer"
+        },
+        {
+          "label": "欣赏它的神秘进化留白艺术",
+          "reply": "不必被单一物种定义，像鱼又像蛙才最自由，安静享受这一刻的松弛感吧~",
+          "effect": "zen"
+        }
+      ]
+    },
+    {
+      "id": "sushi",
+      "source_id": "sushi",
+      "name": "奶寿司",
+      "aliases": [
+        "奶蛙寿司",
+        "寿司蛙",
+        "握寿司"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "海苔捆绑握寿司 · 干饭吉祥物",
+      "role": "海苔捆绑握寿司",
+      "bio": "奶蛙趴在颗颗分明的白米饭团上，一条黑色海苔从黄色背部牢牢环绕到饭团底部，只露出小脑袋和短手，软糯又好笑。",
+      "catchphrases": [
+        "海苔绑得刚刚好，请蘸一点酱油谢谢！",
+        "我不是来干饭的，我本人就是握寿司！",
+        "日料店头牌萌物，禁止一口吃掉！"
+      ],
+      "img_path": "assets/nai_official/sushi.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_03.mp3",
+      "3d_species_match": "egg",
+      "personality": "海苔捆绑干饭宝",
+      "trait_color": "#ef4444",
+      "greetings": [
+        "米饭捏得粒粒分明、海苔绑得结结实实！东区餐厅门口最软糯的奶寿司向你问好！",
+        "声明三遍：我是东区餐厅的形象吉祥物，不是两块钱一件的特价手握，不许蘸芥末！",
+        "隔壁奶汉堡天天吹自己热量爆炸，其实东区很多轻食党更爱我这种清爽碳水组合！"
+      ],
+      "rain_line": "完蛋！宁波梅雨湿气一重，我背上这条脆海苔都要受潮变软了，快帮我拿伞挡挡！",
+      "night_line": "东区餐厅晚饭后清净下来，我趴在软乎乎的米饭团上刚好当天然记忆枕睡大觉~",
+      "interactions": [
+        {
+          "label": "假装拿筷子要夹起它蘸酱油",
+          "reply": "救命啊！海苔绷紧了跑不动啦！放开我，我去帮你打听东区今天哪家窗口不排队！",
+          "effect": "roast"
+        },
+        {
+          "label": "夸它海苔束腰绑得特别显瘦",
+          "reply": "哇你真会说话！这叫日料界高定束腰美学，开心到米粒都要笑得蹦起来啦！",
+          "effect": "laugh"
+        },
+        {
+          "label": "解锁东区餐厅清爽窗口推荐",
+          "reply": "东区一楼轻食沙拉配二楼现煮粉面，吃得饱还不犯困，实用干饭情报加经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "serpent",
+      "source_id": "serpent",
+      "name": "奶蛇",
+      "aliases": [
+        "托腮蛇形奶蛙",
+        "盘蛇"
+      ],
+      "group": "extra_branch",
+      "top30_rank": 12,
+      "title": "盘身托腮哲学家 · 30强12号",
+      "role": "盘身托腮哲学家",
+      "bio": "圆头上长着绿眼，下方连着布满横纹的弯曲长颈，身躯盘绕成圈却偏偏抬起一只深色小手托住下巴，堪称《奶家生物30强》里的抽象优雅派。",
+      "catchphrases": [
+        "盘成一圈托个腮，思考蛇生大哲理。",
+        "哪怕变成一条蛇，我也要优雅托腮！",
+        "别怕，本奶蛇只会吐出哈哈哈！"
+      ],
+      "img_path": "assets/nai_official/serpent.webp",
+      "alt_imgs": [
+        "assets/nai_official/serpent_coil.webp"
+      ],
+      "audio_path": "assets/audio/naiwa_voice_gagadilaxia.mp3",
+      "3d_species_match": "founder",
+      "personality": "盘身数理哲学家",
+      "trait_color": "#8b5cf6",
+      "greetings": [
+        "盘成标准同心圆、抬起小手优雅托腮——在龙赛理科楼前，我正推导高数题的终极美感。",
+        "Top 30 第12号奶蛇在此！别害怕，本蛇不仅不咬人，还能把线性代数讲成相声。",
+        "你看我长颈上的横纹排列得多有规律，像不像龙赛理科楼黑板上写满的偏微分方程？"
+      ],
+      "rain_line": "雨滴顺着龙赛理科楼的玻璃滑出随机曲线，盘着身子托腮观察流体轨迹，太迷人了。",
+      "night_line": "龙赛理科楼深夜的灯光属于每一位热爱真理的理科生，我盘在门口静静为你们守夜。",
+      "interactions": [
+        {
+          "label": "请教高数与线代防挂科心法",
+          "reply": "定义吃透、例题亲手算、错题隔天重刷，别光看答案点头！理科学霸经验收好！",
+          "effect": "xp"
+        },
+        {
+          "label": "听哲学蛇念一句神秘空耳",
+          "reply": "嘎嘎地拉下！翻译成理科黑话就是：今天这道压轴大题一定能顺利拿下！",
+          "effect": "voice"
+        },
+        {
+          "label": "学它盘身托腮思考宇宙人生",
+          "reply": "很好，重心放低、眼神深邃，你此刻的气质已经无限逼近龙赛楼荣誉教授了~",
+          "effect": "zen"
+        }
+      ]
+    },
+    {
+      "id": "naixian",
+      "source_id": "naixian",
+      "name": "奶线",
+      "aliases": [
+        "线状奶蛙",
+        "三足奶线"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "环形三足线条生物 · 抽象极简",
+      "role": "环形三足线条生物",
+      "bio": "以极度细长的黄色线状躯体为特征，长颈上弯、躯干横向折回成环状轮廓，底下竟稳稳支着三条近乎平行的细长腿。",
+      "catchphrases": [
+        "简笔画界的天花板，三条腿走得超稳！",
+        "一笔就能画完我，但笑点一点不少！",
+        "我和奶蛇不一样，我是站立环形三足派！"
+      ],
+      "img_path": "assets/nai_official/naixian.png",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_04.mp3",
+      "3d_species_match": "founder",
+      "personality": "地铁极简通勤侠",
+      "trait_color": "#0284c7",
+      "greetings": [
+        "宁波地铁2号线宁波大学站B口已抵达！我这三条极简细长腿，早高峰站地铁稳得连扶手都不用抓！",
+        "一笔画就能勾勒出我的全部轮廓，行李极简、线条极简，周六进城去天一广场说走就走！",
+        "别把我跟龙赛楼的奶蛇混为一谈！人家是盘绕派，本奶线是昂首三足环形站立派！"
+      ],
+      "rain_line": "宁波下雨天最幸福的事就是一出校门无缝钻进地铁2号线，我身板细，完全不会被人群挤湿！",
+      "night_line": "坐末班2号线回到宁波大学站，晚风迎面吹来，三条腿哒哒哒三分钟就能走回校园~",
+      "interactions": [
+        {
+          "label": "请教地铁2号线宁大站出行宝典",
+          "reply": "直达鼓楼、宁波火车站和栎社机场超方便，看好末班车时间绝不滞留，出行经验+20！",
+          "effect": "xp"
+        },
+        {
+          "label": "吐槽它简直像草稿纸上画歪的涂鸦",
+          "reply": "这叫毕加索级极简抽象线条艺术！画我只需要三秒，但笑点能保鲜一整年！",
+          "effect": "roast"
+        },
+        {
+          "label": "测试三足平衡术一起欢笑",
+          "reply": "三点确定一个平面，稳如三脚架！就算笑到全身颤抖也绝对不会翻车哈哈！",
+          "effect": "laugh"
+        }
+      ]
+    },
+    {
+      "id": "nai_foot",
+      "source_id": "nai-foot",
+      "name": "奶脚",
+      "aliases": [
+        "A.奶脚"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "脚掌躯干奇才 · 暴走步数王",
+      "role": "脚掌躯干奇才",
+      "bio": "直接以一只向右展开的大脚掌作为躯干，带绿眼睛的黄色圆脑袋从足跟上方探出，脚趾颗颗分明，堪称奶家族最离谱又洗脑的造型。",
+      "catchphrases": [
+        "微信运动天天第一，靠的就是本体大脚掌！",
+        "从脚后跟长出脑袋，走路绝不迷路！",
+        "选A！A.奶脚！这题闭眼选就对了！"
+      ],
+      "img_path": "assets/nai_official/nai_foot.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_voice_andy.mp3",
+      "3d_species_match": "founder",
+      "personality": "微信运动暴走王",
+      "trait_color": "#ea580c",
+      "greetings": [
+        "选A！A.奶脚！北区体育场日行三万步的暴走传说，今天你的800米体测跑完了吗？",
+        "直接从脚后跟长出带绿眼的大脑袋，省去全身多余重量，天生只为制霸微信运动封面！",
+        "隔壁西格玛奶蛙在练卧推，我在北区塑胶跑道刷圈，咱俩合称北区体能双雄！"
+      ],
+      "rain_line": "下雨天北区跑道湿滑，我五个脚趾牢牢抓地防滑系数拉满，照样稳刷五公里！",
+      "night_line": "晚上的北区体育场夜跑氛围最燃，音乐一戴、脚步迈开，所有烦恼都甩在跑道后面！",
+      "interactions": [
+        {
+          "label": "喊出它的招牌神秘口号",
+          "reply": "安迪！Andy！跟着我的节奏迈开步子，体测配速直接快十秒！",
+          "effect": "voice"
+        },
+        {
+          "label": "求传授宁大体测长跑过关秘籍",
+          "reply": "前两圈压住呼吸别猛冲，两步一吸两步一呼，最后二百米再提速，稳过经验拿好！",
+          "effect": "xp"
+        },
+        {
+          "label": "给正在夜跑的自己加油打气",
+          "reply": "冲冲冲！每一步都算数，今天微信运动榜一和健康体魄全归你啦！",
+          "effect": "cheer"
+        }
+      ]
+    },
+    {
+      "id": "spirit",
+      "source_id": "spirit",
+      "name": "奶灵",
+      "aliases": [
+        "奶家新成员奶灵"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "波浪下摆悬浮幽灵 · 夜间游荡",
+      "role": "波浪下摆悬浮幽灵",
+      "bio": "通体明黄、下摆呈起伏波浪状，脚下与地面影子隔着一线空白实现真·悬浮，从背面看是一整片毫无五官的黄色小幽灵。",
+      "catchphrases": [
+        "呼呼~ 深夜教学楼里飘过去一团黄色奶灵！",
+        "别怕，我是不吓人的搞笑小幽灵~",
+        "脚不沾地逛校园，丝滑悬浮超省力！"
+      ],
+      "img_path": "assets/nai_official/spirit.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_13.mp3",
+      "3d_species_match": "angel",
+      "personality": "社恐夜行小幽灵",
+      "trait_color": "#a855f7",
+      "greetings": [
+        "呼呼~ 别吓到呀，我只是飘在锦绣广场上的搞笑明黄奶灵，脚不沾地走路零消耗~",
+        "白天人多我有点小社恐，经常偷偷转过身露出毫无五官的黄色背面假装是一块路牌……",
+        "虽然是幽灵设定，但我不会吓人，最多飘到你肩头轻轻笑一声帮你赶走emo~"
+      ],
+      "rain_line": "雨滴直接从我波浪下摆的边缘滑落，飘在湿漉漉的锦绣广场半空，像一盏会移动的小黄灯！",
+      "night_line": "耶！终于天黑啦！夜晚的锦绣广场微风凉爽人又少，正是本奶灵开启自由漂移的黄金主场！",
+      "interactions": [
+        {
+          "label": "悄悄配合它假装被吓一跳",
+          "reply": "哇你真捧场！其实我刚才练这个波浪漂浮动作练了好久，开心得差点落回地面哈哈哈！",
+          "effect": "laugh"
+        },
+        {
+          "label": "一起在锦绣广场安静吹晚风",
+          "reply": "不用强行社交的感觉真好呀……安安静静飘一会儿，社恐电量瞬间充到100%~",
+          "effect": "zen"
+        },
+        {
+          "label": "解锁锦绣广场夜游松弛打卡",
+          "reply": "晚上来广场看散步的人群和灯光倒影超解压，收下这份夜行侠专属探索经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "omurice",
+      "source_id": "omurice",
+      "name": "奶蛋包饭",
+      "aliases": [
+        "奶蛙蛋包饭"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "番茄酱蛋皮大厨 · 食堂人气王",
+      "role": "番茄酱蛋皮大厨",
+      "bio": "白瓷盘里立起一张圆圆奶蛙脸，金黄蛋皮披盖在青豆炒饭上，淋着一道亮红番茄酱，盘边还贴心配着切块番茄与西兰花。",
+      "catchphrases": [
+        "滋啦~ 刚出锅的奶蛋包饭，番茄酱画满爱心！",
+        "双手搭在蛋皮上，连西兰花都配齐啦！",
+        "干饭魂觉醒，食堂窗口排队第一名！"
+      ],
+      "img_path": "assets/nai_official/omurice.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_pet_laugh.mp3",
+      "3d_species_match": "egg",
+      "personality": "番茄酱爱心大厨",
+      "trait_color": "#dc2626",
+      "greetings": [
+        "滋啦——刚出锅的奶蛋包饭端上南天门广场！滑嫩金黄蛋皮盖住青豆炒饭，香迷糊了吧？",
+        "番茄酱给你画满大爱心，盘边连番茄块和翠绿西兰花都配齐，营养均衡绝不敷衍！",
+        "南天门广场干饭时间到！闻着这股蛋奶焦香，保证你走不动道想立刻炫完一大盘！"
+      ],
+      "rain_line": "雨天胃口容易变差？来一口热气腾腾的番茄蛋包饭，酸甜暖胃，瞬间治愈阴沉天气！",
+      "night_line": "晚上刚上完选修课饿扁了吧？南天门广场这盘永不凉掉的爱心蛋包饭随时等你来打卡！",
+      "interactions": [
+        {
+          "label": "点一份特制“考试必过”番茄酱字",
+          "reply": "挤挤挤——写好了！金黄蛋皮配红字“必过”，吃完这口精神食粮干劲十足！",
+          "effect": "cheer"
+        },
+        {
+          "label": "开玩笑说想把盘边的西兰花挑走",
+          "reply": "不行！本大厨辛辛苦苦摆盘的绿色营养绝不许浪费，快把西兰花也一起吃光！",
+          "effect": "roast"
+        },
+        {
+          "label": "讨教高性价比校园干饭秘诀",
+          "reply": "错峰十一点二十去打饭不排队、菜刚出锅最热乎，这条黄金铁律送你加经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "mug",
+      "source_id": "mug",
+      "name": "奶蛙咖啡杯",
+      "aliases": [
+        "咖啡杯",
+        "马克杯",
+        "拿铁杯"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "拉花续命马克杯 · 科研人挚友",
+      "role": "拉花续命马克杯",
+      "bio": "黄色马克杯身长着绿眼、扶腹小手与底端双足，杯口飘出拿铁拉花和一缕白汽，是赶论文、刷代码时的终极续命神器。",
+      "catchphrases": [
+        "早八续命来一杯拉花奶蛙拿铁！",
+        "热气腾腾，喝完这杯精神百倍哈哈哈！",
+        "扶好杯耳别烫手，我杯底还长着小脚呢！"
+      ],
+      "img_path": "assets/nai_official/mug.webp",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_02.mp3",
+      "3d_species_match": "founder",
+      "personality": "科研续命拿铁杯",
+      "trait_color": "#92400e",
+      "greetings": [
+        "早上好科研人！黄庆苗楼前热气腾腾的奶蛙拉花拿铁已就位，早八困意一键清零！",
+        "别光看杯口精致拉花，往底下瞅——我杯底还长着两只小脚，咖啡喝完我自己溜达去续杯！",
+        "在黄庆苗楼写代码、改PPT或者准备组会？扶稳我的杯耳，热咖啡配大笑双倍提神！"
+      ],
+      "rain_line": "窗外宁波细雨绵绵，捧着我这杯冒着白汽的热拿铁听雨看文献，简直是电影级氛围感！",
+      "night_line": "超过晚上十点啦，为了保护你的睡眠质量，本咖啡杯自动切换成暖心低因热牛奶模式~",
+      "interactions": [
+        {
+          "label": "深吸一口热拿铁拉花香气",
+          "reply": "醇厚奶香混合淡淡烘焙豆香，紧绷的神经瞬间舒缓，写报告思路清晰起来了~",
+          "effect": "zen"
+        },
+        {
+          "label": "喝一口提神顺便听杯子大笑",
+          "reply": "哈哈哈热汽把笑声都蒸腾起来了！小心别笑呛着，保持嘴角上扬去迎战早八！",
+          "effect": "laugh"
+        },
+        {
+          "label": "领取黄庆苗楼高效学习续航卡",
+          "reply": "每专注四十五分钟起身倒杯水看远处绿树，效率翻倍不伤眼，科研续航经验+20！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "tart",
+      "source_id": "tart",
+      "name": "奶蛋挞",
+      "aliases": [
+        "奶蛙蛋挞",
+        "蛋挞奶蛙"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "酥皮焦斑小甜点 · 下午茶C位",
+      "role": "酥皮焦斑小甜点",
+      "bio": "黄色挞馅化作正面微笑的奶蛙身躯，表面点缀焦香褐色斑块，四周层叠酥脆波浪挞皮，底部伸出两只小脚稳站白瓷盘上。",
+      "catchphrases": [
+        "叮！刚出炉的葡式焦糖奶蛋挞来咯！",
+        "外酥里嫩，连挞皮都在跟着我笑！",
+        "下午茶时间到，来一块甜滋滋的奶蛋挞吧~"
+      ],
+      "img_path": "assets/nai_official/tart.png",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_03.mp3",
+      "3d_species_match": "egg",
+      "personality": "酥皮焦糖下午茶",
+      "trait_color": "#f59e0b",
+      "greetings": [
+        "叮——烤箱出炉！南天门广场最香甜的葡式焦糖奶蛋挞带着层层酥皮来治愈你啦！",
+        "快看我脸颊上这几块焦糖烤斑，那可是烘烤到黄金火候才有的顶级美味认证徽章~",
+        "下午三点最容易犯困，在南天门广场晒着太阳配一块甜滋滋的奶蛋挞，幸福感爆棚！"
+      ],
+      "rain_line": "雨天最怕酥皮变潮啦！我正努力把暖烘烘的奶香散出来，给你撑起一片甜点避风港~",
+      "night_line": "夜晚南天门广场灯影温柔，奶蛋挞收起酥脆波浪边，祝你今晚做个甜丝丝的好梦~",
+      "interactions": [
+        {
+          "label": "夸它刚出炉香到整条街都闻得见",
+          "reply": "嘻嘻，连旁边奶蛋包饭的香味都要让我三分！送你满满一口下午茶元气加油！",
+          "effect": "cheer"
+        },
+        {
+          "label": "问它会不会掉一地蛋挞酥皮渣",
+          "reply": "掉渣才是真·千层起酥的灵魂证明！我站白瓷盘上稳稳接着，绝不弄脏广场地砖！",
+          "effect": "roast"
+        },
+        {
+          "label": "解锁南天门广场最佳拍照黄金时间",
+          "reply": "下午四点半斜阳打在南天门建筑线条上自带焦糖色滤镜，出片攻略送你涨经验！",
+          "effect": "xp"
+        }
+      ]
+    },
+    {
+      "id": "burger",
+      "source_id": "burger",
+      "name": "奶汉堡",
+      "aliases": [
+        "奶蛙汉堡",
+        "汉堡奶蛙"
+      ],
+      "group": "extra_branch",
+      "top30_rank": null,
+      "title": "芝麻圆顶多层堡 · 热量快乐炸弹",
+      "role": "芝麻圆顶多层堡",
+      "bio": "撒满浅色芝麻的上层面包构成圆顶头部，侧面保留绿眼和短嘴，夹着鲜嫩肉饼与翠绿生菜，黄色小臂垂在肉饼两侧、底部露出双脚。",
+      "catchphrases": [
+        "芝麻面包配厚切肉饼，快乐热量加满！",
+        "别大口咬我，小心我夹着生菜跑路！",
+        "多层结构稳如老狗，干饭人狂喜！"
+      ],
+      "img_path": "assets/nai_official/burger.png",
+      "alt_imgs": [],
+      "audio_path": "assets/audio/naiwa_dsh_clip_04.mp3",
+      "3d_species_match": "egg",
+      "personality": "多层热量快乐弹",
+      "trait_color": "#b45309",
+      "greetings": [
+        "芝麻圆顶配厚切肉饼再夹翠绿生菜！东区餐厅门口的奶汉堡宣布：碳水加肉才是快乐真谛！",
+        "刚跟第一餐厅的奶茶隔空辩论——吃饱才是硬道理！饿着肚子光喝奶茶哪有力气逛宁大？",
+        "多层结构稳如老狗！别张大嘴盯着我，小心我夹着生菜迈开底下两只小脚当场跑路！"
+      ],
+      "rain_line": "下雨天就该吃点高热量热乎汉堡对抗湿冷！只要别把雨滴进我的芝麻顶面包就行！",
+      "night_line": "夜宵时刻灵魂拷问：明知道晚上吃汉堡会胖，但东区夜风一吹，还是香得根本顶不住吧！",
+      "interactions": [
+        {
+          "label": "站队支持它赢下食堂必吃榜辩论",
+          "reply": "英雄所见略同！厚实肉饼一口爆汁，这才叫真正的干饭排面，东区干饭经验+20！",
+          "effect": "xp"
+        },
+        {
+          "label": "假装张大嘴要一口咬下去",
+          "reply": "哇啊啊别咬！我夹心太厚你一口根本咬不穿，看我先笑三声趁机溜走哈哈哈！",
+          "effect": "laugh"
+        },
+        {
+          "label": "问它减脂期能不能偷偷见它一面",
+          "reply": "今天你逛遍了这么大一个宁大校园，早就把热量消耗光啦！放心快乐干饭别有负担！",
+          "effect": "cheer"
+        }
+      ]
+    }
+  ],
+  "expressions_and_costumes": [
+    {
+      "id": "police_avatar",
+      "owner": "founder",
+      "label": "警察奶蛙（敬礼警服）",
+      "kind": "costume",
+      "img_path": "assets/nai_official/police_avatar.png",
+      "size_bytes": 200089
+    },
+    {
+      "id": "founder_side",
+      "owner": "founder",
+      "label": "奶蛙侧身扶肚经典像",
+      "kind": "pose",
+      "img_path": "assets/nai_official/founder_side.png",
+      "size_bytes": 162700
+    },
+    {
+      "id": "maid",
+      "owner": "founder",
+      "label": "女仆奶蛙（粉色围裙装）",
+      "kind": "costume",
+      "img_path": "assets/nai_official/maid.png",
+      "size_bytes": 324301
+    },
+    {
+      "id": "red_face",
+      "owner": "founder",
+      "label": "红温奶蛙（红脸皱眉）",
+      "kind": "expression",
+      "img_path": "assets/nai_official/red_face.webp",
+      "size_bytes": 12042
+    },
+    {
+      "id": "raised_fist",
+      "owner": "founder",
+      "label": "低头握拳奶蛙",
+      "kind": "expression",
+      "img_path": "assets/nai_official/raised_fist.webp",
+      "size_bytes": 61668
+    },
+    {
+      "id": "framed_belly",
+      "owner": "founder",
+      "label": "MJ大肚画框奶蛙",
+      "kind": "expression",
+      "img_path": "assets/nai_official/framed_belly.webp",
+      "size_bytes": 14606
+    },
+    {
+      "id": "kingdom_card",
+      "owner": "founder",
+      "label": "奶蛙王国国民身份证",
+      "kind": "culture",
+      "img_path": "assets/nai_official/kingdom_card.webp",
+      "size_bytes": 56572
+    },
+    {
+      "id": "santa",
+      "owner": "egg",
+      "label": "圣诞奶蛋（红帽铃铛装）",
+      "kind": "costume",
+      "img_path": "assets/nai_official/santa.png",
+      "size_bytes": 512866
+    },
+    {
+      "id": "milk_carton",
+      "owner": "egg",
+      "label": "抱奶盒饮用奶蛋",
+      "kind": "pose",
+      "img_path": "assets/nai_official/milk_carton.png",
+      "size_bytes": 82259
+    },
+    {
+      "id": "rabbit_paws",
+      "owner": "rabbit",
+      "label": "奶兔屈爪站立像",
+      "kind": "pose",
+      "img_path": "assets/nai_official/rabbit_paws.png",
+      "size_bytes": 122240
+    },
+    {
+      "id": "soy_bowl",
+      "owner": "soy",
+      "label": "豆奶双手捧碗像",
+      "kind": "pose",
+      "img_path": "assets/nai_official/soy_bowl.webp",
+      "size_bytes": 17084
+    },
+    {
+      "id": "serpent_coil",
+      "owner": "serpent",
+      "label": "奶蛇盘身直立像",
+      "kind": "pose",
+      "img_path": "assets/nai_official/serpent_coil.webp",
+      "size_bytes": 34246
+    }
+  ],
+  "audio_clips": [
+    {
+      "id": "naiwa_dsh_main",
+      "file": "assets/audio/naiwa_dsh_main.mp3",
+      "label": "奶蛙最正宗原版魔性大笑 (Main)",
+      "category": "laugh",
+      "source_repo": "gezi-wen/dsh-naiwa-laugh",
+      "format": "mp3",
+      "size_bytes": 49732
+    },
+    {
+      "id": "naiwa_original_laugh",
+      "file": "assets/audio/naiwa_original_laugh.wav",
+      "label": "奶蛙原版高清大笑 (WAV)",
+      "category": "laugh",
+      "source_repo": "yugh6/Naiwa",
+      "format": "wav",
+      "size_bytes": 622482
+    },
+    {
+      "id": "naiwa_dsh_laugh_01",
+      "file": "assets/audio/naiwa_dsh_laugh_01.mp3",
+      "label": "奶蛙捧腹正宗大笑 01",
+      "category": "laugh",
+      "source_repo": "gezi-wen/dsh-naiwa-laugh",
+      "format": "mp3",
+      "size_bytes": 89860
+    },
+    {
+      "id": "naiwa_arcade_laugh",
+      "file": "assets/audio/naiwa_arcade_laugh.mp3",
+      "label": "奶蛙游乐场魔性大笑",
+      "category": "laugh",
+      "source_repo": "sdjasj/naiwa-arcade",
+      "format": "mp3",
+      "size_bytes": 125804
+    },
+    {
+      "id": "naiwa_pet_laugh",
+      "file": "assets/audio/naiwa_pet_laugh.mp3",
+      "label": "奶蛙桌宠经典笑声",
+      "category": "laugh",
+      "source_repo": "Diyeego/naiwa-pet",
+      "format": "mp3",
+      "size_bytes": 55588
+    },
+    {
+      "id": "naiwa_loop_laugh",
+      "file": "assets/audio/naiwa_loop_laugh.mp3",
+      "label": "奶蛙连环捧腹大笑 (Loop)",
+      "category": "laugh",
+      "source_repo": "Lurek-st/codex-pet-naiwa-enhanced",
+      "format": "mp3",
+      "size_bytes": 238860
+    },
+    {
+      "id": "naiwa_laugh_1",
+      "file": "assets/audio/naiwa_laugh_1.mp3",
+      "label": "奶蛙魔性大笑 1（校园原配）",
+      "category": "laugh",
+      "source_repo": "local-existing",
+      "format": "mp3",
+      "size_bytes": 51987
+    },
+    {
+      "id": "naiwa_laugh_2",
+      "file": "assets/audio/naiwa_laugh_2.mp3",
+      "label": "奶蛙魔性大笑 2（校园原配）",
+      "category": "laugh",
+      "source_repo": "local-existing",
+      "format": "mp3",
+      "size_bytes": 51603
+    },
+    {
+      "id": "naiwa_laugh_3",
+      "file": "assets/audio/naiwa_laugh_3.mp3",
+      "label": "奶蛙魔性大笑 3（校园原配）",
+      "category": "laugh",
+      "source_repo": "local-existing",
+      "format": "mp3",
+      "size_bytes": 51603
+    },
+    {
+      "id": "naiwa_laugh_full",
+      "file": "assets/audio/naiwa_laugh_full.mp3",
+      "label": "奶蛙完整版爆笑（校园原配）",
+      "category": "laugh",
+      "source_repo": "local-existing",
+      "format": "mp3",
+      "size_bytes": 281235
+    },
+    {
+      "id": "naiwa_dsh_clip_02",
+      "file": "assets/audio/naiwa_dsh_clip_02.mp3",
+      "label": "奶蛙魔性笑声片段 02",
+      "category": "laugh",
+      "source_repo": "gezi-wen/dsh-naiwa-laugh",
+      "format": "mp3",
+      "size_bytes": 46284
+    },
+    {
+      "id": "naiwa_dsh_clip_03",
+      "file": "assets/audio/naiwa_dsh_clip_03.mp3",
+      "label": "奶蛙魔性笑声片段 03",
+      "category": "laugh",
+      "source_repo": "gezi-wen/dsh-naiwa-laugh",
+      "format": "mp3",
+      "size_bytes": 46910
+    },
+    {
+      "id": "naiwa_dsh_clip_04",
+      "file": "assets/audio/naiwa_dsh_clip_04.mp3",
+      "label": "奶蛙魔性笑声片段 04",
+      "category": "laugh",
+      "source_repo": "gezi-wen/dsh-naiwa-laugh",
+      "format": "mp3",
+      "size_bytes": 42208
+    },
+    {
+      "id": "naiwa_dsh_clip_05",
+      "file": "assets/audio/naiwa_dsh_clip_05.mp3",
+      "label": "奶蛙魔性短笑 05",
+      "category": "laugh",
+      "source_repo": "gezi-wen/dsh-naiwa-laugh",
+      "format": "mp3",
+      "size_bytes": 26535
+    },
+    {
+      "id": "naiwa_dsh_clip_13",
+      "file": "assets/audio/naiwa_dsh_clip_13.mp3",
+      "label": "奶蛙怪笑片段 13",
+      "category": "laugh",
+      "source_repo": "gezi-wen/dsh-naiwa-laugh",
+      "format": "mp3",
+      "size_bytes": 42522
+    },
+    {
+      "id": "naiwa_voice_kakatte",
+      "file": "assets/audio/naiwa_voice_kakatte.mp3",
+      "label": "奶蛙语音：刚刚跌落水 (放马过来)",
+      "category": "voice",
+      "source_repo": "sdjasj/naiwa-arcade",
+      "format": "mp3",
+      "size_bytes": 15575
+    },
+    {
+      "id": "naiwa_voice_andy",
+      "file": "assets/audio/naiwa_voice_andy.mp3",
+      "label": "奶蛙语音：安迪 (Andy)",
+      "category": "voice",
+      "source_repo": "sdjasj/naiwa-arcade",
+      "format": "mp3",
+      "size_bytes": 13836
+    },
+    {
+      "id": "naiwa_voice_gagadilaxia",
+      "file": "assets/audio/naiwa_voice_gagadilaxia.mp3",
+      "label": "奶蛙空耳语音：嘎嘎地拉下",
+      "category": "voice",
+      "source_repo": "Diyeego/naiwa-pet",
+      "format": "mp3",
+      "size_bytes": 30929
+    },
+    {
+      "id": "naiwa_voice_gajiaosei",
+      "file": "assets/audio/naiwa_voice_gajiaosei.mp3",
+      "label": "奶蛙空耳语音：嘎叫谁",
+      "category": "voice",
+      "source_repo": "Diyeego/naiwa-pet",
+      "format": "mp3",
+      "size_bytes": 28839
+    },
+    {
+      "id": "naiwa_voice_ganbadie",
+      "file": "assets/audio/naiwa_voice_ganbadie.mp3",
+      "label": "奶蛙空耳语音：干巴爹 (加油)",
+      "category": "voice",
+      "source_repo": "Diyeego/naiwa-pet",
+      "format": "mp3",
+      "size_bytes": 30511
+    },
+    {
+      "id": "naigou_bark",
+      "file": "assets/audio/naigou_bark.mp3",
+      "label": "奶狗开心汪汪叫",
+      "category": "sfx",
+      "source_repo": "Diyeego/naiwa-pet",
+      "format": "mp3",
+      "size_bytes": 13374
+    },
+    {
+      "id": "nai_family_song",
+      "file": "assets/audio/nai_family_song.mp3",
+      "label": "《奶家人族谱之歌》官方背景乐",
+      "category": "bgm",
+      "source_repo": "nicolat777/nai-family",
+      "format": "mp3",
+      "size_bytes": 659942
+    }
+  ]
+}
