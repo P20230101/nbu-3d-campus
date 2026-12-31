@@ -2969,7 +2969,7 @@
   const tracers = [], bursts = [], smokes = [], rings = [], decals = [], mounds = [];
   const damageMap = new Map(), burningList = [], collapsingList = [], rockingVehs = [], knockbacks = [];
   const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _eul = new THREE.Euler(), _col = new THREE.Color();
-  const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _vA = new THREE.Vector3(), _vB = new THREE.Vector3();
+  const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _vA = new THREE.Vector3(), _vB = new THREE.Vector3(), _hpPos = new THREE.Vector3();
   const _vRight = new THREE.Vector3(), _vUp = new THREE.Vector3(), _box = new THREE.Box3();
 
   const linCol = (hex) => new THREE.Color(hex).convertSRGBToLinear();
@@ -3008,8 +3008,8 @@
 
     burstInst = mkInst(new THREE.DodecahedronGeometry(0.26, 0), new THREE.MeshStandardMaterial({ color: linCol(0xffffff), roughness: 0.62, metalness: 0.18 }), MAX_BURSTS, 0x94a3b8, bursts,
       () => ({ active: false, t: 0, dur: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, avx: 0, avy: 0, sc: 1, grav: 20, bounce: 0.3, gy: 0.14 }));
-    smokeInst = mkInst(new THREE.IcosahedronGeometry(0.85, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.50, depthWrite: false }), MAX_SMOKE, 0x475569, smokes,
-      () => ({ active: false, t: 0, dur: 2, x: 0, y: 0, z: 0, vx: 0, vy: 3, vz: 0, s0: 0.8, s1: 5.0 }));
+    smokeInst = mkInst(new THREE.SphereGeometry(0.66, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.34, depthWrite: false }), MAX_SMOKE, 0x1c1917, smokes,
+      () => ({ active: false, t: 0, dur: 2, x: 0, y: 0, z: 0, vx: 0, vy: 3, vz: 0, s0: 0.8, s1: 4.2 }));
     const ringGeo = new THREE.RingGeometry(0.74, 1.0, 28); ringGeo.rotateX(-Math.PI * 0.5);
     ringInst = mkInst(ringGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.82, depthWrite: false }), MAX_RINGS, 0xffd166, rings,
       () => ({ active: false, t: 0, dur: 0.65, x: 0, y: 0, z: 0, maxR: 20 }));
@@ -3035,10 +3035,11 @@
   }
   function resolveDestroyTarget(obj) {
     if (!obj) return null;
+    let found = null;
     for (let p = obj; p; p = p.parent) {
-      if (p.parent && /^HD_/i.test(p.name || "")) return p;
+      if (p.parent && /^HD_/i.test(p.name || "")) found = p;
     }
-    return obj;
+    return found || obj;
   }
   function isDestroyableMesh(obj) {
     if (!obj || (!obj.isMesh && !/^HD_/i.test(obj.name || "")) || !obj.visible || obj.userData?.nbuNonDestroyable || /^NBU_Batch_(Tree|Stair|Fac|Liv|Met)_/i.test(obj.name || "")) return false;
@@ -3046,7 +3047,7 @@
     _box.setFromObject(obj); _box.getSize(_vB);
     const maxSpan = Math.max(_vB.x, _vB.z);
     if (/^NBU_Batch_(HD|Leg)_/i.test(obj.name || "") && maxSpan > 80) return false;
-    return _vB.y >= 1.2 && maxSpan <= 220;
+    return _vB.y >= 1.2 && maxSpan <= (/^HD_/i.test(obj.name || "") ? 260 : 220);
   }
 
   const addTrauma = (amount) => { trauma = clamp(trauma + (amount || 0), 0, 1); };
@@ -3115,7 +3116,7 @@
     let i = smokes.findIndex((s) => !s.active); if (i < 0) i = 0;
     const s = smokes[i]; s.active = true; s.t = 0; s.dur = dur; s.s0 = s0; s.s1 = s1; s.x = x; s.y = y; s.z = z;
     s.vx = (Math.random() - 0.5) * 2.4; s.vy = 2.2 + Math.random() * 3.4; s.vz = (Math.random() - 0.5) * 2.4;
-    smokeInst.setColorAt(i, _col.setHex(dark ? 0x1e293b : 0x94a3b8)); if (smokeInst.instanceColor) smokeInst.instanceColor.needsUpdate = true;
+    smokeInst.setColorAt(i, _col.setHex(dark ? 0x1c1917 : 0x362f2b).convertSRGBToLinear()); if (smokeInst.instanceColor) smokeInst.instanceColor.needsUpdate = true;
   }
   function spawnParticles(pos, count, cfg) {
     if (!ensureReady() || !pos) return;
@@ -3140,7 +3141,13 @@
   }
   function tintClonedMat(target, rec, factor) {
     const applyOne = (om, cm) => { if (om && cm && om.color && cm.color) cm.color.copy(om.color).multiplyScalar(factor); };
-    const cloneOne = (m) => (m && typeof m.clone === "function" ? m.clone() : m);
+    const cloneOne = (m) => {
+      if (!m || typeof m.clone !== "function") return m;
+      const c = m.clone();
+      if (m.onBeforeCompile) c.onBeforeCompile = m.onBeforeCompile;
+      if (m.customProgramCacheKey) c.customProgramCacheKey = m.customProgramCacheKey;
+      return c;
+    };
     if (!rec.matEntries) {
       rec.matEntries = [];
       const addM = (mObj) => {
@@ -3163,32 +3170,32 @@
     let rec = damageMap.get(mesh);
     if (!rec) {
       _box.setFromObject(mesh); _box.getSize(_vA); _box.getCenter(_vB);
-      const maxHp = Math.round(clamp(Math.pow(Math.max(1, _vA.x * _vA.y * _vA.z), 0.42) * 24, 100, 560));
+      const maxHp = Math.round(clamp(Math.pow(Math.max(1, _vA.x * _vA.y * _vA.z), 0.36) * 14, 130, 290));
       rec = { origPos: mesh.position.clone(), origRot: mesh.rotation.clone(), origVis: mesh.visible, matEntries: null, maxHp, hp: maxHp, stage: 0, boxH: _vA.y, boxW: Math.max(_vA.x, _vA.z), cx: _vB.x, cy: _vB.y, cz: _vB.z, tiltSign: Math.random() < 0.5 ? -1 : 1, smokeAcc: 0, debAcc: 0 };
       damageMap.set(mesh, rec);
     }
     if (rec.stage >= 3) return rec;
-    const hpPos = hitPos || _p.set(rec.cx, rec.cy, rec.cz);
+    const hpPos = hitPos ? _hpPos.copy(hitPos) : _hpPos.set(rec.cx, rec.cy, rec.cz);
     rec.hp = Math.max(0, rec.hp - Math.max(1, (dmg || 30) * cinemaDmgMul));
-    const ratio = rec.hp / rec.maxHp, nextStage = ratio <= 0 ? 3 : (ratio <= 0.25 ? 2 : (ratio <= 0.60 ? 1 : 0));
+    const ratio = rec.hp / rec.maxHp, nextStage = ratio <= 0 ? 3 : (ratio <= 0.35 ? 2 : (ratio <= 0.72 ? 1 : 0));
 
-    spawnSurfaceBurst("concrete", hpPos, null, 0.9); placeDecal(hpPos.x, hpPos.z, 3.5);
-    if (nextStage === 0) addTrauma(0.18);
+    spawnSurfaceBurst("concrete", hpPos, null, 1.15); placeDecal(hpPos.x, hpPos.z, 4.5);
+    if (nextStage === 0) addTrauma(0.24);
     if (nextStage >= 1 && rec.stage < 1) {
-      rec.stage = 1; tintClonedMat(mesh, rec, 0.76);
-      mesh.rotation.z = rec.origRot.z + rec.tiltSign * 0.025; mesh.updateMatrix(); mesh.updateMatrixWorld(true);
-      spawnParticles(hpPos, 6, { spd0: 4, spd1: 9, up0: 5, up1: 8, sc0: 0.7, sc1: 1.0, dur0: 2.2, dur1: 1.0, grav: 22, bounce: 0.32, colors: [0x9a3412, 0x94a3b8, 0x64748b] });
-      spawnSmoke(rec.cx, rec.cy + rec.boxH * 0.3, rec.cz, 1.2, 5.2, 2.2, false);
-      addTrauma(0.35); window.NBURageCore?.triggerHitstop?.(30, 0.04);
-      window.NBURageCore?.emit?.("destruction:stage", { stage: 1, mesh, pos: hpPos, hp: rec.hp, maxHp: rec.maxHp });
+      rec.stage = 1; tintClonedMat(mesh, rec, 0.72);
+      mesh.rotation.z = rec.origRot.z + rec.tiltSign * 0.045; mesh.updateMatrix(); mesh.updateMatrixWorld(true);
+      spawnParticles(hpPos, 14, { spd0: 5, spd1: 11, up0: 6, up1: 10, sc0: 0.6, sc1: 0.95, dur0: 2.4, dur1: 1.0, grav: 22, bounce: 0.34, colors: [0x9a3412, 0xb91c1c, 0x38bdf8, 0x64748b] });
+      spawnSmoke(hpPos.x, hpPos.y + 1.2, hpPos.z, 1.0, 4.2, 2.2, true);
+      addTrauma(0.45); window.NBURageCore?.triggerHitstop?.(34, 0.04);
+      window.NBURageCore?.emit?.("destruction:stage", { stage: 1, mesh, pos: hpPos.clone(), hp: rec.hp, maxHp: rec.maxHp });
     }
     if (nextStage >= 2 && rec.stage < 2) {
-      rec.stage = 2; tintClonedMat(mesh, rec, 0.54);
-      mesh.position.y = rec.origPos.y - 0.45; mesh.rotation.z = rec.origRot.z + rec.tiltSign * 0.065; mesh.rotation.x = rec.origRot.x + rec.tiltSign * 0.022;
+      rec.stage = 2; tintClonedMat(mesh, rec, 0.48);
+      mesh.position.y = rec.origPos.y - 0.95; mesh.rotation.z = rec.origRot.z + rec.tiltSign * 0.095; mesh.rotation.x = rec.origRot.x + rec.tiltSign * 0.036;
       mesh.updateMatrix(); mesh.updateMatrixWorld(true);
       if (burningList.indexOf(mesh) < 0) { if (burningList.length >= MAX_BURNING) burningList.shift(); burningList.push(mesh); }
-      addTrauma(0.55); window.NBURageCore?.triggerHitstop?.(42, 0.02);
-      window.NBURageCore?.emit?.("destruction:stage", { stage: 2, mesh, pos: hpPos, hp: rec.hp, maxHp: rec.maxHp });
+      addTrauma(0.68); window.NBURageCore?.triggerHitstop?.(46, 0.02);
+      window.NBURageCore?.emit?.("destruction:stage", { stage: 2, mesh, pos: hpPos.clone(), hp: rec.hp, maxHp: rec.maxHp });
     }
     if (nextStage === 3 && rec.stage < 3) {
       rec.stage = 3; const bi = burningList.indexOf(mesh); if (bi >= 0) burningList.splice(bi, 1);
@@ -3198,7 +3205,7 @@
       spawnParticles(hpPos, 34, { spd0: 6, spd1: 15, up0: 7, up1: 14, sc0: 0.75, sc1: 1.45, dur0: 3.2, dur1: 1.5, grav: 22, bounce: 0.32, jitter: 3.2, jitterY: 2.0, colors: [0x9a3412, 0xb91c1c, 0x94a3b8, 0x64748b, 0xd6d3d1] });
       for (let k = 0; k < 10; k++) spawnSmoke(rec.cx + (Math.random() - 0.5) * 5, rec.cy + Math.random() * 3, rec.cz + (Math.random() - 0.5) * 5, 1.6, 8.2, 2.5, true);
       addTrauma(0.90); punchFov(-3.2); window.NBURageCore?.triggerHitstop?.(58, 0.0);
-      window.NBURageCore?.emit?.("destruction:stage", { stage: 3, mesh, pos: hpPos, xp: 45 });
+      window.NBURageCore?.emit?.("destruction:stage", { stage: 3, mesh, pos: hpPos.clone(), xp: 45 });
       window.NBURageCore?.emit?.("xp:gain", { amount: 45, reason: "destruction_collapse" });
     }
     return rec;
@@ -3240,7 +3247,7 @@
         const v = window._nbuDriveCars[i]; if (!v || !v.holder || !v.holder.visible) continue;
         const hp = v.holder.position, d = Math.hypot(hp.x - pos.x, hp.z - pos.z); if (d >= radius) continue;
         const fall = 1 - clamp(d / radius, 0, 1), J = force * fall * fall; if (J < 3) continue;
-        const isBike = v.type === "bike" || v.type === "scooter", maxA = isBike ? 0.45 : 0.14, cur = rockingVehs.find((r) => r.holder === v.holder);
+        const isBike = v.type === "bike" || v.type === "scooter", maxA = isBike ? 0.58 : 0.28, cur = rockingVehs.find((r) => r.holder === v.holder);
         if (cur) { cur.vr += clamp(J * 0.08, 0.6, 4.5); cur.vp += clamp(J * 0.05, 0.3, 2.5); }
         else rockingVehs.push({ holder: v.holder, isBike, roll: 0, pitch: 0, vr: (Math.random() < 0.5 ? -1 : 1) * clamp(J * 0.12, 0.8, 5.0), vp: clamp(J * 0.06, 0.4, 2.6), maxA, baseRx: v.holder.rotation.x, baseRz: v.holder.rotation.z });
       }
@@ -3360,7 +3367,7 @@
       muzzleSprite.visible = false; if (muzzleLight) { muzzleLight.intensity = 0; muzzleLight.visible = false; }
       [tracers, bursts, smokes, rings, decals, mounds].forEach((arr) => arr.forEach((x) => { x.active = false; }));
       tracerPosArr.fill(0); tracerGeo.attributes.position.needsUpdate = true;
-      zeroInst(burstInst, MAX_BURSTS, 0x94a3b8); zeroInst(smokeInst, MAX_SMOKE, 0x475569);
+      zeroInst(burstInst, MAX_BURSTS, 0x94a3b8); zeroInst(smokeInst, MAX_SMOKE, 0x1c1917);
       zeroInst(ringInst, MAX_RINGS, 0xffd166); zeroInst(decalInst, MAX_DECALS, 0xffffff); zeroInst(moundInst, MAX_MOUNDS, 0x9ca3af);
     }
   }
@@ -6314,13 +6321,13 @@
  * 宁波大学 3D 校园 · GTA6 肩扛火箭筒外观、实例化爆炸特效池与沙盒轰炸总控（全武器统一路由至 NBUWeaponWheel）
  */
 (function () {
-  const MAX_FIRE = 12, MAX_SHOCK = 10, MAX_SMOKE = 96, MAX_RUBBLE = 180, MAX_CRATERS = 28;
+  const MAX_FIRE = 12, MAX_SHOCK = 10, MAX_SMOKE = 96, MAX_RUBBLE = 180, MAX_CRATERS = 28, MAX_SCARS = 24, MAX_FLAMES = 20, MAX_GLASS = 120;
   const RUB_COLS = [0x7c2d12, 0x991b1b, 0x475569, 0x334155, 0x57534e, 0x292524];
-  let root = null, rpgGrp = null, rpgFlash = null, rpgWarhead = null, initialized = false, activeMode = false, coreBound = false;
+  let root = null, rpgGrp = null, rpgFlash = null, rpgWarhead = null, initialized = false, activeMode = false, coreBound = false, resetting = false;
   let hitCount = 0, rpgRecoil = 0, flashTimer = 0, reloadTimer = 0, rpgShowTimer = 0, activeFx = 0;
-  let smokeInst = null, rubInst = null, craterInst = null, craterIdx = 0;
-  const fireballs = [], shocks = [], smokes = [], rubbles = [];
-  const _vA = new THREE.Vector3(), _vB = new THREE.Vector3(), _vFwd = new THREE.Vector3(), _vRight = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
+  let smokeInst = null, rubInst = null, craterInst = null, glassInst = null, craterIdx = 0, scarIdx = 0, flameIdx = 0;
+  const fireballs = [], shocks = [], smokes = [], rubbles = [], scars = [], flames = [], glasses = [];
+  const _vA = new THREE.Vector3(), _vB = new THREE.Vector3(), _vN = new THREE.Vector3(), _vFwd = new THREE.Vector3(), _vRight = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0), _box = new THREE.Box3();
   const _m4 = new THREE.Matrix4(), _zero = new THREE.Matrix4().makeScale(0, 0, 0), _q = new THREE.Quaternion(), _eul = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _col = new THREE.Color();
 
   function makeCraterTex() {
@@ -6330,6 +6337,51 @@
     g.addColorStop(0.75, "rgba(45,36,28,0.32)"); g.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
     const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; return t;
+  }
+
+  function makeWallScarTex() {
+    const c = document.createElement("canvas"); c.width = c.height = 256; const ctx = c.getContext("2d");
+    const g = ctx.createRadialGradient(128, 128, 14, 128, 128, 122);
+    g.addColorStop(0, "rgba(8,6,6,0.98)"); g.addColorStop(0.32, "rgba(18,12,10,0.94)");
+    g.addColorStop(0.58, "rgba(42,24,14,0.72)"); g.addColorStop(0.84, "rgba(24,18,14,0.28)"); g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 256, 256);
+    if (typeof ctx.beginPath === "function") {
+      for (let i = 0; i < 11; i++) {
+        const a = (i / 11) * Math.PI * 2 + (i % 3) * 0.17, len = 62 + (i % 4) * 16;
+        ctx.strokeStyle = i % 2 ? "rgba(255,118,24,0.86)" : "rgba(15,10,8,0.95)";
+        ctx.lineWidth = i % 2 ? 3.5 : 5; ctx.beginPath(); ctx.moveTo(128, 128);
+        ctx.lineTo(128 + Math.cos(a) * len * 0.55 + (i % 2 ? 6 : -6), 128 + Math.sin(a) * len * 0.55);
+        ctx.lineTo(128 + Math.cos(a) * len, 128 + Math.sin(a) * len); ctx.stroke();
+      }
+    }
+    const eg = ctx.createRadialGradient(128, 128, 2, 128, 128, 34);
+    eg.addColorStop(0, "rgba(255,214,102,0.92)"); eg.addColorStop(0.45, "rgba(255,94,20,0.55)"); eg.addColorStop(1, "rgba(255,60,0,0)");
+    ctx.fillStyle = eg; ctx.fillRect(88, 88, 80, 80);
+    const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; return t;
+  }
+
+  function makeFlameTex() {
+    const c = document.createElement("canvas"); c.width = 128; c.height = 192; const ctx = c.getContext("2d");
+    const g = ctx.createRadialGradient(64, 134, 6, 64, 110, 74);
+    g.addColorStop(0, "rgba(255,248,200,0.98)"); g.addColorStop(0.28, "rgba(255,174,40,0.92)");
+    g.addColorStop(0.62, "rgba(244,63,14,0.68)"); g.addColorStop(1, "rgba(140,20,0,0)");
+    ctx.fillStyle = g;
+    if (typeof ctx.ellipse === "function") { ctx.beginPath(); ctx.ellipse(64, 112, 46, 76, 0, 0, Math.PI * 2); ctx.fill(); }
+    else ctx.fillRect(18, 36, 92, 152);
+    const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; return t;
+  }
+
+  function buildFlameStarGeo() {
+    const pos = [], uv = [], idx = [];
+    for (let k = 0; k < 3; k++) {
+      const a = (k * Math.PI) / 3, ca = Math.cos(a) * 0.5, sa = Math.sin(a) * 0.5, b = k * 4;
+      pos.push(-ca, 0, -sa, ca, 0, sa, ca, 1.5, sa, -ca, 1.5, -sa);
+      uv.push(0, 0, 1, 0, 1, 1, 0, 1); idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx); return g;
   }
 
   function buildRPGLauncher() {
@@ -6353,9 +6405,9 @@
     rpgFlash.visible = false; g.visible = false; return g;
   }
 
-  function initInst(geo, mat, count, initHex) {
+  function initInst(geo, mat, count, initHex, linear) {
     const im = new THREE.InstancedMesh(geo, mat, count);
-    _col.setHex(initHex);
+    _col.setHex(initHex); if (linear) _col.convertSRGBToLinear();
     for (let i = 0; i < count; i++) { im.setMatrixAt(i, _zero); if (im.setColorAt) im.setColorAt(i, _col); }
     im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true;
     im.frustumCulled = false; im.castShadow = false; root.add(im); return im;
@@ -6387,6 +6439,17 @@
     if (rubInst.instanceColor) rubInst.instanceColor.needsUpdate = true;
     const cGeo = new THREE.PlaneGeometry(1, 1); cGeo.rotateX(-Math.PI * 0.5);
     craterInst = initInst(cGeo, new THREE.MeshBasicMaterial({ map: makeCraterTex(), transparent: true, opacity: 0.9, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }), MAX_CRATERS, 0xffffff);
+    const scarGeo = new THREE.PlaneGeometry(1, 1), scarMat = new THREE.MeshBasicMaterial({ map: makeWallScarTex(), transparent: true, opacity: 0.95, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, side: THREE.DoubleSide });
+    for (let i = 0; i < MAX_SCARS; i++) { const m = new THREE.Mesh(scarGeo, scarMat); m.visible = false; m.renderOrder = 6; root.add(m); scars.push(m); }
+    const flMat = new THREE.MeshBasicMaterial({ map: makeFlameTex(), transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    const flGeo = buildFlameStarGeo();
+    for (let i = 0; i < MAX_FLAMES; i++) {
+      const m = new THREE.Mesh(flGeo, flMat); m.visible = false;
+      root.add(m); flames.push({ g: m, active: false, t: 0, dur: 9.0, baseS: 2.2, phase: i * 1.7, smokeT: 0 });
+    }
+    const gEm = new THREE.Color(0x0ea5e9).convertSRGBToLinear();
+    glassInst = initInst(new THREE.BoxGeometry(0.32, 0.44, 0.045), new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: gEm, emissiveIntensity: 0.25, roughness: 0.12, metalness: 0.65, transparent: true, opacity: 0.82 }), MAX_GLASS, 0xbae6fd, true);
+    for (let i = 0; i < MAX_GLASS; i++) glasses.push({ active: false, t: 0, dur: 2.4, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, ax: 0, ay: 0, gy: 0.15, sc: 1 });
     bindCore();
   }
 
@@ -6408,9 +6471,54 @@
     scope.defer(window.NBURageCore.on("combat:hit", (p) => {
       hitCount++; syncHud();
       if (p && p.pos && (p.weaponId === "tactical_rpg" || p.weaponId === "fireworks_mortar")) {
-        spawnBlastFX(p.pos, p.hitObj, p.weaponId === "tactical_rpg" ? 1.0 : 0.62);
+        const sc = p.weaponId === "tactical_rpg" ? 1.15 : 0.72;
+        spawnBlastFX(p.pos, p.hitObj, sc, p.normal);
       }
     }));
+    scope.defer(window.NBURageCore.on("emp:pulse", (p) => {
+      if (!p || !p.pos) return;
+      hitCount++; syncHud();
+      spawnBlastFX(p.pos, null, 1.35, _up);
+      const cr = window._nbuScene?.getObjectByName?.("NBU_Campus_Root");
+      if (!cr || !window.NBUCombatFeel?.applyBuildingDamage) return;
+      const rad = p.radius || 26;
+      for (let i = 0; i < cr.children.length; i++) {
+        const ch = cr.children[i];
+        if (!ch || !ch.visible || !/^HD_/i.test(ch.name || "")) continue;
+        _box.setFromObject(ch); if (_box.isEmpty()) continue; _box.getCenter(_vB);
+        if (Math.hypot(_vB.x - p.pos.x, _vB.z - p.pos.z) <= rad + Math.max(_box.max.x - _box.min.x, _box.max.z - _box.min.z) * 0.5) {
+          const rec = window.NBUCombatFeel.applyBuildingDamage(ch, 175, p.pos, window._nbuScene);
+          if (!rec) continue;
+          _box.clampPoint(p.pos, _vA);
+          const dx = p.pos.x - _vB.x, dz = p.pos.z - _vB.z, L = Math.hypot(dx, dz) || 1;
+          const fy = Math.max((typeof window._nbuGroundY === "function" ? window._nbuGroundY(_vA.x, _vA.z, 0.14) : 0.14) + 1.4, Math.min(_box.max.y - 1.2, p.pos.y + 3.0));
+          spawnFacadeFlame(_vA.x + (dx / L) * 0.6, fy, _vA.z + (dz / L) * 0.6, 2.8);
+        }
+      }
+    }));
+    scope.defer(window.NBURageCore.on("campus:reset", () => { if (!resetting) clearLocalFX(); }));
+  }
+
+  function spawnFacadeFlame(x, y, z, scale = 2.4) {
+    if (!flames.length) return;
+    const f = flames[flameIdx++ % MAX_FLAMES];
+    if (!f.active) activeFx++;
+    f.active = true; f.t = 0; f.dur = 10.0; f.baseS = scale; f.smokeT = 0;
+    f.g.position.set(x, y, z); f.g.scale.setScalar(scale); f.g.visible = true;
+  }
+
+  function spawnGlassBurst(pos, normal, count, sc) {
+    if (!glassInst) return;
+    const gy = (typeof window._nbuGroundY === "function") ? window._nbuGroundY(pos.x, pos.z, 0.14) : 0.14;
+    const nx = normal ? normal.x : 0, ny = normal ? normal.y : 0.5, nz = normal ? normal.z : 0;
+    for (let i = 0, sp = 0; i < glasses.length && sp < count; i++) {
+      const g = glasses[i]; if (g.active) continue;
+      activeFx++; g.active = true; g.t = 0; g.dur = 2.0 + Math.random() * 1.2; g.gy = gy + 0.12;
+      g.x = pos.x + (Math.random() - 0.5) * 2.8; g.y = pos.y + (Math.random() - 0.5) * 2.2; g.z = pos.z + (Math.random() - 0.5) * 2.8;
+      const spd = (5 + Math.random() * 11) * sc;
+      g.vx = nx * spd + (Math.random() - 0.5) * 9 * sc; g.vy = Math.max(2, ny * spd * 0.5) + (3 + Math.random() * 8) * sc; g.vz = nz * spd + (Math.random() - 0.5) * 9 * sc;
+      g.rx = Math.random() * 6; g.ry = Math.random() * 6; g.ax = (Math.random() - 0.5) * 14; g.ay = (Math.random() - 0.5) * 14; g.sc = (0.65 + Math.random() * 0.9) * sc; sp++;
+    }
   }
 
   function syncHud() {
@@ -6433,16 +6541,29 @@
     if (smokeInst) { smokeInst.setColorAt(idx, _col.setHex(dark ? 0x232120 : 0x3a322d).convertSRGBToLinear()); if (smokeInst.instanceColor) smokeInst.instanceColor.needsUpdate = true; }
   }
 
-  function spawnBlastFX(pos, hitObj, scale = 1.0) {
+  function spawnBlastFX(pos, hitObj, scale = 1.0, normal = null) {
     if (!pos) return;
     if (!initialized) init(window._nbuScene);
     const gy = (typeof window._nbuGroundY === "function") ? window._nbuGroundY(pos.x, pos.z, 0.1) : 0.1;
     const sc = Math.max(0.4, Math.min(1.5, scale || 1.0));
     const fb = fireballs.find((f) => !f.active) || fireballs[0];
-    if (fb) { if (!fb.active) activeFx++; fb.active = true; fb.t = 0; fb.dur = 0.72 * sc; fb.maxR = 6.2 * sc; fb.m.position.copy(pos); fb.m.scale.setScalar(0.65); fb.m.material.color.setHex(0xffc94d); fb.m.material.opacity = 0.80; fb.m.visible = true; }
+    if (fb) { if (!fb.active) activeFx++; fb.active = true; fb.t = 0; fb.dur = 0.78 * sc; fb.maxR = 6.8 * sc; fb.m.position.copy(pos); fb.m.scale.setScalar(0.65); fb.m.material.color.setHex(0xffc94d); fb.m.material.opacity = 0.84; fb.m.visible = true; }
     const sh = shocks.find((s) => !s.active) || shocks[0];
-    if (sh) { if (!sh.active) activeFx++; sh.active = true; sh.t = 0; sh.dur = 0.62; sh.maxR = 18 * sc; sh.m.position.set(pos.x, Math.max(gy + 0.35, pos.y * 0.4), pos.z); sh.m.scale.setScalar(1); sh.m.material.opacity = 0.76; sh.m.visible = true; }
-    for (let i = 0, n = Math.round(9 * sc); i < n; i++) spawnSmoke(pos.x + (Math.random() - 0.5) * 3.2, pos.y + Math.random() * 2.4, pos.z + (Math.random() - 0.5) * 3.2, 0.65, Math.min(3.2, (2.4 + Math.random() * 0.8) * sc), 1.8 + Math.random() * 1.0, sc >= 0.85);
+    if (sh) { if (!sh.active) activeFx++; sh.active = true; sh.t = 0; sh.dur = 0.65; sh.maxR = 20 * sc; sh.m.position.set(pos.x, Math.max(gy + 0.35, pos.y * 0.4), pos.z); sh.m.scale.setScalar(1); sh.m.material.opacity = 0.78; sh.m.visible = true; }
+    for (let i = 0, n = Math.round(11 * sc); i < n; i++) spawnSmoke(pos.x + (Math.random() - 0.5) * 3.6, pos.y + Math.random() * 2.6, pos.z + (Math.random() - 0.5) * 3.6, 0.75, Math.min(3.8, (2.6 + Math.random() * 1.1) * sc), 2.2 + Math.random() * 1.2, true);
+    const hasNrm = normal && Number.isFinite(normal.x) && Number.isFinite(normal.y) && Number.isFinite(normal.z) && (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z) > 1e-4;
+    if (hasNrm) _vN.set(normal.x, normal.y, normal.z).normalize();
+    if (hasNrm && Math.abs(_vN.y) < 0.78 && scars.length) {
+      const sm = scars[scarIdx++ % MAX_SCARS], sz = (4.6 + Math.random() * 2.2) * sc;
+      sm.position.copy(pos).addScaledVector(_vN, 0.16);
+      sm.lookAt(_vA.copy(sm.position).add(_vN));
+      sm.rotateZ(Math.random() * Math.PI * 2); sm.scale.set(sz, sz, 1); sm.visible = true;
+      spawnFacadeFlame(pos.x + _vN.x * 0.35, Math.max(gy + 0.2, pos.y - 0.6), pos.z + _vN.z * 0.35, (2.0 + Math.random() * 0.9) * sc);
+      spawnGlassBurst(pos, _vN, Math.round(28 * sc), sc);
+    } else if (sc >= 0.85) {
+      spawnFacadeFlame(pos.x, Math.max(gy + 0.15, pos.y), pos.z, 2.2 * sc);
+      spawnGlassBurst(pos, _up, Math.round(16 * sc), sc);
+    }
     for (let i = 0, spawned = 0, maxRub = Math.round(24 * sc); i < rubbles.length && spawned < maxRub; i++) {
       const r = rubbles[i]; if (r.active) continue;
       const ang = Math.random() * Math.PI * 2, spd = (6 + Math.random() * 14) * sc, bsc = (0.35 + Math.random() * 0.65) * sc;
@@ -6519,19 +6640,51 @@
       rubInst.setMatrixAt(i, _m4.compose(_p.set(r.x, r.y, r.z), _q.setFromEuler(_eul.set(r.rx, r.ry, 0)), _s.set(r.sx * fade, r.sy * fade, r.sz * fade)));
     }
     if (rDirty) rubInst.instanceMatrix.needsUpdate = true;
+    let gDirty = false;
+    for (let i = 0; i < glasses.length; i++) {
+      const g = glasses[i]; if (!g.active) continue; gDirty = true;
+      g.t += dt / g.dur; if (g.t >= 1) { g.active = false; activeFx--; glassInst.setMatrixAt(i, _zero); continue; }
+      g.vy -= 21.0 * dt; g.x += g.vx * dt; g.y += g.vy * dt; g.z += g.vz * dt;
+      if (g.y < g.gy) { g.y = g.gy; g.vy = Math.abs(g.vy) * 0.38; g.vx *= 0.65; g.vz *= 0.65; }
+      g.rx += g.ax * dt; g.ry += g.ay * dt;
+      const fd = g.t > 0.75 ? Math.max(0.05, 1 - (g.t - 0.75) / 0.25) : 1;
+      glassInst.setMatrixAt(i, _m4.compose(_p.set(g.x, g.y, g.z), _q.setFromEuler(_eul.set(g.rx, g.ry, 0)), _s.setScalar(g.sc * fd)));
+    }
+    if (gDirty) glassInst.instanceMatrix.needsUpdate = true;
+    const nowT = performance.now() * 0.012;
+    for (let i = 0; i < flames.length; i++) {
+      const f = flames[i]; if (!f.active) continue;
+      f.t += dt / f.dur; if (f.t >= 1) { f.active = false; f.g.visible = false; activeFx--; continue; }
+      const fade = f.t > 0.8 ? (1 - f.t) / 0.2 : 1, pulse = 0.82 + 0.28 * Math.sin(nowT + f.phase);
+      f.g.scale.set(f.baseS * pulse * fade, f.baseS * (0.9 + 0.35 * Math.cos(nowT * 1.3 + f.phase)) * fade, f.baseS * pulse * fade);
+      if ((f.smokeT += dt) > 0.36) { f.smokeT = 0; spawnSmoke(f.g.position.x + (Math.random() - 0.5) * 0.9, f.g.position.y + f.baseS * 1.1, f.g.position.z + (Math.random() - 0.5) * 0.9, 0.7, 3.1, 1.9, true); }
+    }
   }
 
-  function resetAll() {
+  function clearLocalFX() {
     fireballs.forEach((p) => { p.active = false; p.m.visible = false; });
     shocks.forEach((p) => { p.active = false; p.m.visible = false; });
+    scars.forEach((m) => { m.visible = false; });
+    flames.forEach((f) => { f.active = false; f.g.visible = false; });
     smokes.forEach((p, i) => { p.active = false; if (smokeInst) smokeInst.setMatrixAt(i, _zero); });
     rubbles.forEach((p, i) => { p.active = false; if (rubInst) rubInst.setMatrixAt(i, _zero); });
+    glasses.forEach((p, i) => { p.active = false; if (glassInst) glassInst.setMatrixAt(i, _zero); });
     if (craterInst) { for (let i = 0; i < MAX_CRATERS; i++) craterInst.setMatrixAt(i, _zero); craterInst.instanceMatrix.needsUpdate = true; }
     if (smokeInst) smokeInst.instanceMatrix.needsUpdate = true;
     if (rubInst) rubInst.instanceMatrix.needsUpdate = true;
-    activeFx = 0;
-    window.NBUCombatFeel?.resetAll?.(); window.NBUWeaponWheel?.reset?.(); window.NBURageCore?.reset?.();
+    if (glassInst) glassInst.instanceMatrix.needsUpdate = true;
+    rpgRecoil = flashTimer = reloadTimer = rpgShowTimer = activeFx = 0;
+    if (rpgFlash) rpgFlash.visible = false;
+    if (rpgWarhead) rpgWarhead.visible = true;
     hitCount = 0; syncHud();
+  }
+
+  function resetAll() {
+    resetting = true;
+    try {
+      clearLocalFX();
+      window.NBUCombatFeel?.resetAll?.(); window.NBUWeaponWheel?.reset?.(); window.NBURageCore?.reset?.();
+    } finally { resetting = false; }
   }
 
   window.NBUDestruction = { init, fire: (sc, cam, cx, cy) => (activeMode ? fireActiveWeapon(cx, cy, sc, cam) : false), spawnBlastFX, update, resetAll, isActive: () => activeMode };
@@ -6551,6 +6704,7 @@
   window.fireActiveWeapon = (cx, cy) => fireActiveWeapon(cx, cy);
   window.fireCampusBlast = (sc, cam, cx, cy) => (activeMode ? fireActiveWeapon(cx, cy, sc, cam) : false);
   const scope = window.NBUKernel.scope('destruction');
+  bindCore();
   scope.defer(window.NBUKernel.mode.subscribe(({ current }) => {
     if (activeMode && current !== "walk") leaveSandbox();
   }));
@@ -12981,7 +13135,7 @@
 
   const SKIP_LEGACY_RX = /^(Flag_|NG_Flag_|CT_Hand|CT_Tick|Polish_CT_|SouthGate_Jagged_Boulder|NorthGate_Classic_Boulder|EG_SignWall|EG_R18_Sign3D_Chars|OSM_Merged_|Inst_Tree_|HD_|NBU_Batch_)/i;
   const WALK_HD_RX = /^(HD_stairs_|HD_apron_)|pave_stone|red_track|pitch_green|pitch_light|court_blue|court_green/i;
-  const HERO_HD_RX = /^HD_(zhencheng_library|baoyushu_science|baoyugang_complex|linxingqin_hall|nbu_museum|zhizhen_hall|old_admin|weishaoxiang_planetarium|zhouyiqing_gym|north_sports_hall|pantianshou|yongjiang_canteen)$/i;
+  const HERO_HD_RX = /^HD_(zhencheng_library|huangqingmiao|anzhong_hall|first_canteen|second_canteen|lidasan_lang|xiushan_eng|jinxiu_student_center|yanxincai|yeyaozhen|baoyushu_science|baoyugang_complex|linxingqin_hall|nbu_museum|zhizhen_hall|old_admin|weishaoxiang_planetarium|zhouyiqing_gym|north_sports_hall|yongjiang_canteen)$/i;
   const STAIR_HD_RX = /^HD_(stairs|nosing|cheeks|apron)_/i;
 
   function isVisChain(o, stop) {

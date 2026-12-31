@@ -11040,7 +11040,7 @@
 
   const SKIP_LEGACY_RX = /^(Flag_|NG_Flag_|CT_Hand|CT_Tick|Polish_CT_|SouthGate_Jagged_Boulder|NorthGate_Classic_Boulder|EG_SignWall|EG_R18_Sign3D_Chars|OSM_Merged_|Inst_Tree_|HD_|NBU_Batch_)/i;
   const WALK_HD_RX = /^(HD_stairs_|HD_apron_)|pave_stone|red_track|pitch_green|pitch_light|court_blue|court_green/i;
-  const HERO_HD_RX = /^HD_(zhencheng_library|baoyushu_science|baoyugang_complex|linxingqin_hall|nbu_museum|zhizhen_hall|old_admin|weishaoxiang_planetarium|zhouyiqing_gym|north_sports_hall|pantianshou|yongjiang_canteen)$/i;
+  const HERO_HD_RX = /^HD_(zhencheng_library|huangqingmiao|anzhong_hall|first_canteen|second_canteen|lidasan_lang|xiushan_eng|jinxiu_student_center|yanxincai|yeyaozhen|baoyushu_science|baoyugang_complex|linxingqin_hall|nbu_museum|zhizhen_hall|old_admin|weishaoxiang_planetarium|zhouyiqing_gym|north_sports_hall|yongjiang_canteen)$/i;
   const STAIR_HD_RX = /^HD_(stairs|nosing|cheeks|apron)_/i;
 
   function isVisChain(o, stop) {
