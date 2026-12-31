@@ -154,6 +154,10 @@
     <span class="drawer-lbl"><i class="ed-dot"></i><span id="drawer-ed-lbl">切换极速流畅版 (60fps)</span></span>
     <span style="font-size:11px;opacity:.7">零卡顿直出</span>
   </button>
+  <a id="btn-drawer-recon" class="mode-btn drawer-wide" href="recon.html" style="text-decoration:none" aria-label="进入1比1航拍实景重构">
+    <span class="drawer-lbl"><i class="ed-dot" style="background:#0ea5e9"></i><span>1:1 航拍实景重构</span></span>
+    <span style="font-size:11px;opacity:.7">3DGS 实景</span>
+  </a>
 </div>
 <script>window.toggleMoreTools=function(f){var d=document.getElementById("hud-more-drawer"),b=document.getElementById("btn-more-tools");if(!d)return;var open=typeof f==="boolean"?f:d.hidden;d.hidden=!open;if(b){b.setAttribute("aria-expanded",String(open));b.classList.toggle("active",open);}};document.addEventListener("click",function(e){var d=document.getElementById("hud-more-drawer");if(!d||d.hidden)return;if(!d.contains(e.target)&&!(e.target&&e.target.closest&&e.target.closest("#btn-more-tools")))window.toggleMoreTools(false);});["btn-fpv","btn-fpv-lock"].forEach(function(id){var el=document.getElementById(id);if(el)el.addEventListener("click",function(){window.toggleMoreTools(false);});});</script>
 

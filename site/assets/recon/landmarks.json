@@ -1,0 +1,14 @@
+﻿[
+  {
+    "id": "baoyushu",
+    "title": "包玉书科学楼 · 南天门",
+    "spz_url": "assets/recon/baoyushu.spz",
+    "meta_url": "assets/recon/baoyushu_meta.json"
+  },
+  {
+    "id": "zhencheng",
+    "title": "真诚图书馆 · 红顶宿舍群",
+    "spz_url": "assets/recon/zhencheng.spz",
+    "meta_url": "assets/recon/zhencheng_meta.json"
+  }
+]
