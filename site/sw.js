@@ -1,11 +1,11 @@
-const CORE_CACHE = "nbu-3d-campus-core-4d983a43";
-const RUNTIME_CACHE = "nbu-3d-campus-rt-4d983a43";
+const CORE_CACHE = "nbu-3d-campus-core-b83cf95f";
+const RUNTIME_CACHE = "nbu-3d-campus-rt-b83cf95f";
 const MAX_RUNTIME_ENTRIES = 45;
 const MAX_CACHE_BYTES = 3145728;
 const CORE_URLS = [
-  "./", "./index.html", "./gta6.html", "./naifrog.html", "./nbu_gta6_showcase.html",
+  "./", "./index.html", "./gta6.html", "./cinema.html", "./naifrog.html", "./nbu_gta6_showcase.html",
   "./nbu_hud_theme.css", "./manifest.webmanifest", "./assets/share_cover.jpg",
-  "./nbu_vendor.3e7de379.bundle.js", "./nbu_app_gta6.597ba9b0.bundle.js", "./nbu_app_naifrog.fcbd103e.bundle.js", "./nbu_app_showcase.29990715.bundle.js"
+  "./nbu_vendor.3e7de379.bundle.js", "./nbu_app_gta6.a0a32d40.bundle.js", "./nbu_app_naifrog.78c5dee4.bundle.js", "./nbu_app_showcase.3fd7b4ee.bundle.js"
 ];
 const matchOwn = (r) => caches.open(CORE_CACHE).then((c) => c.match(r)).then((h) => h || caches.open(RUNTIME_CACHE).then((c) => c.match(r)));
 

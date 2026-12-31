@@ -3623,11 +3623,12 @@
     ];
     let idx = 0; const pose = { x: 0, y: 0, z: 0, yaw: 0, dx: 1, dz: 0 };
     lanes.forEach((ln) => {
-      const route = createRoute(ln.pts, (x, z) => snapGroundY(x, z, ln.fb, 0.65), 24.0);
-      for (let k = 0; k < ln.count; k++) {
-        const i = idx++, isSh = !ln.forceSport && (i % 5 === 0), fn = isSh ? "car_shuttle_real.glb" : "car_sport_real.glb", startDist = typeof ln.startDist === "number" ? ln.startDist : ((k + 0.17 * (i % 3)) / ln.count) * route.total, speed = ln.speed || (isSh ? 0.24 : (0.34 + (i % 4) * 0.08)), sc = isSh ? 0.78 : 0.95;
+      const route = createRoute(ln.pts, (x, z) => snapGroundY(x, z, ln.fb, 0.65), 24.0), lim = (!window._nbuUltraFX && !window._nbuIsCaptureRun) ? Math.min(ln.count, 2) : ln.count;
+      for (let k = 0; k < lim; k++) {
+        const i = idx++, isSh = !ln.forceSport && (i % 5 === 0), fn = isSh ? "car_shuttle_real.glb" : "car_sport_real.glb", startDist = typeof ln.startDist === "number" ? ln.startDist : ((k + 0.17 * (i % 3)) / lim) * route.total, speed = ln.speed || (isSh ? 0.24 : (0.34 + (i % 4) * 0.08)), sc = isSh ? 0.78 : 0.95;
         const p = loadGLB(`assets/external_3d/packed/${fn}`).then((car) => {
           if (!car || !extInitialized) return false; if (!isSh) tintSportCar(car, CAR_PAINTS[(ln.paintIdx ?? i) % CAR_PAINTS.length]);
+          if (!window._nbuUltraFX && !window._nbuIsCaptureRun) car.traverse((m) => { if (m.isMesh) m.castShadow = false; });
           const holder = new THREE.Group(); car.scale.setScalar(sc); car.rotation.y = isSh ? Math.PI * 0.5 : -Math.PI * 0.5; holder.add(car); attachCarNightFX(holder, { fn, scale: sc, isParked: false, mode: "road" });
           const segIdx = sampleRouteInto(route, startDist, pose, 0, true); holder.position.set(pose.x, pose.y, pose.z); holder.rotation.y = pose.yaw; scene.add(holder); window.NBUCarjack?.attachDriverToCar?.(holder, isSh, i); realCars.push({ mesh: holder, route, dist: startDist, spd: speed, segIdx, hx: isSh ? 2.8 : 2.25, hz: isSh ? 1.15 : 1.02, brakeF: 1, honkCd: 0, hijacked: false }); return true;
         }); if (ln.isHero) heroPromises.push(p);
@@ -3757,7 +3758,7 @@
       c.brakeF += (tgtB - c.brakeF) * Math.min(1, dt * (tgtB < c.brakeF ? 8.5 : 3.2));
       c.dist = (c.dist + c.spd * c.brakeF * step) % c.route.total;
       c.segIdx = sampleRouteInto(c.route, c.dist, _carPose, c.segIdx, true); c.mesh.position.set(_carPose.x, _carPose.y, _carPose.z); c.mesh.rotation.y = _carPose.yaw;
-      c.mesh.visible = !camP || ((_carPose.x - camP.x) ** 2 + (_carPose.z - camP.z) ** 2) < 78400;
+      c.mesh.visible = !camP || ((_carPose.x - camP.x) ** 2 + (_carPose.z - camP.z) ** 2) < ((!window._nbuUltraFX && !window._nbuIsCaptureRun) ? 16900 : 78400);
       const nearC = hasCol && (!pPos || ((_carPose.x - pPos.x) ** 2 + (_carPose.z - pPos.z) ** 2) < 14400); if (nearC) { c._colOn = true; col.upsertDynamicOBB("traf_" + i, _carPose.x, _carPose.z, c.hx, c.hz, _carPose.yaw, _carPose.y, _carPose.y + 2.0, col.LAYER.VEHICLE, false); } else if (c._colOn && hasCol) { c._colOn = false; col.upsertDynamicOBB("traf_" + i, 0, 0, 1, 1, 0, -5, -4, col.LAYER.VEHICLE, true); }
     }
   };
@@ -5901,9 +5902,10 @@
       const hits = (c) => !bones.size ? 1 : (c.tracks || []).reduce((n, t) => n + (bones.has(t.name.split(".")[0]) ? 1 : 0), 0);
       gltf.animations.slice().sort((a, b) => hits(b) - hits(a)).forEach((c, i) => { const k = (c.name || `clip_${i}`).toLowerCase(); if (!mp[k]) mp[k] = mixer.clipAction(c); });
       const ks = Object.keys(mp), pick = (ps) => { for (let i = 0; i < ps.length; i++) { const k = ks.find((x) => x.includes(ps[i])); if (k) return mp[k]; } return null; };
-      u.mixer = mixer; u.acts = { idle: pick(["idle", "stand", "breath"]) || mp[ks[0]] || null, walk: pick(["walk", "move"]), run: pick(["run", "sprint"]), jump: pick(["jump", "hop", "air"]) };
-      if (u.acts.jump) { u.acts.jump.setLoop(THREE.LoopOnce, 1); u.acts.jump.clampWhenFinished = true; }
-      if ((u.curAct = u.acts.idle)) { u.curAct.play(); mixer.update(0); const animBox = computeSkinnedBox(root); if (Number.isFinite(animBox.min.y)) root.position.y -= animBox.min.y; }
+      u.mixer = mixer; u.acts = { idle: pick(["idle", "stand", "breath"]) || mp[ks[0]] || null, walk: pick(["walk", "move"]), run: pick(["run", "sprint"]), jump: pick(["jump", "hop", "air"]) }; u.blend = { idle: 1, walk: 0, run: 0, jump: 0 };
+      [u.acts.idle, u.acts.walk, u.acts.run].forEach((a, idx) => { if (a) { a.enabled = true; a.setEffectiveTimeScale(1); a.setEffectiveWeight(idx === 0 ? 1 : 0); a.play(); } });
+      if (u.acts.jump) { u.acts.jump.setLoop(THREE.LoopOnce, 1); u.acts.jump.clampWhenFinished = true; u.acts.jump.enabled = true; u.acts.jump.setEffectiveWeight(0); }
+      if ((u.curAct = u.acts.idle)) { mixer.update(0); const animBox = computeSkinnedBox(root); if (Number.isFinite(animBox.min.y)) root.position.y -= animBox.min.y; }
     }
     const holder = new THREE.Group(); holder.rotation.order = "YXZ"; holder.add(root); grp.add(holder);
     if (u.card) u.card.visible = false;
@@ -5947,11 +5949,11 @@
     u.walkLean = (u.walkLean || 0) + ((canBob ? 0.09 * Math.min(1.4, animRate) : 0) - (u.walkLean || 0)) * Math.min(1, dt * 10);
     u.model3d.position.y = jumpOff + (canBob ? Math.abs(Math.sin(u.stridePh)) * 0.055 : 0); u.model3d.rotation.z = u.walkTilt; u.model3d.rotation.x = u.walkLean;
     if (u.mixer && u.acts) {
-      const want = jumpOff > 0.05 ? (u.acts.jump || u.acts.idle) : (moving ? ((sprint && u.acts.run) || u.acts.walk || u.acts.idle) : u.acts.idle);
-      if (want && u.curAct !== want) { const fd = (want === u.acts.jump || u.curAct === u.acts.jump) ? 0.06 : 0.14; if (u.curAct) u.curAct.fadeOut(fd); want.reset().fadeIn(fd).play(); u.curAct = want; }
-      const rate = u.curAct === u.acts.jump ? 1.15 : (moving ? Math.max(0.45, animRate) : 1.0);
-      if (dCam <= 65) { u.mixer.update((dt + u.mixAcc) * rate); u.mixAcc = 0; }
-      else if (dCam <= 140) { u.mixAcc += dt; if (((frameTick + u.tierPhase) & 1) === 0) { u.mixer.update(u.mixAcc * rate); u.mixAcc = 0; } } else u.mixAcc = 0;
+      const a = u.acts, b = u.blend || (u.blend = { idle: 1, walk: 0, run: 0, jump: 0 }), k = Math.min(1, dt * 11), air = jumpOff > 0.05, tJump = air && a.jump ? 1 : 0, tRun = !air && moving && sprint && a.run ? 1 : 0, tWalk = !air && moving && !tRun && a.walk ? 1 : 0, tIdle = (tJump || tRun || tWalk) ? 0 : 1;
+      if (tJump && !u.wasAir && a.jump) a.jump.reset().play(); u.wasAir = !!tJump; b.idle += (tIdle - b.idle) * k; b.walk += (tWalk - b.walk) * k; b.run += (tRun - b.run) * k; b.jump += (tJump - b.jump) * Math.min(1, dt * 16);
+      const wSum = (a.idle ? b.idle : 0) + (a.walk ? b.walk : 0) + (a.run ? b.run : 0) + (a.jump ? b.jump : 0), invW = wSum > 1e-4 ? 1 / wSum : 1;
+      if (a.idle) a.idle.setEffectiveWeight(b.idle * invW); if (a.walk) { a.walk.setEffectiveWeight(b.walk * invW); a.walk.setEffectiveTimeScale(Math.max(0.65, animRate)); } if (a.run) { a.run.setEffectiveWeight(b.run * invW); a.run.setEffectiveTimeScale(Math.max(0.85, animRate)); } if (a.jump) a.jump.setEffectiveWeight(b.jump * invW);
+      if (dCam <= 65) { u.mixer.update(dt + u.mixAcc); u.mixAcc = 0; } else if (dCam <= 140) { u.mixAcc += dt; if (((frameTick + u.tierPhase) & 1) === 0) { u.mixer.update(u.mixAcc); u.mixAcc = 0; } } else u.mixAcc = 0;
     }
     return true;
   }
@@ -6235,498 +6237,6 @@
     }
     tickPool(dustPool, step, 1.4, 0.24, 0.008);
   };
-})();
-;
-/* === nbu_nai_family_roster.js === */
-/** 宁波大学 3D 校园 · 奶家族谱 44 员官方图鉴、共享模板真 3D 角色、8大流派技能徽章与大笑合唱引擎 */
-(function () {
-  const scope = NBUKernel.scope("nai_roster");
-  const CATALOG_URL = "data/nai_family_catalog.json";
-  const GROUP_META = [["classic", "经典 15 员"], ["atlas_top30", "图鉴 Top30"], ["extra_branch", "扩展分支 14 员"]];
-  const VOICE_BTNS = [["kakatte", "刚刚跌落水"], ["andy", "安迪"], ["ganbadie", "干巴爹"], ["dog", "奶狗叫"]];
-  const VOICE_KEYS = ["kakatte", "andy", "ganbadie", "gagadilaxia", "gajiaosei"];
-  const HERO_IDS = new Set(["founder", "pink", "dog", "egg", "rabbit", "angel", "cat", "sigma"]);
-  const CAMPUS_SPOTS = [
-    ["little", "白鹭林", 0.5, 5.7], ["mouse", "锦绣学生活动中心", -81.2, -226.2], ["pink", "锦绣学生活动中心", -78.4, -226.2], ["hen", "西区餐厅", -950.0, -720.0],
-    ["egg", "西区餐厅", -947.2, -720.0], ["soy", "真诚图书馆", -6.0, 4.0], ["fish", "甬江河畔", 82.5, -150.5], ["bottle", "医学部综合大楼", -811.0, -871.0],
-    ["capybara", "思禹建工楼", -426.0, -315.0], ["tea", "第一餐厅", 90.2, -394.0], ["teabag", "第一餐厅", 87.2, -394.0], ["turtle", "宗瑞航海楼", -420.0, -189.0],
-    ["crab", "宗瑞航海楼", -417.0, -189.0], ["god", "钟楼广场", -241.5, -455.0], ["bird", "逸夫教学楼", -963.0, -496.0], ["penguin", "北区体育馆", 102.0, -712.0],
-    ["big_ears", "叶耀珍楼", -107.0, 5.5], ["bean", "至真楼", -520.0, -607.0], ["elephant", "安中大楼", 51.0, -438.0], ["jumper", "南门广场", -7.2, 101.5],
-    ["lamp", "潘天寿艺术院", -733.5, -371.0], ["burger", "甬江餐厅", 534.5, -184.5], ["sushi", "甬江餐厅", 541.5, -184.5], ["mug", "黄庆苗楼", -5.5, 59.5],
-    ["spirit", "锦绣广场", -84.0, -226.2], ["wheelchair", "东区宿舍群", 584.0, -160.0], ["handle_creature", "绣山工程楼", -327.0, -354.0], ["dog", "林杏琴会堂", -373.2, -584.5],
-    ["poo", "林杏琴会堂", -360.0, -596.0], ["omurice", "南天门广场", -251.0, -148.0], ["tart", "南天门广场", -259.0, -148.0], ["serpent", "龙赛理科楼", -375.0, -144.0],
-    ["shrimp", "宁大文博馆", -100.0, -422.0], ["banana", "李达三楼", -384.0, -288.0], ["scorpion", "逸夫艺术楼", -924.0, -416.0], ["nai_foot", "北区体育场", 40.0, -596.0],
-    ["many_hands", "教师教育实验楼", -840.6, -437.6], ["naixian", "地铁2号线站", -518.0, -806.0], ["long_tail", "东门广场", 351.0, -774.0], ["founder", "南门礼仪轴", -8.5, 92.5]
-  ];
-  const HERO_SPOTS = {
-    founder: ["南门迎宾轴", 6.4, 101.4], pink: ["真诚图书馆", 13.0, 3.0], egg: ["校史馆·钟楼", -245.5, -452.0],
-    rabbit: ["潘天寿艺术院", -746.0, -372.0], angel: ["北门818号", -211.8, -791.75], sigma: ["北区体育场", 34.0, -596.0],
-    cat: ["南门中轴", 16.2, 28.0], dog: ["南门中轴", 6.8, 28.0]
-  };
-  const SPECIES_TO_NAME = { founder: "奶蛙", pink: "奶粉", rabbit: "奶兔", egg: "奶蛋", angel: "奶天使", cat: "奶猫", dog: "奶狗", sigma: "西格玛" };
-  const FALLBACK_CATALOG = { relationships: [
-      { from: "hen", to: "egg", label: "生出", directed: true }, { from: "mouse", to: "pink", label: "欢喜冤家", directed: false },
-      { from: "dog", to: "poo", label: "爱找", directed: true }, { from: "founder", to: "soy", label: "双亲之一", directed: true }
-    ], characters: [
-      { id: "founder", name: "奶蛙", group: "classic", top30_rank: 1, title: "奶家族开创者 · 捧腹大笑之王", personality: "魔性大笑教主", trait_color: "#f59e0b", bio: "绿眼睛、黄皮肤、双手扶腹大笑的奶家族开创者。", catchphrases: ["哈哈哈哈哈哈！扶住我的大肚皮！"], greetings: ["风华路818号南门打卡成功！先跟老祖笑三声再进宁大！"], rain_line: "风大雨大宁大，我肚皮都笑出回音了哈哈哈！", night_line: "夜里的南门校名碑一亮，晚归同学记得笑一个再回寝！", interactions: [{ label: "请教老祖宗的发家史", reply: "弯腰笑两下直接建起了44员大族谱，哈哈哈！", effect: "laugh" }], img_path: "assets/nai_official/founder.png", audio_path: "assets/audio/naiwa_dsh_main.mp3", "3d_species_match": "founder" },
-      { id: "egg", name: "奶蛋", group: "classic", top30_rank: 4, title: "人气掰手腕担当 · 奶鸡亲生", personality: "淡定圆滚顶流", trait_color: "#fbbf24", bio: "光滑卵形、圆滚滚的人气角色，经典口头禅“哦。”。", catchphrases: ["哦。"], greetings: ["哦。刚从西区餐厅滚出来。"], rain_line: "哦。雨水顺着蛋壳滑走，天然防水。", night_line: "哦。奶鸡妈妈快喊我回窝了。", interactions: [{ label: "吐槽只会说哦", reply: "哦。其实我内心戏演完八十集了。", effect: "roast" }], img_path: "assets/nai_official/egg.png", audio_path: "assets/audio/naiwa_dsh_laugh_01.mp3", "3d_species_match": "egg" },
-      { id: "pink", name: "奶粉", group: "classic", top30_rank: 6, title: "叉腰甜酷担当 · 奶鼠欢喜冤家", personality: "叉腰甜酷傲娇", trait_color: "#ec4899", bio: "通体亮粉、双手叉腰气场十足。", catchphrases: ["哼！奶鼠又跑去偷吃零食了是吧！"], greetings: ["通体亮粉就是锦绣门口天生的C位！"], rain_line: "梅雨湿漉漉的差点把粉嫩气场淋塌！", night_line: "锦绣晚上的灯光打在我身上超绝！", interactions: [{ label: "递上草莓零食", reply: "算你懂事！比奶鼠强一百倍！", effect: "cheer" }], img_path: "assets/nai_official/pink.png", audio_path: "assets/audio/naiwa_dsh_clip_03.mp3", "3d_species_match": "pink" },
-      { id: "dog", name: "奶狗", group: "classic", top30_rank: 7, title: "乐观派社交悍匪 · 奶屎头号粉丝", personality: "乐天社交悍匪", trait_color: "#fb923c", bio: "眯眼露齿大笑的乐观派，最爱到处找奶屎玩。", catchphrases: ["汪汪！哈哈哈哈今天也是超开心的一天！"], greetings: ["汪汪哈哈！林杏琴会堂今天又有晚会吗？"], rain_line: "下雨也挡不住本汪开心，甩毛请退后！", night_line: "会堂散场我挨个摇尾巴送大家回寝！", interactions: [{ label: "来两声奶狗开心叫", reply: "汪！汪汪！全宁大含氧量最高的快乐信号！", effect: "bark" }], img_path: "assets/nai_official/dog.png", audio_path: "assets/audio/naigou_bark.mp3", "3d_species_match": "dog" }
-    ] };
-  let ctx = {}, THREE_REF = null, sceneRef = null, catalog = null;
-  let charById = Object.create(null), relById = Object.create(null), greetCursor = Object.create(null), xpClaimed = Object.create(null);
-  let activeChar = FALLBACK_CATALOG.characters[0], rosterNpcs = [], hitTargets = [], spawned = false, initialized = false, rosterLoader = null, loadActive = 0;
-  const loadQueue = [];
-  let rootGroup = null, hitGeo = null, pillGeo = null, shadowGeo = null, shadowMat = null, _placedB = null;
-  let visitScope, sheets = {}, nearRosterNpc = null, openRosterDlgNpc = null;
-  let atlasEl = null, atlasOpen = false, atlasFilter = "all", dlgEl = null, toastEl = null, promptEl = null, toastT = 0;
-  let themeBtnEl = null, themeOn = false, uiInjected = false, clickBound = false, keyBound = false;
-  let clockT = 0, laughPulseT = 0, laughPulseDur = 1.35, _pDownX = 0, _pDownY = 0, voiceCursor = 0;
-  const _laughPulse = { active: false, t: 0, intensity: 0, hopY: 0, leanX: 0, wobbleZ: 0 };
-  const BUBBLE_MAX = 6, bubbles = []; let _projV = null, _ray = null, _ndc = null;
-  const esc = (s) => String(s || "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
-  const pickLine = (c) => (c && c.catchphrases && c.catchphrases.length) ? c.catchphrases[Math.floor(Math.random() * c.catchphrases.length)] : "哈哈哈哈哈哈！";
-  const getGroundY = (x, z) => (typeof window._nbuGroundY === "function" ? window._nbuGroundY(x, z, 0) : 0);
-  const getPlayerPos = () => (typeof ctx.getPlayerPos === "function" ? ctx.getPlayerPos() : window._nbuPlayerPos) || null;
-  function getEnvMode() {
-    const ws = window._nbuWeatherState, wl = typeof document !== "undefined" ? document.getElementById("weather-lbl")?.innerText : "";
-    if (ws && (ws === "rain" || ws === 2 || ws.isRain || ws.mode === "rain" || ws.weather === "rain")) return "rain";
-    if (ws && (ws === "night" || ws === 3 || ws.isNight || ws.mode === "night" || ws.weather === "night")) return "night";
-    if (wl === "烟雨") return "rain";
-    return (wl === "夜景" || (typeof document !== "undefined" && document.body.classList.contains("night-mode"))) ? "night" : "day";
-  }
-  function pickContextualLine(c) {
-    if (!c) return { text: "哈哈哈哈哈哈！", tag: "" };
-    const env = getEnvMode(), gs = Array.isArray(c.greetings) && c.greetings.length ? c.greetings : (c.catchphrases || ["哈哈哈哈哈哈！"]), pool = [];
-    if (env === "rain" && c.rain_line) pool.push({ text: c.rain_line, tag: "梅雨限定" });
-    else if (env === "night" && c.night_line) pool.push({ text: c.night_line, tag: "夜色限定" });
-    gs.forEach((g) => pool.push({ text: g, tag: "" }));
-    const k = `${c.id}_${env}`, idx = greetCursor[k] || 0; greetCursor[k] = (idx + 1) % pool.length;
-    return pool[idx % pool.length];
-  }
-  function showToast(msg) {
-    if (typeof ctx.showToast === "function") { ctx.showToast(msg); return; }
-    ensureStylesAndDom(); if (!toastEl) return;
-    toastEl.textContent = msg; toastEl.style.display = "block"; toastT = 3.0;
-  }
-  function showWorldBubble(text, wx, wy, wz, dur = 3.2, isLaugh = false) {
-    if (!isLaugh && openRosterDlgNpc) return;
-    if (typeof ctx.showBubble === "function") { try { ctx.showBubble(text, { x: wx, y: wy, z: wz }, dur); } catch (_) {} }
-    ensureStylesAndDom();
-    let slot = bubbles.find((b) => b.ttl <= 0) || bubbles[0]; if (!slot) return;
-    slot.x = wx; slot.y = wy; slot.z = wz; slot.ttl = dur; slot.maxT = dur; slot.isLaugh = !!isLaugh;
-    slot.el.textContent = text; slot.el.className = isLaugh ? "nbu-nr-bub laugh" : "nbu-nr-bub";
-    slot.vis = !!(ctx.camera || window._nbuCamera); slot.el.style.display = slot.vis ? "block" : "none";
-    if (!(ctx.camera || window._nbuCamera) && isLaugh) showToast(text);
-  }
-  function showPanicBubble(entry, text) {
-    if (!entry) return;
-    entry.emote = "roast"; entry.hopT = 1.3;
-    showWorldBubble(`${entry.name}：${text || "哇啊啊起飞了！"}`, entry.x, entry.y + 2.4, entry.z, 3.0, true);
-  }
-  function ensureStylesAndDom() {
-    if (uiInjected || typeof document === "undefined") return;
-    uiInjected = true; const st = document.createElement("style"); st.id = "nbu-nai-roster-style";
-    st.textContent =
-      ".nbu-nr-bub{position:fixed;left:0;top:0;z-index:21;display:none;pointer-events:none;padding:6px 12px;border-radius:14px;background:rgba(15,23,42,.9);border:1.5px solid rgba(255,255,255,.32);color:#fff;font:700 12.5px/1.35 'Microsoft YaHei',sans-serif;white-space:nowrap;max-width:min(340px,80vw);overflow:hidden;text-overflow:ellipsis;box-shadow:0 8px 22px rgba(0,0,0,.34);will-change:transform}.nbu-nr-bub.laugh{background:linear-gradient(135deg,rgba(245,158,11,.96),rgba(234,88,12,.96));border-color:#fef08a;font-size:13.5px;box-shadow:0 8px 26px rgba(234,88,12,.45)}" +
-      "#nbu-nr-toast{position:fixed;top:94px;left:50%;transform:translateX(-50%);z-index:42;display:none;pointer-events:none;padding:7px 16px;border-radius:999px;background:rgba(15,23,42,.92);border:1px solid rgba(251,191,36,.55);color:#fef3c7;font:700 12.5px/1.3 'Microsoft YaHei',sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.35)}#nbu-nr-prompt{position:fixed;bottom:76px;left:50%;transform:translateX(-50%);z-index:21;display:none;cursor:pointer;padding:7px 16px;border-radius:999px;background:rgba(15,23,42,.92);border:1px solid rgba(251,191,36,.48);color:#fef3c7;font:700 12.5px/1.3 'Microsoft YaHei',sans-serif;box-shadow:0 8px 22px rgba(0,0,0,.28)}" +
-      "#nbu-nai-atlas{position:fixed;inset:0;z-index:45;display:none;align-items:center;justify-content:center;background:rgba(9,15,28,.64);padding:16px}#nbu-nai-atlas.open{display:flex}.na-panel{width:min(1040px,96vw);max-height:88vh;display:flex;flex-direction:column;border-radius:20px;background:var(--dialog-bg,rgba(255,255,255,.97));color:var(--text-main,#0f172a);border:1px solid var(--glass-border,rgba(15,23,42,.12));box-shadow:0 24px 64px rgba(0,0,0,.38);overflow:hidden}" +
-      ".na-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:13px 18px;border-bottom:1px solid var(--divider,rgba(15,23,42,.1))}.na-title{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:900}.na-active-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 4px;border-radius:999px;background:var(--nbu-red-soft,rgba(167,32,44,.12));color:var(--nbu-red,#a7202c);font-size:12px;font-weight:800}.na-active-pill img{width:24px;height:24px;border-radius:50%;object-fit:contain;background:#fff}" +
-      ".na-skill-pill{font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;border:1px solid #fbbf24;color:#fde68a;background:rgba(245,158,11,.18)}" +
-      ".na-quick{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 18px;border-bottom:1px solid var(--divider,rgba(15,23,42,.1));background:rgba(15,23,42,.03)}.na-qbtn{cursor:pointer;border:1px solid var(--glass-border,rgba(15,23,42,.14));background:var(--card-bg,#fff);color:var(--text-main,#0f172a);padding:5px 11px;border-radius:999px;font-size:12px;font-weight:700}.na-qbtn.hot{background:linear-gradient(135deg,#f59e0b,#ea580c);color:#fff;border-color:transparent}.na-qbtn.bgm.on{background:#a7202c;color:#fff;border-color:transparent}" +
-      ".na-tabs{display:flex;flex-wrap:wrap;gap:6px;padding:8px 18px 0}.na-tab{cursor:pointer;border:none;background:transparent;color:var(--text-sub,#475569);padding:6px 12px;border-radius:10px;font-size:12.5px;font-weight:800}.na-tab.active{background:var(--nbu-red,#a7202c);color:#fff}.na-body{flex:1;overflow-y:auto;padding:10px 18px 20px}.na-sec-h{font-size:13px;font-weight:900;color:var(--nbu-red,#a7202c);margin:12px 0 8px;display:flex;align-items:center;gap:8px}.na-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:10px}" +
-      ".na-card{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:14px;background:var(--card-bg,#fff);border:1.5px solid var(--card-border,rgba(15,23,42,.1));box-shadow:0 4px 12px rgba(15,23,42,.06)}.na-card.active{border-color:#f59e0b;box-shadow:0 0 0 2px rgba(245,158,11,.28)}.na-top{display:flex;gap:10px;align-items:flex-start}.na-ava{width:64px;height:64px;border-radius:12px;object-fit:contain;flex-shrink:0;background:linear-gradient(135deg,#fef3c7,#e0f2fe);padding:3px;border:1px solid rgba(15,23,42,.08)}.na-meta{flex:1;min-width:0}.na-name-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.na-name{font-size:14px;font-weight:900}" +
-      ".na-rank{font-size:10px;font-weight:800;padding:1px 6px;border-radius:99px;background:rgba(245,158,11,.18);color:#b45309}.na-trait{font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:99px;border:1px solid currentColor;display:inline-flex;align-items:center;gap:3px;line-height:1.25}.na-lm{font-size:11px;font-weight:800;padding:2px 8px;border-radius:99px;background:rgba(167,32,44,.12);color:var(--nbu-red,#a7202c)}" +
-      ".na-sub{font-size:11px;font-weight:700;color:var(--text-sub,#475569);margin-top:2px}.na-bio-wrap{display:flex;flex-direction:column;gap:4px}.na-bio{font-size:11.5px;line-height:1.45;opacity:.88;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.na-more-info{display:none;font-size:11.5px;opacity:.82;font-style:italic}.na-card.expanded .na-bio{-webkit-line-clamp:unset;display:block;overflow:visible}.na-card.expanded .na-more-info{display:block}.na-exp{align-self:flex-start;border:none;background:transparent;padding:2px 0;font-size:11.5px;font-weight:700;color:var(--nbu-red,#a7202c);text-decoration:underline;cursor:pointer}.na-rels{display:flex;flex-wrap:wrap;gap:4px}.na-rel{font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:99px;background:rgba(56,189,248,.16);color:#0369a1}" +
-      ".na-acts{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-top:auto}.na-abtn{cursor:pointer;border:none;border-radius:8px;padding:6px 4px;font-size:11.5px;font-weight:800;background:var(--dlg-sec-bg,rgba(15,23,42,.08));color:var(--text-main,#0f172a)}.na-abtn.p{background:#a7202c;color:#fff}.na-abtn.l{background:#f59e0b;color:#fff}.na-abtn:disabled{opacity:.42;cursor:not-allowed}.na-close{cursor:pointer;border:none;background:var(--dlg-sec-bg,rgba(15,23,42,.08));color:var(--text-main,#0f172a);width:30px;height:30px;border-radius:50%;font-size:16px;font-weight:900}" +
-      "#nbu-nai-dlg{position:fixed;bottom:76px;left:50%;transform:translateX(-50%);z-index:32;display:none;align-items:flex-start;gap:14px;width:min(650px,95vw);background:var(--dialog-bg,rgba(255,255,255,.97));color:var(--text-main,#0f172a);border:1.5px solid var(--dialog-border,rgba(15,23,42,.14));border-radius:18px;padding:14px 16px;box-shadow:0 18px 44px rgba(15,23,42,.28)}#nbu-nai-dlg img{width:84px;height:84px;border-radius:14px;object-fit:contain;flex-shrink:0;background:linear-gradient(135deg,#fef3c7,#e0f2fe);padding:4px;border:2px solid rgba(245,158,11,.45)}" +
-      ".na-dlg-say{font-size:13px;font-weight:700;line-height:1.45;margin:6px 0 8px;padding:7px 10px;border-radius:11px;background:rgba(245,158,11,.1);border-left:3px solid #f59e0b}.na-env-tag{display:inline-block;font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:6px;background:rgba(15,23,42,.12);margin-right:6px}.na-choices{display:flex;flex-wrap:nowrap;overflow-x:auto;gap:6px;margin-bottom:8px;scrollbar-width:none}.na-choices::-webkit-scrollbar{display:none}.na-chbtn{cursor:pointer;border:1.5px solid rgba(15,23,42,.14);background:var(--card-bg,rgba(255,255,255,.9));color:var(--text-main,#0f172a);padding:5px 10px;border-radius:999px;font-size:12px;font-weight:800;white-space:nowrap;flex-shrink:0}.na-chbtn.picked{color:#fff;border-color:transparent}@media(max-width:680px){.na-grid{grid-template-columns:1fr}.na-panel{max-height:92vh;border-radius:16px}#nbu-nai-dlg{flex-direction:column;gap:8px}#nbu-nai-dlg img{width:64px;height:64px}}";
-    document.head.appendChild(st);
-    toastEl = document.createElement("div"); toastEl.id = "nbu-nr-toast"; document.body.appendChild(toastEl);
-    promptEl = document.createElement("button"); promptEl.id = "nbu-nr-prompt"; promptEl.onclick = () => { if (nearRosterNpc) openRosterDialog(nearRosterNpc); }; document.body.appendChild(promptEl);
-    const wrap = document.getElementById("canvas-wrap") || document.body;
-    for (let i = 0; i < BUBBLE_MAX; i++) { const el = document.createElement("div"); el.className = "nbu-nr-bub"; wrap.appendChild(el); bubbles.push({ el, x: 0, y: 0, z: 0, ttl: 0, maxT: 1, vis: false }); } _placedB = new Float32Array(BUBBLE_MAX * 3);
-    atlasEl = document.createElement("div"); atlasEl.id = "nbu-nai-atlas"; scope.listen(atlasEl, "click", (e) => { if (e.target === atlasEl) closeAtlas(); }); document.body.appendChild(atlasEl);
-    dlgEl = document.createElement("div"); dlgEl.id = "nbu-nai-dlg"; document.body.appendChild(dlgEl);
-  }
-  function indexCatalog(data) {
-    catalog = data && Array.isArray(data.characters) && data.characters.length ? data : FALLBACK_CATALOG;
-    charById = Object.create(null); relById = Object.create(null);
-    for (let i = 0; i < catalog.characters.length; i++) { const c = catalog.characters[i]; charById[c.id] = c; relById[c.id] = []; }
-    (catalog.relationships || []).forEach((r) => {
-      const a = charById[r.from], b = charById[r.to];
-      if (a && b) { relById[a.id].push({ label: r.label, other: b.name, note: r.note || "" }); relById[b.id].push({ label: r.directed ? `${r.label}自` : r.label, other: a.name, note: r.note || "" }); }
-    });
-    activeChar = charById[activeChar.id] || catalog.characters[0];
-  }
-  function makeShadowMat() {
-    if (shadowMat) return shadowMat;
-    const c = document.createElement("canvas"); c.width = c.height = 128;
-    const g2 = c.getContext("2d"), grd = g2.createRadialGradient(64, 64, 8, 64, 64, 58);
-    grd.addColorStop(0, "rgba(6,10,18,0.78)"); grd.addColorStop(0.55, "rgba(8,12,20,0.36)"); grd.addColorStop(1, "rgba(8,12,20,0)");
-    g2.fillStyle = grd; g2.fillRect(0, 0, 128, 128);
-    shadowGeo = new THREE_REF.CircleGeometry(0.62, 24);
-    return (shadowMat = new THREE_REF.MeshBasicMaterial({ map: new THREE_REF.CanvasTexture(c), transparent: true, opacity: 0.56, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
-  }
-  function makePillMat(name, sub) {
-    const c = document.createElement("canvas"); c.width = 448; c.height = 112;
-    const g2 = c.getContext("2d"); g2.fillStyle = "rgba(11,18,34,0.88)"; g2.beginPath();
-    if (g2.roundRect) g2.roundRect(8, 10, 432, 92, 46); else g2.rect(8, 10, 432, 92);
-    g2.fill(); g2.strokeStyle = "rgba(251,191,36,0.72)"; g2.lineWidth = 4; g2.stroke();
-    g2.textAlign = "center"; g2.textBaseline = "middle";
-    g2.font = "900 38px 'Microsoft YaHei','PingFang SC',sans-serif"; g2.fillStyle = "#ffffff"; g2.fillText(name, 224, 42);
-    g2.font = "700 22px 'Microsoft YaHei','PingFang SC',sans-serif"; g2.fillStyle = "#fde68a"; g2.fillText(sub.slice(0, 16), 224, 78);
-    const t = new THREE_REF.CanvasTexture(c); t.encoding = THREE_REF.sRGBEncoding; t.minFilter = t.magFilter = THREE_REF.LinearFilter;
-    return new THREE_REF.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, side: THREE_REF.DoubleSide });
-  }
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const ensurePill = (n) => {
-    if (!n || n.pill || !n.mesh || !pillGeo) return;
-    const p = new THREE_REF.Mesh(pillGeo, makePillMat(n.name, n.landmark)); p.position.y = 1.95; p.renderOrder = 20; n.mesh.add(p); n.pill = p;
-  };
-  function pumpLoads() {
-    if (!THREE_REF) return;
-    if (!rosterLoader) { rosterLoader = new THREE_REF.GLTFLoader(); if (window.MeshoptDecoder && rosterLoader.setMeshoptDecoder) rosterLoader.setMeshoptDecoder(window.MeshoptDecoder); }
-    while (loadActive < 2 && loadQueue.length) {
-      const n = loadQueue.shift(); if (!n || n.loaded || n.loading) continue;
-      n.queued = false; n.loading = true; loadActive++; ensurePill(n);
-      const hero = HERO_IDS.has(n.id);
-      (async () => {
-        try {
-          let m = null;
-          if (hero && typeof window._nbuGetNaiTemplate === "function") { const t = await window._nbuGetNaiTemplate(n.id, false); if (t) m = window._nbuCloneNaiTemplate ? window._nbuCloneNaiTemplate(t).scene : t.scene.clone(true); }
-          if (!m) {
-            const url = (hero ? "assets/nai_3d/nai_" : "assets/nai_3d_roster/") + n.id + ".glb";
-            let tmr = null;
-            const gltf = await Promise.race([
-              rosterLoader.loadAsync(url),
-              new Promise((_, rej) => { tmr = setTimeout(() => rej(new Error("roster timeout: " + n.id)), 35000); })
-            ]);
-            clearTimeout(tmr);
-            m = gltf?.scene || null;
-          }
-          if (hero && m) { const b = window._nbuSkinnedBox ? window._nbuSkinnedBox(m) : new THREE_REF.Box3().setFromObject(m), sc = 1.45 / Math.max(0.01, b.max.y - b.min.y); m.scale.multiplyScalar(sc); m.position.y -= b.min.y * sc; }
-          if (m) { m.traverse((o) => { if (o.isMesh) o.castShadow = o.receiveShadow = true; }); n.body.add(m); }
-          n.loaded = true;
-        } catch (err) { n.fails = (n.fails || 0) + 1; if (n.fails >= 2) n.failed = true; console.warn("roster load:", n.id, err?.message || err); }
-        finally { n.loading = false; loadActive--; pumpLoads(); }
-      })();
-    }
-  }
-  const enqueueLoad = (n, urgent = false) => { if (!n || n.loaded || n.loading || n.queued) return; n.queued = true; urgent ? loadQueue.unshift(n) : loadQueue.push(n); pumpLoads(); };
-  function showSheet(id) {
-    const sheetDlg = document.getElementById("nai-sheet"), i = sheetDlg.querySelector("img");
-    i.src = sheets[id]; i.alt = charById[id].name + " 正面、侧面与背面三视图"; sheetDlg.showModal();
-    if (NBUKernel.modal.trackDialog) window.NBUKernel?.modal?.trackDialog?.(sheetDlg, 'nai_sheet');
-    else scope.listen(sheetDlg, 'close', NBUKernel.modal.push({ id: 'nai_sheet', onEscape: () => sheetDlg.close() }), { once: true });
-  }
-  function spawnCampusFamily() {
-    if (spawned || !sceneRef || !THREE_REF || !catalog) return rosterNpcs;
-    spawned = true;
-    hitGeo = new THREE_REF.CylinderGeometry(0.59, 0.59, 1.56, 12); pillGeo = pillGeo || new THREE_REF.PlaneGeometry(1.34, 0.36);
-    const sMat = makeShadowMat(), proxyMat = new THREE_REF.MeshBasicMaterial({ visible: false }); rootGroup = new THREE_REF.Group(); rootGroup.name = "NBU_NaiFamily_Roster44";
-    for (let i = 0; i < CAMPUS_SPOTS.length; i++) {
-      let [id, landmark, sx, sz] = CAMPUS_SPOTS[i], ch = charById[id]; if (!ch) continue;
-      let gy = getGroundY(sx, sz);
-      if (window.NBUCollision?.findSafeSpot) { let safe = window.NBUCollision.findSafeSpot(sx, sz, gy, 0.55, 1 | 2, 14.0); if (!safe?.found) safe = window.NBUCollision.findSafeSpot(sx, sz, gy, 0.55, 1 | 2, 28.0); if (!safe?.found) continue; sx = safe.x; sz = safe.z; gy = getGroundY(sx, sz); }
-      const grp = new THREE_REF.Group(); grp.position.set(sx, gy, sz);
-      const sh = new THREE_REF.Mesh(shadowGeo, sMat); sh.rotation.x = -Math.PI * 0.5; sh.position.y = 0.018; sh.renderOrder = 4; grp.add(sh);
-      const body = new THREE_REF.Group(), pivot = new THREE_REF.Group();
-      const proxy = new THREE_REF.Mesh(hitGeo, proxyMat);
-      proxy.position.y = 0.78; proxy.visible = false; pivot.add(body, proxy); grp.add(pivot);
-      const entry = { id: ch.id, name: ch.name, landmark, x: sx, z: sz, y: gy, mesh: grp, body, pivot, pill: null, shadow: sh, char: ch, phase: i * 1.13, hopT: 0, emote: "laugh", greetCd: 0, loaded: false, loading: false, queued: false };
-      proxy.userData.rosterNpc = entry; grp.userData.rosterNpc = entry; rosterNpcs.push(entry); hitTargets.push(proxy); rootGroup.add(grp);
-      if (window.NBUCollision?.registerCylinder) window.NBUCollision.registerCylinder("nai_" + ch.id, sx, sz, 0.52, gy - 0.5, gy + 2.2, window.NBUCollision.LAYER.ACTOR);
-    }
-    sceneRef.add(rootGroup);
-    rosterNpcs.slice().sort((a, b) => Math.hypot(a.x, a.z - 82) - Math.hypot(b.x, b.z - 82)).slice(0, 4).forEach((n) => enqueueLoad(n));
-    return rosterNpcs;
-  }
-  function runInteractionEffect(entry, item, idx) {
-    const c = entry.char, fx = item.effect || "cheer", afx = window.NBUAudioFX; entry.emote = fx;
-    if (fx === "laugh") { entry.hopT = 1.15; afx?.playNaiLaugh?.({ strictLaugh: true, charId: c.id, url: c.audio_path, overlap: true }); }
-    else if (fx === "bark") { entry.hopT = 1.2; afx?.playNaiVoice ? afx.playNaiVoice("dog") : afx?.playNaiLaugh?.({ strictLaugh: true, charId: "dog", url: "assets/audio/naigou_bark.mp3", overlap: true }); }
-    else if (fx === "voice") { entry.hopT = 0.95; const vk = VOICE_KEYS[(voiceCursor++) % VOICE_KEYS.length]; afx?.playNaiVoice ? afx.playNaiVoice(vk) : afx?.playNaiLaugh?.({ strictLaugh: true, charId: c.id, url: c.audio_path, overlap: true }); }
-    else if (fx === "xp") {
-      entry.hopT = 1.1; const xk = `${c.id}:${idx}`;
-      if (!xpClaimed[xk]) {
-        xpClaimed[xk] = true; const reason = `${c.name} · ${item.label.slice(0, 12)}`;
-        if (window.NBUWantedProgression?.addXP) window.NBUWantedProgression.addXP(20, reason); else showToast(`+20 XP · ${reason}`);
-        afx?.playBell?.();
-      } else showToast(`已收录「${c.name}」此条宁大见闻`);
-    } else if (fx === "zen") { entry.hopT = 1.5; showToast(`与「${c.name}」进入情绪稳定模式`); }
-    else { entry.hopT = fx === "roast" ? 1.05 : 1.25; afx?.playNaiLaugh?.({ strictLaugh: true, charId: c.id, url: c.audio_path, overlap: true, volume: 0.74 }); }
-    showWorldBubble(`${c.name}：${item.reply}`, entry.x, entry.y + 2.25, entry.z, 4.2, fx === "laugh" || fx === "bark" || fx === "cheer");
-  }
-  const shortChip = (s) => { const t = String(s || "").replace(/[，。！？、：；“”‘’（）()·\s]+/g, "").replace(/^(请问|请教|聊聊|吐槽|递上|来两声|一起|帮我|查看)/, ""); return t.length > 5 ? t.slice(0, 5) : (t || "聊聊"); };
-  const grabbedIds = new Set();
-  function randomGrab() {
-    const pool = rosterNpcs.length ? rosterNpcs : Object.keys(HERO_SPOTS).map((id) => ({ id })); if (!pool.length) return false;
-    let cands = pool.filter((n) => !grabbedIds.has(n.id)); if (!cands.length) { grabbedIds.clear(); cands = pool; }
-    const pick = cands[Math.floor(Math.random() * cands.length)]; grabbedIds.add(pick.id); return gotoCharacter(pick.id);
-  }
-  function openRosterDialog(entry) {
-    if (!entry || !entry.char) return; ensureStylesAndDom();
-    const c = entry.char, ctxLine = pickContextualLine(c), accent = c.trait_color || "#f59e0b", inters = Array.isArray(c.interactions) ? c.interactions.slice(0, 3) : [];
-    if (!openRosterDlgNpc) window.NBUKernel?.modal?.push?.({ id: 'roster_dialog', onEscape: closeRosterDialog });
-    window.NBUMissions?.talk(entry.id); openRosterDlgNpc = entry; entry.emote = "laugh"; entry.hopT = 0.85;
-    for (let i = 0; i < bubbles.length; i++) if (!bubbles[i].isLaugh) { bubbles[i].ttl = 0; bubbles[i].vis = false; bubbles[i].el.style.display = "none"; }
-    window.NBUAudioFX?.playNaiLaugh?.({ charId: c.id, url: c.audio_path, strictLaugh: true, overlap: true });
-    const shortSay = String(ctxLine.text || "").length > 30 ? String(ctxLine.text).slice(0, 28) + "…" : ctxLine.text;
-    const chHtml = inters.length ? `<div class="na-choices">${inters.map((it, i) => `<button type="button" class="na-chbtn" data-idx="${i}" title="${esc(it.label)}">${esc(shortChip(it.label))}</button>`).join("")}</div>` : "";
-    dlgEl.innerHTML = `<img src="${esc(c.img_path)}" alt="${esc(c.name)}" style="border-color:${esc(accent)}88"><div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:6px"><span style="font-size:15px;font-weight:900">${esc(c.name)}</span><span class="na-lm">${esc(entry.landmark)}</span></div><div class="na-dlg-say" id="nbu-dlg-reply" style="border-left-color:${esc(accent)};background:${esc(accent)}16">「${esc(shortSay)}」</div>${chHtml}<div style="display:flex;flex-wrap:nowrap;gap:6px"><button type="button" class="dlg-btn" data-act="laugh">大笑</button><button type="button" class="dlg-btn" data-act="play" style="background:#b45309">变身</button><button type="button" class="dlg-btn secondary" data-act="grab">换人</button><button type="button" class="dlg-btn secondary" data-act="close" aria-label="关闭对话">✕</button></div></div>`;
-    const replyBox = dlgEl.querySelector("#nbu-dlg-reply");
-    dlgEl.querySelectorAll(".na-chbtn").forEach((btn) => { btn.onclick = () => { const idx = Number(btn.getAttribute("data-idx")), it = inters[idx]; if (!it) return; dlgEl.querySelectorAll(".na-chbtn").forEach((b) => { b.classList.remove("picked"); b.style.background = ""; }); btn.classList.add("picked"); btn.style.background = accent; const rTxt = String(it.reply || "").length > 32 ? String(it.reply).slice(0, 30) + "…" : it.reply; if (replyBox) replyBox.innerHTML = `「${esc(rTxt)}」`; runInteractionEffect(entry, it, idx); }; });
-    dlgEl.querySelector('[data-act="laugh"]').onclick = () => triggerNaiLaugh({ charId: c.id, url: c.audio_path });
-    dlgEl.querySelector('[data-act="play"]').onclick = () => { closeRosterDialog(); playAsCharacter(c.id); };
-    dlgEl.querySelector('[data-act="grab"]').onclick = () => { closeRosterDialog(); randomGrab(); };
-    dlgEl.querySelector('[data-act="close"]').onclick = closeRosterDialog; dlgEl.style.display = "flex";
-  }
-  function closeRosterDialog() { window.NBUKernel?.modal?.pop?.('roster_dialog'); openRosterDlgNpc = null; if (dlgEl) dlgEl.style.display = "none"; }
-  function interactNear() { if (!nearRosterNpc) return false; openRosterDialog(nearRosterNpc); return true; }
-  function playAsCharacter(id) {
-    const c = charById[id]; if (!c) return false;
-    activeChar = c; const sp = c["3d_species_match"] || "founder";
-    if (typeof ctx.setSkinBySpecies === "function") ctx.setSkinBySpecies(sp, c);
-    else if (typeof window._nbuSetSkinBySpecies === "function") window._nbuSetSkinBySpecies(sp, c);
-    else { const lbl = document.getElementById("skin-lbl"), targetNm = SPECIES_TO_NAME[sp] || "奶蛙"; if (typeof window.cycleSkin === "function" && lbl) for (let i = 0; i < 8 && lbl.innerText !== targetNm; i++) window.cycleSkin(); }
-    const lbl = document.getElementById("skin-lbl"); if (lbl) lbl.innerText = c.name;
-    const sk = window.NBUArcade?.getArchetype?.(c.id); window.NBUArcade?.refreshSkillBadge?.();
-    showToast(`已真3D变身「${c.name}」${sk ? ` · 被动[${sk.name}] ${sk.badge}` : ""}`);
-    if (atlasOpen) renderAtlas();
-    triggerNaiLaugh({ charId: c.id, url: c.audio_path }); return true;
-  }
-  function findSpotForChar(id) {
-    for (let i = 0; i < rosterNpcs.length; i++) if (rosterNpcs[i].id === id) return rosterNpcs[i];
-    if (HERO_SPOTS[id]) { const [landmark, x, z] = HERO_SPOTS[id]; return { id, landmark, x, z, y: getGroundY(x, z), char: charById[id], isHero: true }; }
-    return null;
-  }
-  const cancelVisit = () => { visitScope?.dispose(); visitScope = null; };
-  scope.defer(NBUKernel.mode.subscribe(({ current }) => { if (current !== 'walk') cancelVisit(); }));
-  function gotoCharacter(id) {
-    cancelVisit(); const spot = findSpotForChar(id); if (!spot) return false;
-    closeAtlas(); closeRosterDialog(); const gy0 = getGroundY(spot.x, spot.z); let tx = spot.x, tz = spot.z + 3.4;
-    if (window.NBUCollision?.findSafeSpot) {
-      const dirs = [[0, 1], [0.7, 0.7], [-0.7, 0.7], [1, 0], [-1, 0], [0, -1]], wm = 1 | 2 | 4 | 8 | 16 | 32 | 64;
-      for (let i = 0; i < dirs.length; i++) {
-        const cx = spot.x + dirs[i][0] * 3.4, cz = spot.z + dirs[i][1] * 3.4, bx = spot.x + dirs[i][0] * 8.2, bz = spot.z + dirs[i][1] * 8.2;
-        if (!window.NBUCollision.hitsSolid(cx, cz, cx, cz, gy0, 0.55, wm) && !window.NBUCollision.hitsSolid(cx, cz, bx, bz, gy0 + 1.4, 0.35, 1)) { tx = cx; tz = cz; break; }
-      }
-      let s = window.NBUCollision.findSafeSpot(tx, tz, gy0, 0.52, wm, 12.0);
-      if (!s?.found) s = window.NBUCollision.findSafeSpot(spot.x, spot.z, gy0, 0.52, wm, 24.0);
-      if (!s?.found) { showToast(`「${spot.landmark}」周边暂被遮挡，无法安全传送`); return false; }
-      tx = s.x; tz = s.z;
-    }
-    const yaw = Math.atan2(tx - spot.x, tz - spot.z); if (typeof ctx.teleportTo === "function") { if (ctx.teleportTo(tx, tz, yaw, spot) === false) return false; }
-    else { if (window.exitCampusCar) window.exitCampusCar(); if (window.standUpFromBench) window.standUpFromBench(); if (window.isInsideBuilding?.() && window.exitBuilding) window.exitBuilding(getPlayerPos()); if (!window._nbuWalkMode && typeof window.setMode === "function") window.setMode("walk"); const pp = getPlayerPos(); if (pp?.set) pp.set(tx, getGroundY(tx, tz), tz); window._nbuWalkYaw = yaw; }
-    const c = spot.char || charById[id]; showToast(`已抵达「${spot.landmark}」拜访 ${c ? c.name : id}！`);
-    if (spot.mesh) { enqueueLoad(spot, true); spot.emote = "cheer"; spot.hopT = 1.1; spot.greetCd = 18.0; visitScope = window.NBUKernel?.scope?.('roster:visit');
-      visitScope?.timeout(() => { cancelVisit(); if (NBUKernel.mode.is('walk') && !NBUKernel.modal?.blocked?.() && !window.isInsideBuilding?.() && !window.NBUPhotoShare?.isOpen?.()) openRosterDialog(spot); }, 240); }
-    if (c) { window.NBUAudioFX?.playNaiLaugh?.({ charId: c.id, url: c.audio_path, strictLaugh: true, overlap: true }); if (!spot.mesh) showWorldBubble(`${c.name}：${pickContextualLine(c).text}`, spot.x, getGroundY(spot.x, spot.z) + 2.25, spot.z, 3.8, true); }
-    return true;
-  }
-  function triggerNaiLaugh(opts) {
-    const o = typeof opts === "string" ? { charId: opts } : (opts || {});
-    const ch = (o.charId && charById[o.charId]) || activeChar || FALLBACK_CATALOG.characters[0];
-    const sk = window.NBUArcade?.getActiveSkill?.();
-    if (sk?.scareGuards) window.NBUAudioFX?.playNaiVoice?.("dog");
-    else window.NBUAudioFX?.playNaiLaugh?.({ charId: ch.id, url: o.url || ch.audio_path, strictLaugh: true, overlap: !!o.overlap });
-    window.NBUMissions?.laugh(); laughPulseT = laughPulseDur;
-    const pp = getPlayerPos(), line = pickLine(ch);
-    if (pp) showWorldBubble(`哈哈哈嘎嘎嘎！${line}`, pp.x, (pp.y || 0) + 2.18, pp.z, 3.6, true);
-    else showToast(`${ch.name}：哈哈哈嘎嘎嘎！${line}`);
-    if (sk?.energyMul) window.NBUMissions?.refillEnergy?.(45, 45);
-    if (!pp) { window.NBUArcade?.onLaughChorus?.(1); return true; }
-    if (sk?.guardStun) window.NBUWantedProgression?.stunGuardsByLaugh?.(pp, 32, sk.guardStun);
-    if (sk?.scareGuards) window.NBUWantedProgression?.scareGuardsAndEmpDrones?.(pp, 28, sk.barkEmp || 4.5);
-    const rad = 26.0 * (sk?.laughR || 1.0), cands = [];
-    for (let i = 0; i < rosterNpcs.length; i++) { const n = rosterNpcs[i], d = Math.hypot(n.x - pp.x, n.z - pp.z); if (d <= rad) cands.push({ d, npc: n, char: n.char, x: n.x, y: n.y, z: n.z }); }
-    const heroes = Array.isArray(window._nbuNpcMeshes) ? window._nbuNpcMeshes : [];
-    for (let i = 0; i < heroes.length; i++) { const hm = heroes[i], n = hm && hm.userData && hm.userData.npc; if (!hm || !n) continue; const d = Math.hypot(hm.position.x - pp.x, hm.position.z - pp.z); if (d <= rad) cands.push({ d, char: charById[n.fam] || activeChar, name: n.name, x: hm.position.x, y: hm.position.y, z: hm.position.z }); }
-    cands.sort((a, b) => a.d - b.d);
-    const maxChorus = sk?.laughR > 1 ? 6 : 3, delays = [200, 420, 650, 840, 1020, 1180];
-    for (let k = 0; k < Math.min(maxChorus, cands.length); k++) {
-      const item = cands[k];
-      scope.timeout(() => {
-        if (window.isInsideBuilding?.() || window.NBUPhotoShare?.isOpen?.()) return;
-        if (item.npc) { item.npc.emote = "laugh"; item.npc.hopT = 1.15; }
-        const c2 = item.char;
-        window.NBUAudioFX?.playNaiLaugh?.({ charId: c2.id, strictLaugh: true, overlap: true, worldPos: { x: item.x, y: item.y, z: item.z }, listenerPos: getPlayerPos() || pp });
-        showWorldBubble(`${item.name || c2.name}：${pickLine(c2)}`, item.x, item.y + 2.25, item.z, 3.2, true);
-      }, delays[k] || 300);
-    }
-    window.NBUArcade?.onLaughChorus?.(Math.min(maxChorus, cands.length)); return true;
-  }
-  function renderAtlas() {
-    if (!atlasEl) return;
-    const chars = (catalog && catalog.characters) || FALLBACK_CATALOG.characters, cur = activeChar || chars[0], curSk = window.NBUArcade?.getArchetype?.(cur.id);
-    const groupsHtml = GROUP_META.filter(([g]) => atlasFilter === "all" || atlasFilter === g).map(([g, label]) => {
-      const list = chars.filter((c) => c.group === g).sort((a, b) => (a.top30_rank ?? 999) - (b.top30_rank ?? 999)); if (!list.length) return "";
-      const cards = list.map((c) => {
-        const rels = relById[c.id] || [], spot = findSpotForChar(c.id), isCur = cur && cur.id === c.id, tc = c.trait_color || "#b45309", sk = window.NBUArcade?.getArchetype?.(c.id);
-        const traitTag = c.personality ? `<span class="na-trait" style="color:${esc(tc)};background:${esc(tc)}18;border-color:${esc(tc)}55">${esc(c.personality)}</span>` : "";
-        const skTag = sk ? `<span class="na-skill-pill" style="border-color:${sk.color}">${esc(sk.name)}·${esc(sk.badge)}</span>` : "";
-        const bioTxt = String(c.bio || ""), quote = Array.isArray(c.catchphrases) && c.catchphrases[0] ? c.catchphrases[0] : "";
-        return `<div class="na-card${isCur ? " active" : ""}"><div class="na-top"><img class="na-ava" decoding="sync" src="${esc(c.img_path)}" alt="${esc(c.name)}">` +
-          `<div class="na-meta"><div class="na-name-row"><span class="na-name">${esc(c.name)}</span>${c.top30_rank ? `<span class="na-rank">Top ${c.top30_rank}</span>` : ""}${traitTag}</div>` +
-          `<div style="margin-top:3px">${skTag}</div>${spot ? `<div class="na-sub" style="color:var(--nbu-red,#a7202c)">${esc(spot.landmark)}</div>` : ""}</div></div>` +
-          `<div class="na-bio-wrap"><div class="na-bio">${esc(bioTxt)}</div>${quote ? `<div class="na-more-info">「${esc(quote)}」</div>` : ""}${bioTxt.length > 34 || quote ? `<button type="button" class="na-exp" aria-expanded="false">展开详情</button>` : ""}</div>${rels.length ? `<div class="na-rels">${rels.map((r) => `<span class="na-rel">${esc(r.label)} · ${esc(r.other)}</span>`).join("")}</div>` : ""}` +
-          `<div class="na-acts">${sheets[c.id] ? `<button type="button" class="na-abtn sheet" data-sheet="${esc(c.id)}">3D三视图</button>` : ""}<button type="button" class="na-abtn p" data-play="${esc(c.id)}">扮演此角</button>` +
-          `<button type="button" class="na-abtn l" data-laugh="${esc(c.id)}">奶蛙大笑</button>` +
-          `<button type="button" class="na-abtn" data-goto="${esc(c.id)}"${spot ? "" : " disabled"}>去校园找TA</button></div></div>`;
-      }).join("");
-      return `<div class="na-sec-h">${esc(label)} <span style="opacity:.6;font-weight:700">(${list.length})</span></div><div class="na-grid">${cards}</div>`;
-    }).join("");
-    atlasEl.innerHTML =
-      `<div class="na-panel" role="dialog" aria-modal="true" aria-label="奶家族谱 44 员官方图鉴"><div class="na-head"><div class="na-title"><span>奶家族谱 · ${chars.length} 员全图鉴</span>` +
-      `<span class="na-active-pill"><img src="${esc(cur.img_path)}" alt="">当前：${esc(cur.name)}</span>${curSk ? `<span class="na-skill-pill" style="border-color:${curSk.color}">${esc(curSk.name)} · ${esc(curSk.badge)}</span>` : ""}</div><button type="button" class="na-close" data-close="1" aria-label="关闭">×</button></div>` +
-      `<div class="na-quick"><button type="button" class="na-qbtn hot" data-q="laugh">全场大笑 (G)</button>` +
-      `<button type="button" class="na-qbtn bgm${themeOn ? " on" : ""}" data-q="bgm">${themeOn ? "族谱之歌播放中" : "奶家人族谱之歌"}</button>` +
-      VOICE_BTNS.map(([k, lbl]) => `<button type="button" class="na-qbtn" data-voice="${k}">${lbl}</button>`).join("") + `</div>` +
-      `<div class="na-tabs" role="tablist">${[["all", `全部 (${chars.length})`], ...GROUP_META].map(([k, l]) => `<button type="button" role="tab" aria-selected="${atlasFilter === k}" class="na-tab${atlasFilter === k ? " active" : ""}" data-tab="${k}">${esc(l)}</button>`).join("")}</div>` +
-      `<div class="na-body">${groupsHtml}</div></div>`;
-    atlasEl.querySelectorAll(".na-exp").forEach((b) => { b.onclick = () => { const card = b.closest(".na-card"); const ex = card.classList.toggle("expanded"); b.setAttribute("aria-expanded", String(ex)); b.textContent = ex ? "收起" : "展开详情"; }; });
-    atlasEl.querySelectorAll("[data-sheet]").forEach((b) => { b.onclick = () => showSheet(b.dataset.sheet); });
-    themeBtnEl = atlasEl.querySelector('[data-q="bgm"]');
-    atlasEl.querySelector("[data-close]").onclick = closeAtlas;
-    atlasEl.querySelector('[data-q="laugh"]').onclick = () => triggerNaiLaugh();
-    if (themeBtnEl) themeBtnEl.onclick = () => { if (window.NBUAudioFX?.toggleNaiThemeSong) themeOn = !!window.NBUAudioFX.toggleNaiThemeSong(); themeBtnEl.classList.toggle("on", themeOn); themeBtnEl.textContent = themeOn ? "族谱之歌播放中" : "奶家人族谱之歌"; };
-    atlasEl.querySelectorAll("[data-voice]").forEach((b) => { b.onclick = () => window.NBUAudioFX?.playNaiVoice?.(b.getAttribute("data-voice")); });
-    atlasEl.querySelectorAll("[data-tab]").forEach((b) => { b.onclick = () => { atlasFilter = b.getAttribute("data-tab"); renderAtlas(); }; });
-    atlasEl.querySelectorAll("[data-play]").forEach((b) => { b.onclick = () => playAsCharacter(b.getAttribute("data-play")); });
-    atlasEl.querySelectorAll("[data-laugh]").forEach((b) => { b.onclick = () => { const c = charById[b.getAttribute("data-laugh")]; if (c) { window.NBUAudioFX?.playNaiLaugh?.({ charId: c.id, url: c.audio_path, strictLaugh: true, overlap: true }); showToast(`${c.name}：${pickContextualLine(c).text}`); } }; });
-    atlasEl.querySelectorAll("[data-goto]").forEach((b) => { b.onclick = () => gotoCharacter(b.getAttribute("data-goto")); });
-  }
-  function openAtlas() {
-    ensureStylesAndDom();
-    if (!atlasOpen) window.NBUKernel?.modal?.push?.({ id: 'atlas', onEscape: closeAtlas });
-    atlasOpen = true; renderAtlas(); atlasEl.classList.add('open'); atlasEl.querySelector('.na-close').focus();
-  }
-  function closeAtlas() { window.NBUKernel?.modal?.pop?.('atlas'); atlasOpen = false; if (atlasEl) atlasEl.classList.remove("open"); }
-  function toggleAtlas() { if (atlasOpen) closeAtlas(); else openAtlas(); return atlasOpen; }
-  function bindGlobalInputs() {
-    if (!keyBound && typeof window !== "undefined") {
-      keyBound = true;
-      const bind = opts => scope.defer(NBUKernel.input.bind(opts));
-      bind({ id: "nai_laugh", code: "KeyG", priority: 460, run: () => { triggerNaiLaugh(); return true; } });
-      bind({ id: "nai_close", code: "Escape", priority: 890, allowInModal: true, run: () => {
-        if (NBUKernel.modal.top() || document.querySelector("dialog[open]")) return false;
-        if (atlasOpen) closeAtlas(); else if (openRosterDlgNpc) closeRosterDialog(); else return false;
-        return true;
-      } });
-      bind({ id: "nai_interact", code: "KeyE", priority: 590, modes: ["walk"], run: e => {
-        if (e.defaultPrevented || window._nbuSitting || openRosterDlgNpc) return false;
-        return interactNear();
-      } });
-    }
-    if (!clickBound && typeof document !== "undefined") {
-      const wrap = document.getElementById("canvas-wrap"); if (!wrap) return;
-      clickBound = true;
-      scope.listen(wrap, "pointerdown", (e) => { _pDownX = e.clientX; _pDownY = e.clientY; }, { passive: true });
-      scope.listen(wrap, "pointerup", (e) => {
-        if (!rootGroup?.visible || !hitTargets.length || atlasOpen || Math.hypot(e.clientX - _pDownX, e.clientY - _pDownY) > 6) return;
-        const cam = ctx.camera || window._nbuCamera; if (!cam) return;
-        if (!_ray) { _ray = new THREE_REF.Raycaster(); _ndc = new THREE_REF.Vector2(); }
-        _ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
-        _ray.setFromCamera(_ndc, cam);
-        const hits = _ray.intersectObjects(hitTargets.filter((m) => m.userData.rosterNpc.mesh.visible), false);
-        if (hits.length && hits[0].object.userData.rosterNpc) { window._nbuLastClickHitNpc = performance.now(); openRosterDialog(hits[0].object.userData.rosterNpc); }
-      }, { passive: true });
-    }
-  }
-  function update(dt, playerPos, camPos, camera) {
-    const step = (typeof dt === "number" && dt > 0) ? Math.min(dt, 0.05) : 0.016; clockT += step;
-    if (toastT > 0) { toastT -= step; if (toastT <= 0 && toastEl) toastEl.style.display = "none"; }
-    if (camera) ctx.camera = camera;
-    const pPos = playerPos || getPlayerPos(), cPos = camPos || (camera ? camera.position : window._nbuCamPos);
-    if (laughPulseT > 0) {
-      laughPulseT = Math.max(0, laughPulseT - step);
-      const u = 1 - laughPulseT / laughPulseDur, env = Math.sin(u * Math.PI);
-      _laughPulse.active = laughPulseT > 0; _laughPulse.t = u; _laughPulse.intensity = env;
-      _laughPulse.hopY = Math.abs(Math.sin(u * Math.PI * 4)) * 0.28 * env; _laughPulse.leanX = 0.24 * env; _laughPulse.wobbleZ = Math.sin(u * Math.PI * 8) * 0.14 * env;
-    } else if (_laughPulse.active) { _laughPulse.active = false; _laughPulse.t = _laughPulse.intensity = _laughPulse.hopY = _laughPulse.leanX = _laughPulse.wobbleZ = 0; }
-    const inside = !!(window.isInsideBuilding && window.isInsideBuilding());
-    if ((inside || NBUKernel.mode.is("metro")) && openRosterDlgNpc) closeRosterDialog();
-    if (rootGroup) rootGroup.visible = !inside;
-    nearRosterNpc = null; let bestD = 5.5;
-    if (!inside && cPos) {
-      const cx = cPos.x, cz = cPos.z, loadR2 = (window._nbuIsMobile || window.innerWidth <= 920) ? 13225 : 25600;
-      for (let i = 0; i < rosterNpcs.length; i++) {
-        const n = rosterNpcs[i], dxC = cx - n.x, dzC = cz - n.z, d2 = dxC * dxC + dzC * dzC, vis = d2 < 67600;
-        if (!n.loaded && !n.loading && !n.queued && !n.failed && d2 < loadR2) enqueueLoad(n);
-        if (n.mesh.visible !== vis) n.mesh.visible = vis; if (!vis) continue;
-        const yaw = Math.atan2(dxC, dzC);
-        if (pPos && Math.hypot(pPos.x - n.x, pPos.z - n.z) < 18) {
-          const angle = Math.atan2(pPos.x - n.x, pPos.z - n.z) - n.pivot.rotation.y;
-          n.pivot.rotation.y += Math.atan2(Math.sin(angle), Math.cos(angle)) * (1 - Math.exp(-step * 6));
-        }
-        if (n.pill) { const d = Math.sqrt(d2), focal = camera?.projectionMatrix.elements[5] || 2.4;
-          n.pill.rotation.y = yaw; n.pill.visible = d > 1.6 && d < 68;
-          n.pill.scale.setScalar(Math.min(1, d * Math.min(132, innerWidth * .34) / (.67 * innerHeight * focal)));
-          n.pill.material.opacity = THREE_REF.MathUtils.smoothstep(d, 1.6, 4);
-        }
-        let hopY = 0, tiltZ = 0, sq = 0;
-        if (n.hopT > 0) {
-          n.hopT = Math.max(0, n.hopT - step);
-          if (n.emote === "zen") { hopY = Math.sin(n.hopT * 3.2) * 0.14 + 0.14; tiltZ = Math.sin(n.hopT * 2.6) * 0.06; }
-          else if (n.emote === "roast") { hopY = Math.abs(Math.sin(n.hopT * 10.0)) * 0.24; tiltZ = Math.sin(n.hopT * 28.0) * 0.24; sq = 0.05; }
-          else if (n.emote === "cheer" || n.emote === "xp") { hopY = Math.abs(Math.sin(n.hopT * 14.0)) * 0.56; tiltZ = Math.sin(n.hopT * 16.0) * 0.12; sq = 0.04; }
-          else { hopY = Math.abs(Math.sin(n.hopT * 12.5)) * 0.42; tiltZ = Math.sin(n.hopT * 19.0) * 0.15; }
-        }
-        const breath = reduced.matches ? 0 : Math.sin(clockT * 2.4 + n.phase);
-        if (reduced.matches) hopY = tiltZ = sq = 0;
-        n.pivot.position.y = hopY; n.body.rotation.z = tiltZ;
-        n.body.rotation.y = !reduced.matches && n.emote === "cheer" ? Math.min(1, n.hopT / 0.75) * Math.PI * 2 : 0;
-        if (n.pill) n.pill.position.y = 1.95 + hopY; n.body.scale.set(1 - breath * 0.014 + sq, 1 + breath * 0.018 - sq * 0.5, 1);
-        if (n.greetCd > 0) n.greetCd -= step;
-        if (pPos) {
-          const dp = Math.hypot(pPos.x - n.x, pPos.z - n.z);
-          if (dp < bestD) { bestD = dp; nearRosterNpc = n; }
-          if (dp < 4.8 && n.greetCd <= 0 && window._nbuWalkMode) { n.greetCd = 16.0; n.emote = "cheer"; n.hopT = 0.75; showWorldBubble(`${n.name}：${pickContextualLine(n.char).text}`, n.x, n.y + 2.25, n.z, 3.4, false); }
-        }
-      }
-    }
-    if (promptEl) {
-      const hp = document.getElementById("npc-prompt"), sb = document.getElementById("nbu-social-bar");
-      const busy = openRosterDlgNpc || atlasOpen || (hp && hp.style.display !== "none") || (sb && sb.style.display !== "none");
-      if (nearRosterNpc && window._nbuWalkMode && !inside && !busy) {
-        const trait = nearRosterNpc.char?.personality ? ` [${nearRosterNpc.char.personality}]` : "", mob = !!(window._nbuIsMobile || window.innerWidth <= 920);
-        const txt = mob ? `点击与「${nearRosterNpc.name}」${trait}对话 · 点 😂 大笑` : `按 E 或点击与「${nearRosterNpc.name}」${trait}对话 · 按 G 一起大笑`;
-        if (promptEl.textContent !== txt) promptEl.textContent = txt; promptEl.style.display = "block";
-      } else if (promptEl.style.display !== "none") promptEl.style.display = "none";
-    }
-    const cam = camera || ctx.camera || window._nbuCamera, W = window.innerWidth, H = window.innerHeight, wheelUp = !!window.NBUWeaponWheel?.isWheelOpen?.();
-    if (THREE_REF && !_projV) _projV = new THREE_REF.Vector3();
-    let placedN = 0;
-    for (let i = 0; i < bubbles.length; i++) {
-      const b = bubbles[i]; if (b.ttl <= 0) continue;
-      b.ttl -= step;
-      if (b.ttl <= 0 || !cam || !_projV || wheelUp || (openRosterDlgNpc && !b.isLaugh)) { if (b.vis) { b.el.style.display = "none"; b.vis = false; } continue; }
-      _projV.set(b.x, b.y, b.z).project(cam);
-      if (_projV.z < -1 || _projV.z > 1) { if (b.vis) { b.el.style.display = "none"; b.vis = false; } continue; }
-      if (!b.vis) { b.el.style.display = "block"; b.vis = true; }
-      const halfW = Math.min(170, Math.max(85, (b.el.textContent.length * 7 + 14)));
-      const sx = Math.max(halfW + 12, Math.min(W - halfW - 12, (_projV.x * 0.5 + 0.5) * W));
-      let sy = Math.max(96, Math.min(H - 155, (-_projV.y * 0.5 + 0.5) * H));
-      for (let p = 0; p < placedN; p++) { const o = p * 3; if (Math.abs(sx - _placedB[o]) < (halfW + _placedB[o + 2] + 10) && Math.abs(sy - _placedB[o + 1]) < 40) sy = _placedB[o + 1] - 42; }
-      sy = Math.max(96, sy); _placedB[placedN * 3] = sx; _placedB[placedN * 3 + 1] = sy; _placedB[placedN * 3 + 2] = halfW; placedN++;
-      b.el.style.transform = `translate3d(${sx.toFixed(1)}px,${sy.toFixed(1)}px,0) translate(-50%,-100%)`;
-      b.el.style.opacity = (Math.min(1, b.ttl / .45) * THREE_REF.MathUtils.smoothstep(cam.position.distanceTo(_projV.set(b.x, b.y, b.z)), 1.4, 3.8)).toFixed(2);
-    }
-  }
-  function init(userCtx) {
-    ctx = Object.assign({}, ctx, userCtx || {});
-    THREE_REF = ctx.THREE || window.THREE || null; sceneRef = ctx.scene || window._nbuScene || null;
-    ensureStylesAndDom(); bindGlobalInputs();
-    if (!initialized) {
-      initialized = true; indexCatalog(FALLBACK_CATALOG);
-      fetch("assets/nai_turnarounds/manifest.json").then((r) => (r.ok ? r.json() : null)).then((data) => { if (data) { sheets = data; if (atlasOpen) renderAtlas(); } }).catch(() => {});
-      fetch(CATALOG_URL).then((r) => (r.ok ? r.json() : null)).then((data) => { if (data?.characters?.length) { indexCatalog(data); window.dispatchEvent(new Event('nbu:roster-loaded')); } spawnCampusFamily(); if (atlasOpen) renderAtlas(); }).catch(() => { spawnCampusFamily(); });
-    } else if (!spawned && sceneRef && catalog) spawnCampusFamily();
-    return window.NBUNaiFamilyRoster;
-  }
-  function syncActiveCharacter(id, charObj) { if (!id) return activeChar; activeChar = charById[id] || charObj || { id, name: SPECIES_TO_NAME[id] || id, img_path: "assets/nai_official/founder.png" }; if (atlasOpen) renderAtlas(); return activeChar; }
-  window.NBUNaiFamilyRoster = { init, spawnCampusFamily, openAtlas, closeAtlas, toggleAtlas, closeRosterDialog, openDialog: openRosterDialog, interactNear, triggerNaiLaugh, playAsCharacter, syncActiveCharacter, gotoCharacter, randomGrab, showPanicBubble, getLaughPulse: () => _laughPulse, getActiveCharacter: () => activeChar, getAllNPCs: () => rosterNpcs, getNearNPC: () => nearRosterNpc, update };
 })();
 ;
 /* === nbu_gta6_destruction.js === */
@@ -8373,14 +7883,206 @@
   window.NBULivingWorld = { init, update, prepare, setNight, setRain, makeVolumetricLeafProxy };
 })();
 ;
+/* === nbu_seasons.js === */
+/**
+ * 宁波大学 3D 校园 · 四季特色植被与飘瓣/落叶/飞雪系统
+ * 春·白鹭落樱 | 夏·甬江浓荫 | 秋·银杏鎏金 | 冬·暖冬松雪
+ */
+(function () {
+  "use strict";
+  if (window.NBUSeasons) return;
+
+  const SEASONS = [
+    {
+      id: "spring", label: "春", title: "春 · 白鹭落樱",
+      desc: "白鹭林樱花盛放，香樟吐露新绿，微风飘落樱瓣",
+      tints: { sakura: 0xffe0ea, ginkgo: 0xa6c47e, camphor: 0xb8cfa8, willow: 0xb4cc92, olive: 0xb4cc9c, forest: 0xa8c690 },
+      particle: { color: 0xffb7cc, count: 420, size: 0.34, fall: 1.55, sway: 1.35, op: 0.92 }
+    },
+    {
+      id: "summer", label: "夏", title: "夏 · 甬江浓荫",
+      desc: "香樟绿荫如盖，甬江垂柳拂风，蝉鸣盛夏阳光",
+      tints: { sakura: 0x8ad07c, ginkgo: 0x9cd87e, camphor: 0xd4f6c8, willow: 0xc8f4b0, olive: 0xc8e8b8, forest: 0xbce2ac },
+      particle: { color: 0xd9f99d, count: 140, size: 0.22, fall: 0.55, sway: 0.85, op: 0.45 }
+    },
+    {
+      id: "autumn", label: "秋", title: "秋 · 银杏鎏金",
+      desc: "南门—钟楼银杏大道满目金黄，林杏琴红枫似火",
+      tints: { sakura: 0xff8052, ginkgo: 0xffe266, camphor: 0xf0e4b4, willow: 0xf4e08a, olive: 0xe8dcac, forest: 0xe2d4a2 },
+      particle: { color: 0xfbbf24, count: 380, size: 0.36, fall: 1.85, sway: 1.55, op: 0.90 }
+    },
+    {
+      id: "winter", label: "冬", title: "冬 · 暖冬松雪",
+      desc: "银杏落叶疏影，松柏常青覆霜，细雪轻落甬江畔",
+      tints: { sakura: 0xe8edf4, ginkgo: 0xe6dac4, camphor: 0xc2d8d0, willow: 0xd8e0d8, olive: 0xc0d4cc, forest: 0xb8ccc4 },
+      particle: { color: 0xf8fafc, count: 520, size: 0.28, fall: 2.35, sway: 0.95, op: 0.88 }
+    }
+  ];
+
+  const registry = { sakura: [], ginkgo: [], camphor: [], willow: [], olive: [], forest: [] };
+  const regUuids = new Set();
+  const seenLeafUuids = new Set();
+  const baseLeafMats = [];
+  let curIdx = 0; // 默认：春·白鹭落樱（可一键切春/夏/秋/冬）
+  let ptsMesh = null, ptsPos = null, ptsSeed = null, ptsMat = null, baseScanned = false, clockT = 0, _tmpCol = null;
+  const MAX_P = 520;
+  const NON_LEAF_MAT_RX = /soil|mulch|concrete|stone|brick|steel|mullion|bark|trunk|glass|canopy|roof|glow|metal|curb|rim|grate|fence|planter/;
+
+  function applyMatTint(kind, mat, season, orig) {
+    const hex = season.tints[kind] || season.tints.camphor;
+    if (mat && mat.color) {
+      if (!_tmpCol) _tmpCol = new THREE.Color();
+      _tmpCol.setHex(hex).convertSRGBToLinear();
+      if (orig) mat.color.copy(orig).lerp(_tmpCol, 0.35);
+      else mat.color.copy(_tmpCol);
+    }
+  }
+
+  function register(kind, mat) {
+    if (!mat) return;
+    const bucket = registry[kind] || registry.camphor;
+    if (!bucket.includes(mat)) bucket.push(mat);
+    regUuids.add(mat.uuid);
+    applyMatTint(kind, mat, SEASONS[curIdx]);
+  }
+
+  function scanSubtree(rootObj) {
+    if (!rootObj) return;
+    const s = SEASONS[curIdx];
+    rootObj.traverse((o) => {
+      if (!o.isMesh || !o.material) return;
+      const on = (o.name || "").toLowerCase();
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach((m) => {
+        if (!m || seenLeafUuids.has(m.uuid) || regUuids.has(m.uuid)) return;
+        const mn = (m.name || "").toLowerCase();
+        if (NON_LEAF_MAT_RX.test(mn)) return;
+        if (o.userData?._hasLeaf || /leaf|leaves|foliage|boxwood|shrub|hedge|sakura|ginkgo|maple/.test(mn)) {
+          seenLeafUuids.add(m.uuid);
+          const kind = /sakura|blossom|cherry|pink/.test(on + " " + mn) ? "sakura"
+            : /ginkgo|autumn|gold|maple/.test(on + " " + mn) ? "ginkgo"
+            : /willow/.test(on + " " + mn) ? "willow" : "camphor";
+          const orig = m.color ? m.color.clone() : new THREE.Color(1, 1, 1);
+          baseLeafMats.push({ kind, mat: m, orig });
+          applyMatTint(kind, m, s, orig);
+        }
+      });
+    });
+  }
+
+  function scanBaseCampusLeaves() {
+    if (baseScanned || !window._nbuScene) return;
+    const root = window._nbuScene.getObjectByName("NBU_Campus_Root");
+    if (!root) return;
+    baseScanned = true;
+    scanSubtree(root);
+  }
+
+  function ensureParticles() {
+    if (ptsMesh || !window._nbuScene || typeof THREE === "undefined") return;
+    const c = document.createElement("canvas"); c.width = c.height = 64;
+    const ctx = c.getContext("2d");
+    const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 28);
+    g.addColorStop(0, "rgba(255,255,255,1)");
+    g.addColorStop(0.55, "rgba(255,255,255,0.85)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.ellipse(32, 32, 26, 18, 0.35, 0, Math.PI * 2); ctx.fill();
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+
+    ptsPos = new Float32Array(MAX_P * 3);
+    ptsSeed = new Float32Array(MAX_P * 3);
+    for (let i = 0; i < MAX_P; i++) {
+      ptsPos[i * 3] = (Math.random() - 0.5) * 68;
+      ptsPos[i * 3 + 1] = Math.random() * 24;
+      ptsPos[i * 3 + 2] = (Math.random() - 0.5) * 68;
+      ptsSeed[i * 3] = Math.random() * Math.PI * 2;
+      ptsSeed[i * 3 + 1] = 0.7 + Math.random() * 0.7;
+      ptsSeed[i * 3 + 2] = (Math.random() - 0.5) * 2.0;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(ptsPos, 3));
+    geo.setAttribute("aSeed", new THREE.BufferAttribute(ptsSeed, 3));
+    // GPU Vertex-Shader seasonal petals/leaves/snow (zero CPU loop, zero buffer upload -> >100x speedup)
+    ptsMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      uniforms: {
+        uMap: { value: tex }, uColor: { value: new THREE.Color(0xffb7cc) }, uTime: { value: 0 },
+        uFall: { value: 1.55 }, uSway: { value: 1.35 }, uSize: { value: 0.34 }, uOp: { value: 0.92 },
+        uScale: { value: Math.min(2, window.devicePixelRatio || 1) * 240.0 }
+      },
+      vertexShader: `attribute vec3 aSeed; uniform float uTime, uFall, uSway, uSize, uScale;
+        void main(){
+          vec3 p = position;
+          float ph = aSeed.x, spd = aSeed.y, drift = aSeed.z;
+          p.x = mod(p.x + sin(uTime * 1.4 + ph) * uSway * 1.2 + drift * uTime * 0.35 + 34.0, 68.0) - 34.0;
+          p.y = mod(p.y - uTime * uFall * spd, 24.0) + 0.3;
+          p.z = mod(p.z + cos(uTime * 1.1 + ph) * uSway + 34.0, 68.0) - 34.0;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = clamp((uSize * uScale) / max(1.0, -mv.z), 2.0, 34.0);
+        }`,
+      fragmentShader: `uniform sampler2D uMap; uniform vec3 uColor; uniform float uOp;
+        void main(){ vec4 t = texture2D(uMap, gl_PointCoord); if (t.a < 0.04) discard; gl_FragColor = vec4(uColor * t.rgb, t.a * uOp); }`
+    });
+    ptsMesh = new THREE.Points(geo, ptsMat);
+    ptsMesh.name = "NBU_Season_Particles";
+    ptsMesh.frustumCulled = false;
+    window._nbuScene.add(ptsMesh);
+  }
+
+  function applySeason(idx, notify) {
+    curIdx = ((idx | 0) % SEASONS.length + SEASONS.length) % SEASONS.length;
+    const s = SEASONS[curIdx];
+    scanBaseCampusLeaves();
+    Object.keys(registry).forEach((k) => registry[k].forEach((m) => applyMatTint(k, m, s)));
+    baseLeafMats.forEach(({ kind, mat, orig }) => applyMatTint(kind, mat, s, orig));
+    ensureParticles();
+    if (ptsMat && ptsMesh) {
+      const u = ptsMat.uniforms;
+      u.uColor.value.setHex(s.particle.color);
+      u.uSize.value = s.particle.size;
+      u.uFall.value = s.particle.fall;
+      u.uSway.value = s.particle.sway;
+      u.uOp.value = s.particle.op;
+      ptsMesh.geometry.setDrawRange(0, window._nbuIsMobile ? Math.round(s.particle.count * 0.45) : s.particle.count);
+    }
+    const lbl = document.getElementById("season-lbl");
+    if (lbl) lbl.textContent = s.label;
+    document.documentElement.dataset.season = s.id;
+    if (notify) window.NBUGTAPhoneMap?.showZoneBanner?.(s.title);
+  }
+
+  function tick(rawDt) {
+    if (!ptsMesh || !ptsMat) return;
+    const inside = !!(window.isInsideBuilding && window.isInsideBuilding()), cam = window._nbuCamera;
+    const hideParticles = inside || (cam && cam.position.y > 48);
+    ptsMesh.visible = !hideParticles;
+    if (hideParticles) return;
+    const dt = Number.isFinite(rawDt) ? Math.min(0.05, Math.max(0, rawDt)) : 0.016;
+    clockT += dt;
+    ptsMat.uniforms.uTime.value = clockT;
+    if (cam) ptsMesh.position.set(cam.position.x, 0, cam.position.z);
+  }
+
+  function cycleSeason() { applySeason(curIdx + 1, true); }
+
+  window.NBUSeasons = { SEASONS, register, scanSubtree, setSeason: (i) => applySeason(i, true), cycleSeason, getSeason: () => SEASONS[curIdx], tick };
+  window.addEventListener("nbu:ready", () => {
+    setTimeout(() => {
+      if (window._nbuScene && window.NBULivingWorld) window.NBULivingWorld.init(window._nbuScene);
+      applySeason(curIdx, false);
+    }, 520);
+  }, { once: true });
+})();
+;
 /* === nbu_metro_train.js === */
 /**
  * 宁波大学 3D 校园 · 地铁 2 号线高架弯道可乘坐 6 节列车 + 367/541 路宁波公交 + 真实 OSM 路牌 + 全校 LED 路灯
  */
 (function () {
-  let rootGrp = null, initialized = false, isNight = false, splineBound = false, animT = 0;
-  let spline = null, lastCam = null, riding = false, rideTrainIdx = 0, rideSideView = false, rideCamInit = false;
-  let rideHudEl = null, rideSpdEl = null, promptEl = null, lastRideTxt = "", lastPromptVis = false, stationPos = { x: -521, z: -848.0 };
+  let rootGrp = null, initialized = false, isNight = false, splineBound = false, animT = 0, spline = null, lastCam = null, riding = false, rideTrainIdx = 0, rideSideView = false, rideCamInit = false, rideHudEl = null, rideSpdEl = null, promptEl = null, lastRideTxt = "", lastPromptVis = false, stationPos = { x: -521, z: -848.0 };
   const trains = [], buses = [], commuters = [], glowMats = [], lampPools = [];
   const CAR_LEN = 19.2, CAR_GAP = 0.75, CAR_PITCH = CAR_LEN + CAR_GAP, TRACK_Y = 11.78, PLATFORM_Y = 11.38;
   const _camTgt = new THREE.Vector3(), _lookTgt = new THREE.Vector3(), _ridePos = new THREE.Vector3(), _rideLook = new THREE.Vector3();
@@ -8790,8 +8492,8 @@
     splineBound = !!(infra && Array.isArray(infra.metro_spline) && infra.metro_spline.length >= 2);
     const tEast = buildMetroTrain(1), tWest = buildMetroTrain(-1); rootGrp.add(tEast.group, tWest.group);
     trains.push(
-      { cars: tEast.cars, couplers: tEast.couplers, dir: 1, latOff: 2.65, s: spline.stationS + 190, spd: 25, curSpd: 25, dwell: 0 },
-      { cars: tWest.cars, couplers: tWest.couplers, dir: -1, latOff: -2.65, s: spline.stationS - 230, spd: 25, curSpd: 25, dwell: 0 }
+      { group: tEast.group, cars: tEast.cars, couplers: tEast.couplers, dir: 1, latOff: 2.65, s: spline.stationS + 190, spd: 25, curSpd: 25, dwell: 0 },
+      { group: tWest.group, cars: tWest.cars, couplers: tWest.couplers, dir: -1, latOff: -2.65, s: spline.stationS - 230, spd: 25, curSpd: 25, dwell: 0 }
     );
     addStationCommuters(rootGrp); buildForecourt(scene);
     const b367 = buildCityBus("367路", "宁大-江北", 0xf8fafc, 0x059669), b541 = buildCityBus("541路", "招宝山-火车站", 0xf8fafc, 0x0284c7);
@@ -8819,8 +8521,10 @@
     if (typeof nightFlag === "boolean" && nightFlag !== isNight) setNight(nightFlag);
     animT += dt;
     const camP = window._nbuCamera ? window._nbuCamera.position : null;
+    const trainVis = riding || window._nbuIsCaptureRun || !camP || camP.y > 72 || camP.z < -420;
     for (let i = 0; i < trains.length; i++) {
       const tr = trains[i]; let moved = false;
+      if (tr.group) tr.group.visible = trainVis;
       if (tr.dwell > 0) { tr.dwell -= dt; tr.curSpd = 0; }
       else {
         const distSt = (spline.stationS - tr.s) * tr.dir;
@@ -8830,7 +8534,7 @@
         if (tr.dir > 0 && tr.s > spline.total + 130) tr.s = -130;
         if (tr.dir < 0 && tr.s < -130) tr.s = spline.total + 130;
       }
-      if (moved || !tr._laidOut) { tr._laidOut = true; layoutTrainOnSpline(tr); }
+      if (moved) tr._laidOut = false; if (trainVis && !tr._laidOut) { tr._laidOut = true; layoutTrainOnSpline(tr); }
     }
     const pPos = window._nbuPlayerPos;
     for (let i = 0; i < buses.length; i++) {
@@ -10143,291 +9847,6 @@
   window.NBUCampusShops = { init, setNight, update, triggerInteract, getSpots: () => interactSpots };
 })();
 ;
-/* === nbu_drone_cam.js === */
-/**
- * 宁波大学 3D 电影级无人机航拍与平滑巡航控制器（Catmull-Rom 弧长匀速样条 + 三轴云台阻尼 + 转弯自然压坡 + 空气惯性手感）
- */
-(function () {
-  const CRUISE_ORDER = [0, 1, 17, 16, 6, 12, 15, 10, 9, 13, 8, 7, 5, 4, 11, 18, 3, 14, 2];
-  let posCurve = null, tgtCurve = null, curveLen = 1, zonesRef = null;
-  let u = 0, initialized = false, paused = false, curRoll = 0, curFov = 45, curSpd = 0;
-  let tgtYaw = 0, tgtPitch = -0.22, curYaw = 0, curPitch = -0.22;
-  const curPos = new THREE.Vector3(), curLook = new THREE.Vector3(), vel = new THREE.Vector3();
-  const _p0 = new THREE.Vector3(), _p1 = new THREE.Vector3(), _t0 = new THREE.Vector3();
-  const _fwd = new THREE.Vector3(), _fwdN = new THREE.Vector3(), _cross = new THREE.Vector3();
-  const _right = new THREE.Vector3(), _up = new THREE.Vector3(), _wantVel = new THREE.Vector3(), _worldUp = new THREE.Vector3(0, 1, 0);
-  const waypointU = [];
-
-  function ensureCurves(ZONES) {
-    if (posCurve && zonesRef === ZONES) return;
-    zonesRef = ZONES;
-    const posPts = [], tgtPts = [];
-    for (let i = 0; i < CRUISE_ORDER.length; i++) {
-      const zi = CRUISE_ORDER[i], z = ZONES?.[zi] ?? worldZone(zi);
-      if (!z) continue;
-      // 抬高巡航安全高度并保留地标观赏纵深，避免撞楼与突兀俯仰
-      const alt = Math.max(26, Math.min(92, z.pos[1] + 12));
-      posPts.push(new THREE.Vector3(z.pos[0], alt, z.pos[2]));
-      tgtPts.push(new THREE.Vector3(z.target[0], Math.max(4, z.target[1] * 0.85), z.target[2]));
-    }
-    posCurve = new THREE.CatmullRomCurve3(posPts, true, "centripetal", 0.5);
-    tgtCurve = new THREE.CatmullRomCurve3(tgtPts, true, "centripetal", 0.5);
-    posCurve.arcLengthDivisions = 400;
-    tgtCurve.arcLengthDivisions = 400;
-    curveLen = Math.max(100, posCurve.getLength());
-    waypointU.length = 0;
-    const n = posPts.length;
-    for (let i = 0; i < n; i++) {
-      // 采样每个地标点在弧长参数化曲线上的精确位置 u
-      let bestU = i / n, bestD = 1e18;
-      for (let s = 0; s < 160; s++) {
-        const cand = s / 160;
-        const d = posCurve.getPointAt(cand, _p0).distanceToSquared(posPts[i]);
-        if (d < bestD) { bestD = d; bestU = cand; }
-      }
-      waypointU.push({ zi: CRUISE_ORDER[i], u: bestU });
-    }
-  }
-
-  function worldZone(zoneIdx) {
-    const a = window.NBUWorld?.zoneByIndex?.(zoneIdx)?.anchors;
-    return a && { pos: a.camera, target: a.cameraTarget };
-  }
-  function startFromZone(ZONES, zoneIdx, camera) {
-    const fallback = !ZONES?.[zoneIdx] && worldZone(zoneIdx);
-    if (fallback) curPos.fromArray(fallback.pos);
-    else curPos.copy(camera.position);
-    ensureCurves(ZONES);
-    const hit = waypointU.find((w) => w.zi === zoneIdx);
-    if (hit) {
-      u = hit.u;
-    } else {
-      // 从当前相机最近点平滑接入航线，绝不瞬移
-      let bestU = 0, bestD = 1e18;
-      for (let s = 0; s < 120; s++) {
-        const cand = s / 120;
-        const d = posCurve.getPointAt(cand, _p0).distanceToSquared(curPos);
-        if (d < bestD) { bestD = d; bestU = cand; }
-      }
-      u = bestU;
-    }
-    if (fallback) curLook.fromArray(fallback.target);
-    else {
-      camera.getWorldDirection(_fwd);
-      curLook.copy(curPos).addScaledVector(_fwd, 60);
-    }
-    vel.set(0, 0, 0);
-    curSpd = 0;
-    initialized = true;
-  }
-
-  function syncManualAngles(yaw, pitch, camera) {
-    tgtYaw = curYaw = yaw;
-    tgtPitch = curPitch = pitch;
-    vel.set(0, 0, 0);
-    curRoll = 0;
-    if (camera) curPos.copy(camera.position);
-  }
-
-  function setPause(flag) {
-    paused = !!flag;
-    if (paused) {
-      taps.clear(); vel.set(0, 0, 0);
-      curSpd = 0;
-    }
-    return paused;
-  }
-
-  function reset(camera) {
-    vel.set(0, 0, 0);
-    curRoll = 0;
-    curSpd = 0;
-    initialized = false;
-    paused = false;
-    if (camera) {
-      camera.up.set(0, 1, 0);
-      curFov = window._nbuIsMobile ? 52 : 45;
-      if (Math.abs(camera.fov - curFov) > 0.05) {
-        camera.fov = curFov;
-        camera.updateProjectionMatrix();
-      }
-    }
-  }
-
-  function applyRollAndFov(camera, targetRoll, targetFov, dt) {
-    const rA = 1 - Math.exp(-3.6 * dt), fA = 1 - Math.exp(-3.0 * dt);
-    curRoll += (targetRoll - curRoll) * rA;
-    camera.getWorldDirection(_fwd);
-    _right.crossVectors(_fwd, _worldUp);
-    if (_right.lengthSq() > 1e-5) {
-      _right.normalize();
-      _up.crossVectors(_right, _fwd).normalize();
-      camera.up.copy(_up).multiplyScalar(Math.cos(curRoll)).addScaledVector(_right, Math.sin(curRoll)).normalize();
-    }
-    curFov += (targetFov - curFov) * fA;
-    if (Math.abs(camera.fov - curFov) > 0.04) {
-      camera.fov = curFov;
-      camera.updateProjectionMatrix();
-    }
-  }
-
-  function updateAuto(camera, ZONES, dt, tNow, speedMul, onZoneChange, curZone) {
-    taps.clear(); ensureCurves(ZONES);
-    if (!initialized) startFromZone(ZONES, curZone, camera);
-    if (paused) {
-      // 拍照悬停模式：定格机位与焦点，平滑回正地平线以获得锐利明信片成片
-      camera.position.copy(curPos);
-      camera.up.set(0, 1, 0);
-      camera.lookAt(curLook);
-      applyRollAndFov(camera, 0, window._nbuIsMobile ? 50 : 45, dt);
-      return;
-    }
-
-    // 接近地标自动略微放慢欣赏，长距跨区自然加速巡航
-    let nearDist = 1.0, closestZi = curZone;
-    for (let i = 0; i < waypointU.length; i++) {
-      const w = waypointU[i];
-      let du = Math.abs(u - w.u);
-      if (du > 0.5) du = 1 - du;
-      if (du < nearDist) { nearDist = du; closestZi = w.zi; }
-    }
-    if (closestZi !== curZone && typeof onZoneChange === "function") onZoneChange(closestZi);
-
-    const landmarkSlow = 0.72 + 0.36 * Math.min(1, nearDist / 0.028);
-    const wantSpd = 28.0 * speedMul * landmarkSlow;
-    curSpd += (wantSpd - curSpd) * (1 - Math.exp(-2.6 * dt));
-    u = (u + (curSpd * dt) / curveLen) % 1;
-
-    // 弧长匀速采样位置与超前云台注视点
-    const uAhead = (u + 0.008) % 1;
-    const uLook = (u + 0.012) % 1;
-    posCurve.getPointAt(u, _p0);
-    posCurve.getPointAt(uAhead, _p1);
-    tgtCurve.getPointAt(uLook, _t0);
-
-    // 极轻柔的真实海风悬浮呼吸感（不生硬贴轨道）
-    const breezeY = Math.sin(tNow * 0.85) * 0.28 + Math.sin(tNow * 1.65) * 0.10;
-    _p0.y += breezeY;
-
-    // 三轴云台临界阻尼跟随：切入巡航与过弯如丝般顺滑
-    const posLerp = 1 - Math.exp(-(2.4 + speedMul * 0.65) * dt);
-    const lookLerp = 1 - Math.exp(-(2.2 + speedMul * 0.55) * dt);
-    curPos.lerp(_p0, posLerp);
-    curLook.lerp(_t0, lookLerp);
-
-    // 根据航线曲率计算自然转弯压坡角（Cinema Drone Bank）
-    _fwd.subVectors(_p1, _p0).normalize();
-    posCurve.getPointAt((u + 0.022) % 1, _p1);
-    _fwdN.subVectors(_p1, _p0).normalize();
-    _cross.crossVectors(_fwd, _fwdN);
-    const bankTarget = Math.max(-0.11, Math.min(0.11, -_cross.y * 1.45));
-    const baseFov = window._nbuIsMobile ? 52 : 45;
-    const fovTarget = baseFov + Math.min(4.2, (speedMul - 1) * 0.9 + Math.abs(bankTarget) * 14);
-
-    camera.position.copy(curPos);
-    camera.up.set(0, 1, 0);
-    camera.lookAt(curLook);
-    applyRollAndFov(camera, bankTarget, fovTarget, dt);
-  }
-
-  // Walk pulses still pass through the engine's normal collision and stamina checks.
-  const taps = new Map(), input = window.NBUKernel.input;
-  const axes = {KeyW:"KeyS", KeyS:"KeyW", KeyA:"KeyD", KeyD:"KeyA", KeyQ:"KeyE", KeyE:"KeyQ"};
-  function tap(code) {
-    const mode = window.NBUKernel.mode.current(), drone = mode === "drone", kp = window._nbuKeyPulse;
-    if (!axes[code] || (drone ? paused : !["walk","interior"].includes(mode) || /Key[QE]/.test(code))) return;
-    taps.delete(axes[code]);
-    if (!drone && kp) kp[axes[code]] = 0;
-    taps.set(code, Math.min(.16, (taps.get(code) || 0) + (drone ? .06 : .085)));
-  }
-  input.bind({id:"movement_step", modes:["walk","interior","drone"], codes:Object.keys(axes), repeat:true, run(e) {
-    const kp = window._nbuKeyPulse;
-    if (!e.repeat) tap(e.code);
-    else if (!taps.has(e.code) && axes[e.code] && !/Key[QE]/.test(e.code) && kp) kp[e.code] = 0;
-    return false;
-  }});
-  input.onClear(() => taps.clear());
-  const axisCodes = Object.keys(axes);
-  function down(keys, code) { return keys[code] || taps.has(code); }
-  function advanceTaps(dt, walk) {
-    const kp = window._nbuKeyPulse;
-    for (let i = 0; i < axisCodes.length; i++) {
-      const code = axisCodes[i], left = taps.get(code);
-      if (left === undefined) continue;
-      if (walk && kp) kp[code] = left > dt ? 1 : 0;
-      if (left <= dt) taps.delete(code);
-      else taps.set(code, left - dt);
-    }
-  }
-  function advanceWalkSteps(dt) {
-    if (taps.size && !window.NBUKernel.mode.is("drone")) advanceTaps(dt, true);
-  }
-  function updateManual(camera, keys, dt, tNow, speedMul, yaw, pitch) {
-    tgtYaw = yaw; tgtPitch = pitch;
-    const rotA = 1 - Math.exp(-9.5 * dt);
-    curYaw += (tgtYaw - curYaw) * rotA;
-    curPitch += (tgtPitch - curPitch) * rotA;
-
-    if (paused) {
-      vel.set(0, 0, 0);
-      camera.up.set(0, 1, 0);
-      camera.lookAt(
-        camera.position.x - Math.sin(curYaw) * Math.cos(curPitch),
-        camera.position.y + Math.sin(curPitch),
-        camera.position.z - Math.cos(curYaw) * Math.cos(curPitch)
-      );
-      applyRollAndFov(camera, 0, window._nbuIsMobile ? 50 : 45, dt);
-      return;
-    }
-
-    const maxSpd = ((keys["ShiftLeft"] || keys["ShiftRight"]) ? 128 : 56) * speedMul;
-    _fwd.set(-Math.sin(curYaw), 0, -Math.cos(curYaw));
-    _right.set(Math.cos(curYaw), 0, -Math.sin(curYaw));
-    _wantVel.set(0, 0, 0);
-    let strafe = 0;
-    if (down(keys, "KeyW")) _wantVel.add(_fwd);
-    if (down(keys, "KeyS")) _wantVel.sub(_fwd);
-    if (down(keys, "KeyD")) { _wantVel.add(_right); strafe += 1; }
-    if (down(keys, "KeyA")) { _wantVel.sub(_right); strafe -= 1; }
-    if (_wantVel.lengthSq() > 0.001) _wantVel.normalize().multiplyScalar(maxSpd);
-    // 支持虚拟触控与键盘 KeyQ 上升 / KeyE 下降
-    if (down(keys, "KeyQ")) _wantVel.y += maxSpd * 0.62;
-    if (down(keys, "KeyE")) _wantVel.y -= maxSpd * 0.62;
-
-    // 真实无人机空气阻尼加减速惯性
-    advanceTaps(dt, false);
-    const accelA = 1 - Math.exp(-10 * dt);
-    vel.lerp(_wantVel, accelA);
-    const oldX = camera.position.x, oldZ = camera.position.z;
-    camera.position.addScaledVector(vel, dt);
-    const b = window.NBUWorld?.bounds?.();
-    if (b) {
-      camera.position.x = Math.max(b.minX, Math.min(b.maxX, camera.position.x));
-      camera.position.z = Math.max(b.minZ, Math.min(b.maxZ, camera.position.z));
-    }
-    const minGround = (typeof window._nbuGroundY === "function" ? window._nbuGroundY(camera.position.x, camera.position.z, 0) : 0) + 1.8;
-    camera.position.y = Math.max(Math.max(5, minGround), Math.min(260, camera.position.y + Math.sin(tNow * 1.3) * 0.008));
-    if (window.NBUCollision && window.NBUCollision.resolveCircleMove) {
-      const r = window.NBUCollision.resolveCircleMove(oldX, oldZ, camera.position.x, camera.position.z, camera.position.y, 1.2, 1);
-      camera.position.x = r.x; camera.position.z = r.z;
-    }
-
-    const speedRatio = Math.min(1, vel.length() / Math.max(1, maxSpd));
-    const bankTarget = -strafe * 0.065 * speedRatio;
-    const baseFov = window._nbuIsMobile ? 52 : 45;
-    const fovTarget = baseFov + speedRatio * Math.min(3.5, 1.2 + speedMul * 0.45);
-    camera.up.set(0, 1, 0);
-    camera.lookAt(
-      camera.position.x - Math.sin(curYaw) * Math.cos(curPitch),
-      camera.position.y + Math.sin(curPitch),
-      camera.position.z - Math.cos(curYaw) * Math.cos(curPitch)
-    );
-    applyRollAndFov(camera, bankTarget, fovTarget, dt);
-  }
-
-  window.NBUDroneCam = { tap, advanceWalkSteps, startFromZone, syncManualAngles, reset, setPause, isPaused: () => paused, updateAuto, updateManual };
-})();
-;
 /* === nbu_mobile_controls.js === */
 /**
  * 宁波大学 3D 校园 · 移动端竖屏零重叠触控摇杆、模式感知动作集群、快捷工具胶囊与一次性手势引导
@@ -11047,476 +10466,6 @@
   };
   refresh();
   window.addEventListener("resize", () => { const objEl = byId("objective"); if (objEl && active()) objEl.textContent = adaptCopy(chapters[chapter][1]); });
-})();
-;
-/* === nbu_social_ai.js === */
-/**
- * 宁波大学 3D 校园 · 动态社交 AI（6位Hero奶蛙+34名步行学生+40全校奶蛙联动反应FSM、发光手机拍抖音、RDR2五向互动条与5大微任务）
- */
-(function () {
-  const STORE_KEY = "nbu_social_ai_v1", PASSPORT_KEY = "nbu_campus_passport_v2";
-  const COS_FOV = 0.5736, MAX_BUBBLES = 6, MAX_PHONES = 8, EMPTY_CTX = Object.freeze({});
-  const HERO_META = {
-    founder: { id: "south_guard", personality: "duty", bravery: 0.85, questId: "q_south_axis", enter: "library" }, pink: { id: "lib_pink", personality: "cheerful", bravery: 0.55, questId: "q_lib_book", enter: "library" },
-    egg: { id: "clock_egg", personality: "scholar", bravery: 0.50, questId: "q_clock_1029", enter: "clock" }, rabbit: { id: "pts_rabbit", personality: "artist", bravery: 0.48, questId: "q_pts_sketch", enter: "pantianshou" },
-    angel: { id: "north_angel", personality: "chill", bravery: 0.62, questId: null, zone: 10 }, sigma: { id: "stadium_sigma", personality: "tiktoker", bravery: 0.78, questId: "q_track_lap", drone: true }
-  };
-  const QUEST_DEFS = {
-    q_south_axis: { title: "南门中轴巡礼", xp: 100, desc: "沿南门巨石与礼仪门走向真诚图书馆前广场", reward: "解锁「保安帽」徽章", zone: 0, x: 6.4, z: 101.4 },
-    q_lib_book: { title: "真诚书香探秘", xp: 140, desc: "进入真诚图书馆并游览 2F 与 3F 挑空中庭", reward: "好感 +30", zone: 1, x: 0, z: -45 },
-    q_clock_1029: { title: "10:29 钟声回响", xp: 150, desc: "进校史馆·钟楼 2F 观赏齿轮并按 B 键鸣钟", reward: "校史达人称号", zone: 7, x: -245.5, z: -452.0 },
-    q_pts_sketch: { title: "潘院航拍写生", xp: 160, desc: "在潘天寿学院附近起飞无人机(>35m)悬停 5 秒", reward: "大师航拍成就", zone: 11, x: -746, z: -372 },
-    q_track_lap: { title: "北区红跑道冲刺", xp: 200, desc: "沿北区体育场红跑道跑完或骑完完整一圈(4点)", reward: "单车冲刺 +15%", zone: 12, x: 34.0, z: -596.0 }
-  };
-  const TRACK_PTS = [[40, -767], [82, -690], [40, -613], [-2, -690]];
-  const LANDMARKS = [
-    ["south_gate", "宁大南门", 0, 82], ["library", "真诚图书馆", 19.79, -76], ["yeyaozhen", "叶耀珍楼", -87.6, -15.9], ["huangqingmiao", "黄庆苗楼", -49.5, 17.5],
-    ["baoyushu", "包玉书科学楼", -255.0, -70.0], ["zongrui_maritime", "宗瑞航海楼", -465.8, -222.0], ["caoguangbiao_info", "曹光彪信息楼", -373.6, -256.6], ["siyu_civil", "思禹建工楼", -474.5, -354.7],
-    ["clock", "宁大校史馆·红砖钟楼", -253.6, -523.0], ["auditorium", "林杏琴会堂", -366.6, -629.2], ["zhizhen_hall", "至真楼", -504.63, -637.05], ["medical_complex", "医学部综合大楼", -795.4, -951.1],
-    ["pantianshou", "潘天寿艺术学院", -738, -396], ["yifu_teaching", "逸夫教学楼", -973.8, -525.9], ["west_canteen", "西区餐厅屋顶跑道", -985.6, -739.2], ["metro", "地铁2号线宁大站", -521, -848]
-  ];
-  const STU_NAMES = ["信息学院同学", "海运学院同学", "潘院画室同学", "商学院同学", "建工学院同学", "体育部同学"], STU_PERS = ["tiktoker", "cheerful", "scholar", "chill", "artist"];
-  const RECORD_LINES = ["大新闻！发抖音！", "宁大上热搜了！", "家人们快看！"], FLEE_LINES = ["快跑啊！", "离远点！", "宁大变洛圣都了！"], DIRS_8 = ["正北", "东北", "正东", "东南", "正南", "西南", "正西", "西北"];
-  const GREET_LINES = { duty: "敬礼！欢迎畅游宁大！", cheerful: "哈喽！今天阳光超适合拍照～", scholar: "你好！1986 年建校的宁大超美。", artist: "嗨！建筑光影真绝，正在写生！", chill: "你好呀，随便逛逛最舒服～", tiktoker: "偶遇逛校搭子，拍一条！" };
-
-  const clamp = (v, lo, hi) => (v < lo ? lo : (v > hi ? hi : v));
-  const lerpAng = (cur, tgt, a) => { let d = ((tgt - cur + Math.PI) % (Math.PI * 2)) - Math.PI; if (d < -Math.PI) d += Math.PI * 2; return cur + d * Math.min(1, a); };
-  const emitCore = (topic, payload) => { if (window.NBURageCore && typeof window.NBURageCore.emit === "function") window.NBURageCore.emit(topic, payload); };
-
-  let saved = { rel: {}, activeQuest: null, doneQuests: [] };
-  try {
-    const r = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
-    if (r && typeof r === "object") { if (r.rel && typeof r.rel === "object") saved.rel = r.rel; if (typeof r.activeQuest === "string") saved.activeQuest = r.activeQuest; if (Array.isArray(r.doneQuests)) saved.doneQuests = r.doneQuests; }
-  } catch (_) {}
-  const persist = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(saved)); } catch (_) {} };
-
-  const qRun = { lib2F: false, lib3F: false, clock2F: false, bellRung: false, ptsHover: 0, trackMask: 0 };
-  const agents = [], heroBound = new Set(), studentBound = new Set(), bubblePool = [], activeSpeakers = [], phonePool = [];
-  const _vProj = typeof THREE !== "undefined" ? new THREE.Vector3() : { x: 0, y: 0, z: 0, set() { return this; }, project() { return this; } };
-  const scope = window.NBUKernel.scope('social_ai');
-  let socialTarget = null, barEl = null, barTitleEl = null, barRelEl = null, barBtns = [], toastEl = null, cancelToast = null;
-  let uiReady = false, coreSubbed = false, phoneReady = false, lastInside = false, lastWalkMode = false, lastCam = null, lastPlayerPos = null;
-
-  function ensureUI() {
-    if (uiReady || typeof document === "undefined") return;
-    uiReady = true;
-    const st = document.createElement("style");
-    st.textContent =
-      "#nbu-social-bar{position:fixed;bottom:76px;left:50%;transform:translateX(-50%);z-index:23;display:none;flex-direction:column;align-items:center;gap:5px;padding:7px 10px;border-radius:14px;background:rgba(15,23,42,.92);border:1px solid rgba(255,255,255,.18);box-shadow:0 10px 28px rgba(0,0,0,.35);color:#f8fafc;font-family:'Microsoft YaHei',sans-serif;max-width:94vw}" +
-      "#nbu-social-bar .sb-head{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:800;white-space:nowrap}" +
-      "#nbu-social-bar .sb-rel{font-size:11px;font-weight:700;padding:1px 7px;border-radius:99px;background:rgba(56,189,248,.20);color:#7dd3fc}" +
-      "#nbu-social-bar .sb-row{display:flex;align-items:center;gap:5px;flex-wrap:nowrap;overflow-x:auto;max-width:100%}" +
-      "#nbu-social-bar .sb-btn{cursor:pointer;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.09);color:#f8fafc;padding:4px 9px;border-radius:8px;font-size:11.5px;font-weight:700;white-space:nowrap;transition:background .12s}" +
-      "#nbu-social-bar .sb-btn:hover{background:rgba(255,255,255,.22)}#nbu-social-bar .sb-btn.warn{border-color:rgba(248,113,113,.38);color:#fecaca}" +
-      ".nbu-bubble{position:fixed;left:0;top:0;z-index:19;display:none;pointer-events:none;padding:5px 10px;border-radius:12px;background:rgba(15,23,42,.88);border:1.5px solid rgba(255,255,255,.28);color:#fff;font:700 12px/1.35 'Microsoft YaHei',sans-serif;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,.32);max-width:min(246px,88vw);overflow:hidden;text-overflow:ellipsis;will-change:transform}" +
-      "#nbu-quest-toast{position:fixed;top:142px;left:50%;transform:translateX(-50%);z-index:34;display:none;pointer-events:none;padding:7px 16px;border-radius:16px;background:rgba(15,23,42,.90);border:1px solid rgba(56,189,248,.55);color:#e0f2fe;font:700 12.5px/1.3 'Microsoft YaHei',sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.34)}";
-    document.head.appendChild(st);
-    barEl = document.createElement("div"); barEl.id = "nbu-social-bar";
-    const head = document.createElement("div"); head.className = "sb-head";
-    barTitleEl = document.createElement("span"); barRelEl = document.createElement("span"); barRelEl.className = "sb-rel";
-    head.appendChild(barTitleEl); head.appendChild(barRelEl);
-    const row = document.createElement("div"); row.className = "sb-row";
-    barBtns = ["1 问好", "2 整活", "3 指路", "4 互动", "5 挑衅"].map((lbl, idx) => {
-      const b = document.createElement("button"); b.type = "button"; b.className = idx === 4 ? "sb-btn warn" : "sb-btn";
-      b.innerText = lbl; b.onclick = () => triggerAction(idx + 1); row.appendChild(b); return b;
-    });
-    barEl.appendChild(head); barEl.appendChild(row); document.body.appendChild(barEl);
-    toastEl = document.createElement("div"); toastEl.id = "nbu-quest-toast"; document.body.appendChild(toastEl);
-    const wrap = document.getElementById("canvas-wrap") || document.body;
-    for (let i = 0; i < MAX_BUBBLES; i++) { const d = document.createElement("div"); d.className = "nbu-bubble"; wrap.appendChild(d); bubblePool.push(d); }
-  }
-  function showToast(msg, dur = 3.2) {
-    ensureUI(); if (!toastEl) return;
-    toastEl.innerText = msg; toastEl.style.display = "block";
-    cancelToast?.();
-    cancelToast = scope.timeout(() => { toastEl.style.display = "none"; }, dur * 1000);
-  }
-
-  function ensurePhonePool() {
-    if (phoneReady || !window._nbuScene || typeof THREE === "undefined") return;
-    phoneReady = true;
-    const geo = new THREE.BoxGeometry(0.095, 0.175, 0.02), col = new THREE.Color(0x0ea5e9).convertSRGBToLinear();
-    const mat = new THREE.MeshStandardMaterial({ color: col, emissive: new THREE.Color(0x38bdf8), emissiveIntensity: 2.2, roughness: 0.22, metalness: 0.1 });
-    for (let i = 0; i < MAX_PHONES; i++) { const m = new THREE.Mesh(geo, mat); m.visible = false; window._nbuScene.add(m); phonePool.push({ mesh: m, owner: null }); }
-  }
-  function acquirePhone(a) {
-    if (a.phoneSlot) return a.phoneSlot.mesh;
-    ensurePhonePool();
-    for (let i = 0; i < phonePool.length; i++) if (!phonePool[i].owner) { phonePool[i].owner = a; a.phoneSlot = phonePool[i]; phonePool[i].mesh.visible = true; return phonePool[i].mesh; }
-    return null;
-  }
-  function releasePhone(a) { if (!a.phoneSlot) return; a.phoneSlot.mesh.visible = false; a.phoneSlot.owner = null; a.phoneSlot = null; }
-
-  const getPos = (a) => (a.mesh ? a.mesh.position : (a.student && a.student.holder ? a.student.holder.position : null));
-  const getYaw = (a) => (a.mesh ? ((a.mesh.userData && typeof a.mesh.userData.curYaw === "number") ? a.mesh.userData.curYaw : a.mesh.rotation.y) : (a.student ? (typeof a.student.yaw === "number" ? a.student.yaw : a.student.holder.rotation.y) : 0));
-  function setYaw(a, y) {
-    if (a.mesh && a.mesh.userData) { a.mesh.userData.curYaw = y; if (a.mesh.userData.model3d) a.mesh.userData.model3d.rotation.y = y; }
-    else if (a.student) { a.student.yaw = y; if (a.student.holder) a.student.holder.rotation.y = y; }
-  }
-  function setArmRaise(a, rad) {
-    if (a.student && a.student.rig && a.student.rig.armR) { a.student.rig.armR.rotation.x = rad; return; }
-    if (a.mesh) {
-      const ik = window.NBULocomotionIK ? window.NBULocomotionIK.bindRig(a.mesh) : (a.mesh.userData && a.mesh.userData.ik);
-      if (ik && ik.ArmR) ik.ArmR.rotation.x = (ik.armBaseX || 0) - rad;
-    }
-  }
-  const say = (a, text, dur = 3.5) => { a.bubbleText = text; a.bubbleTimer = dur; };
-  function setState(a, st, timer) {
-    if ((a.state === "RECORD_PHONE" || a.state === "CALL_SECURITY") && st !== "RECORD_PHONE" && st !== "CALL_SECURITY") releasePhone(a);
-    a.state = st; a.stateTimer = timer; if (st === "CALL_SECURITY") a.callEmitted = false;
-    emitCore("npc:react", { id: a.id, state: st, isHero: a.isHero });
-  }
-
-  function makeAgent(id, isHero, name, role, pers, bravery, rel, mesh, stu, questId, meta, hx, hz) {
-    return { id, isHero, name, role, personality: pers, bravery, relationship: rel, state: "AMBIENT", stateTimer: 0, provokeCount: 0, greetedToday: false, lastEventX: hx, lastEventZ: hz, bubbleText: "", bubbleTimer: 0, waveT: 0, hopT: 0, callEmitted: false, mesh, student: stu, phoneSlot: null, questId, meta, homeX: hx, homeZ: hz, curiousAwayT: 0 };
-  }
-  function registerHero(mesh) {
-    heroBound.add(mesh);
-    const n = mesh.userData.npc, m = HERO_META[n.fam] || { id: "hero_" + n.fam, personality: "cheerful", bravery: 0.6, questId: null };
-    agents.push(makeAgent(m.id, true, n.name, n.role, m.personality, m.bravery, typeof saved.rel[m.id] === "number" ? saved.rel[m.id] : 0, mesh, null, m.questId, m, n.x, n.z));
-  }
-  function syncRoster() {
-    const heroes = Array.isArray(window._nbuNpcMeshes) && window._nbuNpcMeshes.length ? window._nbuNpcMeshes : null;
-    if (heroes) { for (let i = 0; i < heroes.length; i++) if (heroes[i] && !heroBound.has(heroes[i])) registerHero(heroes[i]); }
-    else if (window._nbuScene) { const sc = window._nbuScene.children; for (let i = 0; i < sc.length; i++) if (sc[i] && sc[i].userData && sc[i].userData.npc && !heroBound.has(sc[i])) registerHero(sc[i]); }
-    const stus = window.NBUCampusLife && typeof window.NBUCampusLife.getStudents === "function" ? window.NBUCampusLife.getStudents() : null;
-    if (Array.isArray(stus)) {
-      for (let i = 0; i < stus.length; i++) {
-        const s = stus[i]; if (!s || studentBound.has(s)) continue;
-        studentBound.add(s);
-        agents.push(makeAgent("stu_" + i, false, STU_NAMES[i % STU_NAMES.length], "校园漫步", STU_PERS[i % STU_PERS.length], 0.32 + ((i * 37) % 10) * 0.068, 0, null, s, null, null, s.x || 0, s.z || 0));
-      }
-    }
-  }
-
-  function findNearestUnvisited(px, pz) {
-    let vis = new Set();
-    try { const arr = JSON.parse(localStorage.getItem(PASSPORT_KEY) || "[]"); if (Array.isArray(arr)) arr.forEach((x) => vis.add(x)); } catch (_) {}
-    let best = null, bestD = 1e9;
-    for (let i = 0; i < LANDMARKS.length; i++) {
-      const lm = LANDMARKS[i]; if (vis.has(lm[0])) continue;
-      const d = Math.hypot(lm[2] - px, lm[3] - pz); if (d < bestD) { bestD = d; best = lm; }
-    }
-    const prog = window.NBUMissions && typeof window.NBUMissions.getProgress === "function" ? window.NBUMissions.getProgress() : { done: vis.size, total: LANDMARKS.length };
-    if (!best) return `太强了！全校 ${prog.total}/${prog.total} 处地标已经全部打卡完毕！`;
-    const deg = (Math.atan2(best[2] - px, -(best[3] - pz)) * 180 / Math.PI + 360) % 360;
-    return `往${DIRS_8[Math.round(deg / 45) % 8]}走约 ${Math.round(bestD)}m 是「${best[1]}」（打卡 ${prog.done}/${prog.total}）！`;
-  }
-
-  function addRel(a, delta) { a.relationship = clamp(a.relationship + delta, -100, 100); if (a.isHero) { saved.rel[a.id] = a.relationship; persist(); } }
-  function completeQuest(qid, giver) {
-    const q = QUEST_DEFS[qid]; if (!q || saved.doneQuests.includes(qid)) return;
-    saved.doneQuests.push(qid); if (saved.activeQuest === qid) saved.activeQuest = null; persist();
-    emitCore("xp:gain", { amount: q.xp, reason: "quest:" + qid });
-    window.NBUMissions?.addCash?.(q.xp * 3);
-    emitCore("quest:complete", { id: qid, xp: q.xp, bikeBoost: qid === "q_track_lap" ? 0.15 : 0 });
-    if (giver) { addRel(giver, qid === "q_lib_book" ? 50 : 20); say(giver, `任务完成！+${q.xp} XP · ${q.reward}`, 4.5); }
-    showToast(`✓ 微任务完成「${q.title}」+${q.xp} XP · +$${q.xp * 3}`, 4.2);
-    window.NBUAudioFX?.playLevelUp?.();
-  }
-
-  function getQuestCatalog() {
-    return Object.keys(QUEST_DEFS).map((id) => {
-      const q = QUEST_DEFS[id];
-      const status = saved.doneQuests.includes(id) ? "done" : (saved.activeQuest === id ? "active" : "open");
-      return { id, ...q, status };
-    });
-  }
-
-  function startOrTrackQuest(qid) {
-    const q = QUEST_DEFS[qid]; if (!q) return false;
-    if (!saved.doneQuests.includes(qid)) {
-      saved.activeQuest = qid; persist();
-      qRun.lib2F = qRun.lib3F = qRun.clock2F = qRun.bellRung = false; qRun.ptsHover = 0; qRun.trackMask = 0;
-    }
-    window.exitCampusCar?.(); window.standUpFromBench?.();
-    if (window.isInsideBuilding?.()) window.exitBuilding?.(window._nbuPlayerPos);
-    window.setMode?.("walk");
-    window.goZone?.(q.zone);
-    showToast(`微任务「${q.title}」：${q.desc}`, 4.5);
-    return true;
-  }
-
-  function triggerAction(num) {
-    const a = socialTarget; if (!a || lastInside || !lastWalkMode) return false;
-    const pos = getPos(a), pPos = lastPlayerPos || window._nbuPlayerPos;
-    if (pos && pPos) setYaw(a, Math.atan2(pPos.x - pos.x, pPos.z - pos.z));
-    if (num === 1) {
-      addRel(a, 12); a.waveT = 1.4; setState(a, "REACT_SPEECH", 3.5);
-      say(a, GREET_LINES[a.personality] || GREET_LINES.cheerful, 3.6);
-      if (!a.greetedToday) { a.greetedToday = true; emitCore("xp:gain", { amount: 10, reason: "greet" }); }
-    } else if (num === 2) {
-      addRel(a, a.personality === "duty" ? -6 : 18); a.hopT = 0.65; setState(a, "REACT_SPEECH", 3.5);
-      if (window.NBUAudioFX && window.NBUAudioFX.playNaiVoice) window.NBUAudioFX.playNaiVoice();
-      say(a, a.personality === "duty" ? "严肃点同学，别在岗亭整活！" : "哈哈哈嘎嘎提拉赛！太会整活了！", 3.6);
-    } else if (num === 3) {
-      addRel(a, 4); setState(a, "REACT_SPEECH", 4.2);
-      say(a, findNearestUnvisited(pPos ? pPos.x : (pos ? pos.x : 0), pPos ? pPos.z : (pos ? pos.z : 0)), 4.4);
-    } else if (num === 4) {
-      const qid = a.questId, q = qid ? QUEST_DEFS[qid] : null;
-      if (q) {
-        if (saved.doneQuests.includes(qid)) {
-          setState(a, "REACT_SPEECH", 3.5); say(a, `「${q.title}」已完成！想去楼里逛逛吗？`, 3.5);
-          if (a.meta && a.meta.enter && window.enterBuildingQuick) window.enterBuildingQuick(a.meta.enter);
-          else if (a.meta && a.meta.drone && window.toggleDrone) window.toggleDrone();
-        } else if (saved.activeQuest === qid) { setState(a, "REACT_SPEECH", 3.8); say(a, `进行中：${q.desc}`, 4.0); }
-        else {
-          saved.activeQuest = qid; persist();
-          qRun.lib2F = qRun.lib3F = qRun.clock2F = qRun.bellRung = false; qRun.ptsHover = 0; qRun.trackMask = 0;
-          setState(a, "REACT_SPEECH", 4.2); say(a, `新任务「${q.title}」：${q.desc}`, 4.5);
-          showToast(`接取任务「${q.title}」：${q.desc}`, 4.0);
-        }
-      } else {
-        setState(a, "REACT_SPEECH", 3.5);
-        say(a, a.meta && typeof a.meta.zone === "number" ? "前面就是东校区大门，下方地标栏也能一键传送！" : "去南门、图书馆、钟楼、潘院或体育场找奶蛙领任务吧！", 3.8);
-      }
-    } else if (num === 5) {
-      addRel(a, -35); a.provokeCount++;
-      const ex = pPos ? pPos.x : (pos ? pos.x : 0), ez = pPos ? pPos.z : (pos ? pos.z : 0);
-      a.lastEventX = ex; a.lastEventZ = ez;
-      if (a.provokeCount === 1) {
-        setState(a, "REACT_SPEECH", 3.5);
-        say(a, a.personality === "duty" ? "⚠警告一次！请遵守宁大校园秩序！" : "同学素质呢？别找事啊！", 3.6);
-      } else if (a.personality === "duty" || a.personality === "scholar") {
-        setState(a, "CALL_SECURITY", 2.8); say(a, "保卫处吗！有人在校园里蓄意挑衅！", 3.2);
-      } else if (a.personality === "tiktoker" || a.personality === "artist" || a.bravery >= 0.45) {
-        setState(a, "RECORD_PHONE", 6.0); say(a, "卧槽大新闻！发抖音！", 4.0);
-        emitCore("crime:event", { heat: 18, reason: "provoke", pos: { x: ex, z: ez }, sourceId: a.id });
-      } else {
-        setState(a, "FLEE", 9.0); say(a, "救命啊有人闹事！", 3.6);
-        emitCore("crime:event", { heat: 18, reason: "provoke", pos: { x: ex, z: ez }, sourceId: a.id });
-      }
-    }
-    refreshBarUI(); return true;
-  }
-
-  function handleChaosEvent(ex, ez, hearR, severe, isEmp, isWater) {
-    for (let i = 0; i < agents.length; i++) {
-      const a = agents[i], p = getPos(a); if (!p) continue;
-      const d = Math.hypot(p.x - ex, p.z - ez); if (d > hearR) continue;
-      a.lastEventX = ex; a.lastEventZ = ez;
-      if (severe) {
-        if (d <= 9.5 || (d <= 26.0 && a.bravery < 0.36)) { setState(a, "FLEE", 9.0); say(a, isEmp ? "手机烧了快跑啊！" : FLEE_LINES[i % FLEE_LINES.length], 3.5); }
-        else if (d <= 44.0 && a.personality !== "duty") { setState(a, "RECORD_PHONE", 6.5); say(a, isEmp ? "全校停电了？！卧槽大新闻！发抖音！" : RECORD_LINES[i % RECORD_LINES.length], 4.2); }
-        else if (d <= 36.0 && a.personality === "duty") { setState(a, "CALL_SECURITY", 2.8); say(a, "紧急通报保卫处！现场发生剧烈震动！", 3.2); }
-        else if (a.state === "AMBIENT") { setState(a, "CURIOUS", 4.0); say(a, "那边怎么这么大动静？", 2.8); }
-      } else if (isWater && d <= 8.5) {
-        if (a.state === "AMBIENT" || a.state === "CURIOUS") { setState(a, "REACT_SPEECH", 3.2); a.hopT = 0.5; say(a, a.personality === "duty" ? "喂！别拿水枪滋人啊！" : "呀！谁拿高压水枪滋我！", 3.2); }
-      } else if (a.state === "AMBIENT" && d <= 12.0) setState(a, "CURIOUS", 3.5);
-    }
-    // Also react nearby 44-roster Naiwas so explosions ripple across the whole campus family
-    const roster = window.NBUNaiFamilyRoster?.getAllNPCs?.();
-    if (Array.isArray(roster) && severe) {
-      let reacted = 0;
-      for (let i = 0; i < roster.length && reacted < 3; i++) {
-        const rn = roster[i]; if (!rn || !rn.mesh?.visible) continue;
-        const d = Math.hypot(rn.x - ex, rn.z - ez);
-        if (d > 10 && d <= hearR * 0.75) {
-          rn.emote = "roast"; rn.hopT = 0.95; reacted++;
-          if (reacted === 1) window.NBUNaiFamilyRoster?.showPanicBubble?.(rn, isEmp ? "WIFI断了嘎嘎嘎！" : "卧槽大新闻！快拍抖音！");
-        }
-      }
-    }
-  }
-
-  function ensureCoreSubs() {
-    const core = window.NBURageCore;
-    if (coreSubbed || !core || typeof core.on !== "function") return;
-    coreSubbed = true;
-    core.on("weapon:fire", (pl) => {
-      const p = (pl && pl.pos) || window._nbuPlayerPos; if (!p) return;
-      const w = (pl && pl.weaponId) || "", heavy = /firework|rpg|emp|mortar/i.test(w), isWater = w === "water_cannon";
-      handleChaosEvent(p.x, p.z, heavy ? 65 : (w === "ball_launcher" ? 20 : 12), heavy, /emp/i.test(w), isWater);
-    });
-    core.on("combat:hit", (pl) => {
-      const p = (pl && pl.pos) || window._nbuPlayerPos; if (!p) return;
-      const w = (pl && pl.weaponId) || "", inten = typeof pl?.intensity === "number" ? pl.intensity : 0.8;
-      const isWater = w === "water_cannon", soft = isWater || w === "melee_baton" || inten < 0.6;
-      const heavy = /firework|rpg|emp|mortar/i.test(w) || (!soft && inten >= 0.7);
-      handleChaosEvent(p.x, p.z, heavy ? 34 : (isWater ? 12 : 16), heavy, /emp/i.test(w), isWater);
-    });
-    core.on("destruction:stage", (pl) => { const p = (pl && pl.pos) || window._nbuPlayerPos; if (p) handleChaosEvent(p.x, p.z, 65, true, false); });
-    core.on("emp:pulse", (pl) => { const p = (pl && pl.pos) || window._nbuPlayerPos; if (p) handleChaosEvent(p.x, p.z, 65, true, true); });
-    core.on("campus:reset", resetTransient);
-  }
-
-  function resetTransient() {
-    for (let i = 0; i < agents.length; i++) {
-      const a = agents[i]; releasePhone(a);
-      a.state = "AMBIENT"; a.stateTimer = a.provokeCount = a.bubbleTimer = a.waveT = a.hopT = 0; a.callEmitted = false;
-    }
-    for (let i = 0; i < bubblePool.length; i++) bubblePool[i].style.display = "none";
-  }
-
-  scope.defer(window.NBUKernel.input.bind({ id: 'social_bell', code: 'KeyB', priority: 580, run() {
-    if (saved.activeQuest === "q_clock_1029") qRun.bellRung = true;
-    return false; // Let audio_keys play the bell too.
-  }}));
-  scope.defer(window.NBUKernel.input.bind({ id: 'social_actions', priority: 580,
-    codes: ['Digit1','Digit2','Digit3','Digit4','Digit5'], run(e) {
-      if (!socialTarget || lastInside || !lastWalkMode || window.isInsideBuilding?.()) return false;
-      if (window.NBUWeaponWheel?.isWheelOpen?.() || window.NBUWeaponWheel?.isOpen?.()) return false;
-      if (!triggerAction(Number(e.code[5]))) return false;
-      e.stopImmediatePropagation();
-      return true;
-    }
-  }));
-
-  function refreshBarUI() {
-    if (!barEl) return;
-    if (!socialTarget) { barEl.style.display = "none"; return; }
-    const a = socialTarget, r = a.relationship, q = a.questId ? QUEST_DEFS[a.questId] : null;
-    barTitleEl.innerText = `${a.name} · ${a.role}`;
-    barRelEl.innerText = r >= 20 ? `友好 +${r}` : (r <= -20 ? `戒备 ${r}` : `好感 ${r}`);
-    if (barBtns[3]) barBtns[3].innerText = q ? (saved.doneQuests.includes(a.questId) ? "4 进楼" : (saved.activeQuest === a.questId ? "4 进度" : "4 任务")) : "4 互动";
-    barEl.style.display = "flex";
-
-  }
-
-  function stepQuests(dt, pPos, inside, cam) {
-    const qid = saved.activeQuest; if (!qid || saved.doneQuests.includes(qid)) return;
-    let giver = null; for (let i = 0; i < agents.length; i++) if (agents[i].questId === qid) { giver = agents[i]; break; }
-    if (qid === "q_south_axis" && !inside && pPos && pPos.z < -15 && Math.abs(pPos.x) < 48) completeQuest(qid, giver);
-    else if (qid === "q_lib_book" && inside) {
-      const ven = window._nbuInteriorVenue;
-      const fl = (window._NBUInt && window._NBUInt.curFloor) || (pPos && pPos.y > 7.5 ? 3 : (pPos && pPos.y > 3.2 ? 2 : 1));
-      if (!ven || ven === "library") { if (fl === 2) qRun.lib2F = true; if (fl >= 3) qRun.lib3F = true; if (qRun.lib2F && qRun.lib3F) completeQuest(qid, giver); }
-    } else if (qid === "q_clock_1029") {
-      if (inside && window._nbuInteriorVenue === "clock") {
-        const fl = (window._NBUInt && window._NBUInt.curFloor) || (pPos && pPos.y > 3.2 ? 2 : 1);
-        if (fl >= 2) qRun.clock2F = true;
-      }
-      if (qRun.clock2F && qRun.bellRung) completeQuest(qid, giver);
-    } else if (qid === "q_pts_sketch" && cam) {
-      const inDrone = !!window.NBUKernel?.mode?.is?.("drone");
-      if (inDrone && cam.position.y >= 35 && Math.hypot(cam.position.x + 746, cam.position.z + 372) < 160) {
-        qRun.ptsHover += dt; if (qRun.ptsHover >= 5.0) completeQuest(qid, giver);
-      }
-    } else if (qid === "q_track_lap" && !inside && pPos) {
-      for (let i = 0; i < 4; i++) {
-        if ((qRun.trackMask & (1 << i)) === 0 && Math.hypot(pPos.x - TRACK_PTS[i][0], pPos.z - TRACK_PTS[i][1]) < 28) {
-          qRun.trackMask |= (1 << i);
-          const cnt = ((qRun.trackMask & 1) ? 1 : 0) + ((qRun.trackMask & 2) ? 1 : 0) + ((qRun.trackMask & 4) ? 1 : 0) + ((qRun.trackMask & 8) ? 1 : 0);
-          showToast(`红跑道打卡点 ${cnt}/4`, 1.8);
-          if (qRun.trackMask === 15) completeQuest(qid, giver);
-        }
-      }
-    }
-  }
-
-  let _socTick = 0;
-  function tick(simDt, realDt, ctx) {
-    ensureUI(); ensureCoreSubs();
-    if ((++_socTick % 30) === 1 || !agents.length) syncRoster();
-    const dt = clamp(typeof simDt === "number" && simDt > 0 ? simDt : 0.016, 0.001, 0.05);
-    const rDt = clamp(typeof realDt === "number" && realDt > 0 ? realDt : dt, 0.001, 0.05);
-    const c = ctx || EMPTY_CTX, pPos = c.playerPos || window._nbuPlayerPos, cam = c.camera || lastCam;
-    if (cam) lastCam = cam; if (pPos) lastPlayerPos = pPos;
-    const inside = typeof c.inside === "boolean" ? c.inside : !!(window.isInsideBuilding && window.isInsideBuilding());
-    const walkMode = typeof c.walkMode === "boolean" ? c.walkMode : !!window._nbuWalkMode;
-    const isNight = typeof c.isNight === "boolean" ? c.isNight : document.body.classList.contains("night-mode");
-    const driving = !!(window.NBUVehicles && window.NBUVehicles.isDriving && window.NBUVehicles.isDriving());
-    const sitting = !!window._nbuSitting, sprint = !!(c.moveInfo && c.moveInfo.sprint && c.moveInfo.moving);
-    const aiming = !!(window.NBUDestruction && window.NBUDestruction.isActive && window.NBUDestruction.isActive()) || !!(window.NBUWeaponWheel && window.NBUWeaponWheel.isAiming && window.NBUWeaponWheel.isAiming());
-    lastInside = inside; lastWalkMode = walkMode;
-    stepQuests(dt, pPos, inside, cam);
-    if (inside || !pPos || NBUKernel.mode.is("metro")) {
-      if (socialTarget) { socialTarget = null; refreshBarUI(); }
-      for (let i = 0; i < bubblePool.length; i++) if (bubblePool[i].style.display !== "none") bubblePool[i].style.display = "none";
-      for (let i = 0; i < phonePool.length; i++) if (phonePool[i].mesh.visible) phonePool[i].mesh.visible = false;
-      return;
-    }
-    if (!walkMode && !socialTarget && !activeSpeakers.length && (_socTick % 6) !== 0) return;
-
-    const visionR = isNight ? 11.0 : 18.0, walkYaw = window._nbuWalkYaw || 0, pFwdX = -Math.sin(walkYaw), pFwdZ = -Math.cos(walkYaw);
-    let bestTgt = null, bestScore = 1e9; activeSpeakers.length = 0;
-    for (let i = 0; i < agents.length; i++) {
-      const a = agents[i], pos = getPos(a); if (!pos) continue;
-      if (a.bubbleTimer > 0) a.bubbleTimer = Math.max(0, a.bubbleTimer - rDt);
-      if (a.waveT > 0) a.waveT = Math.max(0, a.waveT - dt); if (a.hopT > 0) a.hopT = Math.max(0, a.hopT - dt);
-      const dxP = pPos.x - pos.x, dzP = pPos.z - pos.z, dP = Math.hypot(dxP, dzP), yaw = getYaw(a);
-      const inVision = dP <= visionR && dP > 0.05 && ((Math.sin(yaw) * dxP + Math.cos(yaw) * dzP) / dP) >= COS_FOV;
-      if (walkMode && !driving && !sitting && dP <= 4.2 && a.state !== "FLEE") {
-        const sc = dP - ((dP > 0.05 && ((pFwdX * (-dxP) + pFwdZ * (-dzP)) / dP) >= 0.50) ? 1.5 : 0);
-        if (sc < bestScore) { bestScore = sc; bestTgt = a; }
-      }
-      if (a.state === "AMBIENT") {
-        if ((dP <= 5.5 && inVision) || (sprint && dP <= 8.0)) { setState(a, "CURIOUS", 3.0); a.curiousAwayT = 0; }
-      } else if (a.state === "CURIOUS") {
-        if (aiming && dP <= 14.0) { a.lastEventX = pPos.x; a.lastEventZ = pPos.z; setState(a, "FLEE", 9.0); say(a, "别指着我！", 3.0); }
-        else if (dP > 7.5) { a.curiousAwayT += dt; if (a.curiousAwayT >= 3.0) setState(a, "AMBIENT", 0); }
-        else { a.curiousAwayT = 0; setYaw(a, lerpAng(yaw, Math.atan2(dxP, dzP), dt * 5.5)); }
-      } else if (a.state === "REACT_SPEECH") {
-        a.stateTimer -= dt; setYaw(a, lerpAng(yaw, Math.atan2(dxP, dzP), dt * 6.0));
-        if (a.stateTimer <= 0) setState(a, "AMBIENT", 0);
-      } else if (a.state === "FLEE") {
-        a.stateTimer -= dt;
-        const fx = pos.x - a.lastEventX, fz = pos.z - a.lastEventZ, fd = Math.hypot(fx, fz);
-        const dirX = fd > 0.1 ? fx / fd : Math.sin(yaw), dirZ = fd > 0.1 ? fz / fd : Math.cos(yaw);
-        setYaw(a, lerpAng(yaw, Math.atan2(dirX, dirZ), dt * 9.0));
-        if (Math.hypot(pos.x - a.homeX, pos.z - a.homeZ) < (a.isHero ? 14.0 : 40.0)) {
-          const nx = clamp(pos.x + dirX * 5.2 * dt, -1100, 700), nz = clamp(pos.z + dirZ * 5.2 * dt, -1320, 300);
-          if (window.NBUCollision && window.NBUCollision.resolveCircleMove) {
-            const r = window.NBUCollision.resolveCircleMove(pos.x, pos.z, nx, nz, pos.y, 0.42, 1 | 2 | 4 | 8 | 16);
-            pos.x = r.x; pos.z = r.z;
-          } else { pos.x = nx; pos.z = nz; }
-          if (a.student) { a.student.x = pos.x; a.student.z = pos.z; a.student.waitT = 0.25; }
-        }
-        if (fd > 42.0 || a.stateTimer <= 0) setState(a, "COOLDOWN", 12.0);
-      } else if (a.state === "RECORD_PHONE" || a.state === "CALL_SECURITY") {
-        a.stateTimer -= dt; setYaw(a, lerpAng(yaw, Math.atan2(a.lastEventX - pos.x, a.lastEventZ - pos.z), dt * 7.5));
-        if (a.student) a.student.waitT = 0.25;
-        setArmRaise(a, a.state === "RECORD_PHONE" ? 1.25 : 1.75);
-        const pm = acquirePhone(a);
-        if (pm) {
-          const cy = getYaw(a);
-          pm.position.set(pos.x + Math.sin(cy) * 0.42 + Math.cos(cy) * 0.22, pos.y + (a.state === "RECORD_PHONE" ? 1.28 : 1.46), pos.z + Math.cos(cy) * 0.42 - Math.sin(cy) * 0.22);
-          pm.rotation.set(0.15, cy, 0);
-        }
-        if (a.stateTimer <= 0) {
-          if (a.state === "CALL_SECURITY" && !a.callEmitted) {
-            a.callEmitted = true;
-            emitCore("crime:event", { heat: 30, reason: "witness_call", pos: { x: a.lastEventX, z: a.lastEventZ }, sourceId: a.id });
-            say(a, "保卫处已在赶来路上！", 3.2);
-          }
-          setState(a, "COOLDOWN", 12.0);
-        }
-      } else if (a.state === "COOLDOWN") {
-        a.stateTimer -= dt; if (a.stateTimer <= 0) { a.provokeCount = Math.max(0, a.provokeCount - 1); setState(a, "AMBIENT", 0); }
-      }
-      if (a.waveT > 0) setArmRaise(a, 1.95 + Math.sin(a.waveT * 14.0) * 0.35);
-      if (a.hopT > 0) { const m3 = a.mesh ? a.mesh.userData.model3d : (a.student && a.student.body); if (m3) m3.position.y += Math.abs(Math.sin(a.hopT * 12.0)) * 0.22; }
-      if (a.bubbleTimer > 0 && dP <= 28.0) activeSpeakers.push(a);
-    }
-
-    if (bestTgt !== socialTarget) { socialTarget = bestTgt; refreshBarUI(); }
-
-
-    const vw = window.innerWidth || 1280, vh = window.innerHeight || 720; let used = 0;
-    if (cam) {
-      for (let i = 0; i < activeSpeakers.length && used < MAX_BUBBLES; i++) {
-        const a = activeSpeakers[i], pos = getPos(a); if (!pos) continue;
-        _vProj.set(pos.x, pos.y + 2.35, pos.z).project(cam);
-        if (_vProj.z > 1.0 || Math.abs(_vProj.x) > 1.05 || Math.abs(_vProj.y) > 1.05) continue;
-        const sx = (_vProj.x * 0.5 + 0.5) * vw, sy = (-_vProj.y * 0.5 + 0.5) * vh;
-        const distance = Math.hypot(cam.position.x - pos.x, cam.position.z - pos.z);
-        if (distance < 1.5 || _vProj.z < -1 || sy < 60 || sy > vh - 120) continue;
-        const sc = clamp(1.1 - distance * .02, .72, .94);
-        const el = bubblePool[used++]; if (el.textContent !== a.bubbleText) el.textContent = a.bubbleText;
-        if (el.style.display !== "block") el.style.display = "block";
-        el.style.opacity = THREE.MathUtils.smoothstep(distance, 1.5, 4).toFixed(2);
-        const margin = Math.min(132, vw / 2);
-        el.style.transform = `translate3d(${clamp(sx, margin, vw-margin) | 0}px, ${sy | 0}px, 0) translate(-50%, -100%) scale(${sc.toFixed(2)})`;
-      }
-    }
-    for (let i = used; i < MAX_BUBBLES; i++) if (bubblePool[i].style.display !== "none") bubblePool[i].style.display = "none";
-  }
-
-  window.NBUSocialAI = {
-    tick, update: tick, triggerAction, getQuestCatalog, startOrTrackQuest,
-    isBarOpen: () => socialTarget !== null, getTarget: () => socialTarget, getAgents: () => agents,
-    getQuestState: () => ({ activeQuest: saved.activeQuest, doneQuests: saved.doneQuests.slice(), rel: Object.assign({}, saved.rel) }), reset: resetTransient
-  };
 })();
 ;
 /* === nbu_wanted_progression.js === */
@@ -12515,476 +11464,6 @@
   window.NBUWeaponWheel = { WEAPONS, openWheel, closeWheel, toggleWheel: () => (wheelOpen ? closeWheel(true) : openWheel()), isWheelOpen: () => wheelOpen, isOpen: () => wheelOpen, isAiming: () => !!(wheelOpen || empActive || slotCd[activeSlot] > 0), disarm() { equipped = false; closeWheel(false); refreshWheelUI(); }, selectSlot, getActiveSlot: () => armed() ? activeSlot : -1, getActiveWeapon: () => armed() ? WEAPONS[activeSlot] : null, getAmmo: () => !armed() ? null : ({ cur: ammo[activeSlot], mag: WEAPONS[activeSlot].mag, reloading: reloadTimer > 0 }), isUnlocked, fire, reload, update, reset };
 })();
 ;
-/* === nbu_campus_arcade.js === */
-/**
- * 宁波大学 3D 校园 · 整活街机中心（8大奶娃技能表、财产损失账单+连击、保卫处广播、喝茶战绩海报、3大限时挑战与黑市小卖部）
- */
-(function () {
-  const STORE_KEY = "nbu_arcade_v1";
-  const ARCHETYPES = {
-    laugh_king: { id: "laugh_king", name: "大笑教主", badge: "2×合唱·保安笑停3s", color: "#f59e0b", desc: "按G大笑半径翻倍(52m)，附近保卫处保安会笑停3秒！", laughR: 2.0, guardStun: 3.0 },
-    speed_warrior: { id: "speed_warrior", name: "极速武士", badge: "+30%冲刺·震波胶棍", color: "#ef4444", desc: "奔跑速度+30%，巡逻胶棍挥击附带冲击波震飞周围目标！", sprintMul: 1.30, shockBaton: true },
-    sky_glide: { id: "sky_glide", name: "圣翼滑翔", badge: "低重力漂浮滑翔", color: "#38bdf8", desc: "跳跃获得低重力滑翔浮空，轻松越过广场与矮墙！", gravMul: 0.44, jumpMul: 1.15 },
-    bouncy_egg: { id: "bouncy_egg", name: "弹力圆滚", badge: "超级弹跳·难被抓", color: "#fbbf24", desc: "超级高弹跳(+45%)，且保卫处抓捕判定半径缩小！", jumpMul: 1.45, arrestR: 2.5 },
-    beast_bark: { id: "beast_bark", name: "猛兽威慑", badge: "吼退保安·瘫痪无人机", color: "#fb923c", desc: "按G吠叫/大笑可震退附近保安并短暂EMP瘫痪警戒无人机4.5s！", scareGuards: true, barkEmp: 4.5 },
-    foodie_boost: { id: "foodie_boost", name: "干饭满能", badge: "体力氮气瞬充·快装填", color: "#10b981", desc: "体力与氮气恢复翻倍(大笑瞬充)，全武器换弹加速35%！", energyMul: 2.0, reloadMul: 0.65 },
-    stealth_cat: { id: "stealth_cat", name: "灵巧潜行", badge: "通缉冷却2×加速", color: "#ec4899", desc: "脱离视野后通缉搜索倒计时以2×速度消退！", decayMul: 2.0 },
-    chaos_legend: { id: "chaos_legend", name: "整活传奇", badge: "1.5×账单与现金", color: "#a855f7", desc: "宁大财产损失账单与$Cash赏金全部×1.5倍！", chaosMul: 1.5 }
-  };
-  const CHAR_ARCH = {
-    founder: "laugh_king", god: "laugh_king", little: "laugh_king", jumper: "laugh_king", spirit: "laugh_king",
-    sigma: "speed_warrior", scorpion: "speed_warrior", serpent: "speed_warrior", many_hands: "speed_warrior", handle_creature: "speed_warrior",
-    angel: "sky_glide", bird: "sky_glide", naixian: "sky_glide", lamp: "sky_glide",
-    egg: "bouncy_egg", hen: "bouncy_egg", bean: "bouncy_egg", penguin: "bouncy_egg", capybara: "bouncy_egg", turtle: "bouncy_egg", crab: "bouncy_egg",
-    dog: "beast_bark", elephant: "beast_bark", fish: "beast_bark", big_ears: "beast_bark",
-    burger: "foodie_boost", sushi: "foodie_boost", omurice: "foodie_boost", tart: "foodie_boost", banana: "foodie_boost",
-    tea: "foodie_boost", teabag: "foodie_boost", soy: "foodie_boost", bottle: "foodie_boost", mug: "foodie_boost", shrimp: "foodie_boost",
-    cat: "stealth_cat", pink: "stealth_cat", rabbit: "stealth_cat", mouse: "stealth_cat", long_tail: "stealth_cat",
-    poo: "chaos_legend", wheelchair: "chaos_legend", nai_foot: "chaos_legend"
-  };
-  const scope = window.NBUKernel.scope('arcade');
-  const CHALLENGES = [
-    { id: "morning8", name: "早八极限打卡", dur: 85, desc: "85秒内从东区宿舍狂飙到曹光彪信息楼签到！", gold: "≤52s", reward: "$1,500" },
-    { id: "escape4", name: "保卫处大逃亡", dur: 90, desc: "真诚图书馆起步直接★4通缉，室外极限存活90秒！", gold: "存活+¥20万", reward: "$2,000" },
-    { id: "chorus10", name: "百蛙大合唱", dur: 120, desc: "120秒内跨5大地标按G大笑，凑齐10+次NPC合唱！", gold: "≤60s", reward: "$1,800" }
-  ];
-  const SHOP_ITEMS = [
-    { id: "milktea", price: 500, name: "请保安喝全糖奶茶", desc: "立刻清空当前所有通缉星级，保卫处全员满意撤退！" },
-    { id: "squad5", price: 1200, name: "召唤5只奶蛙跟班小队", desc: "5只3D奶蛙列队跟随，按G大笑全队同步蹦跳大合唱！" },
-    { id: "goldride", price: 1500, name: "黄金超跑 & 爆改小电驴", desc: "永久解锁黄金涂装超跑与满电爆改小电驴(+25%极速)并空投！" },
-    { id: "fireworks60", price: 2000, name: "60秒无限烟花狂欢", desc: "切出校庆礼花炮，60秒无限弹药+3倍射速漫天烟花！" }
-  ];
-
-  let store = { best: {}, goldRides: false };
-  try { const r = JSON.parse(localStorage.getItem(STORE_KEY) || "null"); if (r && typeof r === "object") store = Object.assign(store, r); } catch (_) {}
-  const saveStore = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (_) {} };
-  const esc = (s) => String(s || "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
-
-  let chaosBill = 0, dispBill = 0, combo = 0, maxCombo = 0, comboTimer = 0, chaosTime = 0, maxStarsRun = 0, lastReason = "";
-  let busted = false, fireworksPartyT = 0, paCooldown = 0, uiReady = false, coreBound = false, modalTab = "shop", lastWaterChaosMs = 0;
-  let modalOpen = false;
-  let tickerEl = null, paEl = null, paTimer = null, arrestEl = null, bustedEl = null, modalEl = null, chalHudEl = null, chalTitleEl = null, chalTimeEl = null, chalStatEl = null, skillEl = null, radioBtnEl = null, miniToastEl = null, miniToastT = null;
-  let activeChal = null, chalBeacon = null, squad = [];
-
-  const getArchetype = (charId) => ARCHETYPES[CHAR_ARCH[String(charId || "founder").toLowerCase()] || "laugh_king"];
-  function getActiveChar() {
-    const cid = window._nbuActiveCharId, rCh = window.NBUNaiFamilyRoster?.getActiveCharacter?.();
-    if (cid) {
-      if (rCh && rCh.id === cid) return rCh;
-      return { id: cid, name: (typeof document !== "undefined" && document.getElementById("skin-lbl")?.innerText) || cid, img_path: rCh?.img_path || "assets/nai_official/founder.png" };
-    }
-    return rCh || { id: "founder", name: "奶蛙", img_path: "assets/nai_official/founder.png" };
-  }
-  const getActiveSkill = () => getArchetype(getActiveChar().id);
-  function getNearestLandmark(pos) {
-    const p = pos || window._nbuPlayerPos; if (!p) return "宁大南门";
-    const LANDMARKS = window.NBUWorld?.arcadeLandmarks?.() || [];
-    let best = LANDMARKS[0]?.[0] || "宁大南门", bd = 1e9;
-    for (let i = 0; i < LANDMARKS.length; i++) { const d = Math.hypot(p.x - LANDMARKS[i][1], p.z - LANDMARKS[i][2]); if (d < bd) { bd = d; best = LANDMARKS[i][0]; } }
-    return best;
-  }
-
-  function ensureUI() {
-    if (uiReady || typeof document === "undefined") return;
-    uiReady = true;
-    const st = document.createElement("style");
-    st.textContent =
-      "#nbu-chaos-ticker{position:fixed;top:96px;right:14px;z-index:24;display:none;flex-direction:column;align-items:flex-end;gap:3px;padding:8px 12px;border-radius:13px;background:rgba(15,23,42,.88);border:1.5px solid rgba(251,191,36,.52);color:#fff;font-family:'Microsoft YaHei',sans-serif;box-shadow:0 10px 26px rgba(0,0,0,.38);pointer-events:none}" +
-      "#nbu-chaos-ticker .ct-bill{font:900 18px/1.1 monospace;color:#fbbf24;text-shadow:0 2px 8px rgba(245,158,11,.45)}#nbu-chaos-ticker .ct-row{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:800}#nbu-chaos-ticker .ct-combo{padding:1px 7px;border-radius:99px;background:linear-gradient(135deg,#ef4444,#f59e0b);color:#fff}#nbu-chaos-ticker .ct-bar{width:140px;height:3px;background:rgba(255,255,255,.16);border-radius:99px;overflow:hidden}#nbu-chaos-ticker .ct-bar i{display:block;height:100%;background:#fbbf24;width:0%}" +
-      "#nbu-pa-banner{position:fixed;top:64px;left:50%;transform:translateX(-50%) translateY(-10px);z-index:38;max-width:min(640px,94vw);padding:8px 16px;border-radius:14px;background:linear-gradient(90deg,rgba(167,32,44,.95),rgba(124,45,18,.95));border:1.5px solid #fde047;color:#fffbeb;font:800 13px/1.4 'Microsoft YaHei',sans-serif;box-shadow:0 12px 30px rgba(0,0,0,.45);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;text-align:center}#nbu-pa-banner.show{opacity:1;transform:translateX(-50%) translateY(0)}" +
-      "#nbu-arrest-bar{position:fixed;top:42%;left:50%;transform:translate(-50%,-50%);z-index:37;display:none;flex-direction:column;align-items:center;gap:6px;padding:10px 18px;border-radius:14px;background:rgba(15,23,42,.92);border:2px solid #ef4444;color:#fecaca;font:900 14px/1.2 'Microsoft YaHei',sans-serif;pointer-events:none;box-shadow:0 10px 30px rgba(239,68,68,.45)}#nbu-arrest-bar .ab-trk{width:190px;height:8px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}#nbu-arrest-bar .ab-fill{height:100%;width:0%;background:linear-gradient(90deg,#f59e0b,#ef4444)}" +
-      "#nbu-busted-card{position:fixed;inset:0;z-index:52;display:none;align-items:center;justify-content:center;background:rgba(8,10,22,.84);padding:16px}#nbu-busted-card.open{display:flex}.bc-paper{width:min(460px,95vw);border-radius:20px;background:linear-gradient(160deg,#18182f,#0f172a);border:2px solid #fbbf24;box-shadow:0 24px 70px rgba(0,0,0,.65);overflow:hidden;color:#fff;font-family:'Microsoft YaHei',sans-serif}.bc-head{background:linear-gradient(90deg,#dc2626,#b91c1c);padding:12px 16px;font:900 16px/1.25 'Microsoft YaHei',sans-serif;display:flex;justify-content:space-between;align-items:center}.bc-body{padding:16px;display:flex;flex-direction:column;gap:12px}.bc-mug{display:flex;gap:12px;align-items:center;background:rgba(255,255,255,.06);padding:10px;border-radius:14px}.bc-mug img{width:76px;height:76px;border-radius:12px;object-fit:contain;background:#fef3c7;padding:4px}.bc-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.bc-stat{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:11px;padding:8px 10px}.bc-stat b{display:block;font:900 16px/1.2 monospace;color:#fbbf24;margin-top:2px}.bc-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px}.bc-btn{cursor:pointer;border:none;border-radius:11px;padding:11px;font:800 13px/1 'Microsoft YaHei',sans-serif;color:#fff;background:#a7202c}.bc-btn.sec{background:#2563eb}" +
-      "#nbu-chal-hud{position:fixed;top:100px;left:50%;transform:translateX(-50%);z-index:24;display:none;align-items:center;gap:10px;padding:6px 14px;border-radius:13px;background:rgba(15,23,42,.90);border:1.5px solid #38bdf8;color:#fff;font:800 12.5px/1.2 'Microsoft YaHei',sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.38)}#nbu-chal-hud b{color:#fbbf24;font-family:monospace}" +
-      "#nbu-arcade-dock{position:fixed;right:14px;bottom:52px;z-index:21;display:none;align-items:center;gap:6px;font-family:'Microsoft YaHei',sans-serif}.ad-pill{cursor:pointer;border:1px solid rgba(255,255,255,.2);background:rgba(15,23,42,.90);color:#f8fafc;padding:5px 10px;border-radius:11px;font:700 11.5px/1.2 'Microsoft YaHei',sans-serif;box-shadow:0 6px 16px rgba(0,0,0,.28)}.ad-pill:hover{background:rgba(167,32,44,.9)}.ad-skill{border-color:rgba(251,191,36,.45);color:#fde68a}@media(max-width:760px){#nbu-arcade-dock{display:none!important}#nbu-chaos-ticker{top:152px;left:8px;right:auto;align-items:flex-start}#nbu-pa-banner{top:114px}#nbu-chal-hud{top:150px}}" +
-      "#nbu-arcade-modal{position:fixed;inset:0;z-index:50;display:none;align-items:center;justify-content:center;background:rgba(8,10,22,.72);padding:14px}#nbu-arcade-modal.open{display:flex}.am-box{width:min(680px,95vw);max-height:86vh;display:flex;flex-direction:column;border-radius:18px;background:#14152b;color:#fff;border:1px solid rgba(255,255,255,.18);box-shadow:0 24px 64px rgba(0,0,0,.55);overflow:hidden}.am-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid rgba(255,255,255,.12);font:900 15px/1.2 'Microsoft YaHei',sans-serif}.am-tabs{display:flex;gap:6px;padding:10px 16px 0}.am-tab{cursor:pointer;border:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.06);color:#cbd5e1;padding:6px 12px;border-radius:9px;font:800 12px/1 'Microsoft YaHei',sans-serif}.am-tab.on{background:#a7202c;border-color:transparent;color:#fff}.am-body{padding:12px 16px 16px;overflow-y:auto;display:grid;gap:9px}.am-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1)}.am-card h4{font:800 13.5px/1.25 'Microsoft YaHei',sans-serif;margin:0 0 3px;color:#fef3c7}.am-card p{font-size:11.5px;color:#cbd5e1;margin:0;line-height:1.4}.am-go{cursor:pointer;border:none;border-radius:9px;padding:8px 12px;background:#f59e0b;color:#111827;font:900 12px/1 'Microsoft YaHei',sans-serif;white-space:nowrap}.am-go:hover{background:#fde047}" +
-      "#nbu-mini-toast{position:fixed;top:144px;left:50%;transform:translateX(-50%);z-index:58;display:none;pointer-events:none;padding:6px 14px;border-radius:99px;background:rgba(15,23,42,.94);border:1px solid #fbbf24;color:#fef08a;font:800 12px/1.3 'Microsoft YaHei',sans-serif}";
-    document.head.appendChild(st);
-
-    tickerEl = document.createElement("div"); tickerEl.id = "nbu-chaos-ticker";
-    tickerEl.innerHTML = `<div class="ct-row"><span>宁大财产损失</span><span class="ct-combo" id="ct-combo">x1</span></div><div class="ct-bill" id="ct-bill">¥0</div><div class="ct-bar"><i id="ct-bar-i"></i></div><div style="font-size:10.5px;opacity:.85" id="ct-sub"></div>`;
-    paEl = document.createElement("div"); paEl.id = "nbu-pa-banner";
-    arrestEl = document.createElement("div"); arrestEl.id = "nbu-arrest-bar";
-    arrestEl.innerHTML = `<div>保卫处正在抓捕！快跑或大笑反制</div><div class="ab-trk"><div class="ab-fill" id="ab-fill"></div></div>`;
-    bustedEl = document.createElement("div"); bustedEl.id = "nbu-busted-card";
-    chalHudEl = document.createElement("div"); chalHudEl.id = "nbu-chal-hud";
-    chalTitleEl = document.createElement("span"); chalTitleEl.className = "ch-t";
-    chalTimeEl = document.createElement("b"); chalTimeEl.className = "ch-tm";
-    chalStatEl = document.createElement("span"); chalStatEl.className = "ch-s";
-    const stopBtn = document.createElement("button"); stopBtn.type = "button"; stopBtn.className = "pill-ctl"; stopBtn.id = "ch-stop"; stopBtn.textContent = "放弃";
-    stopBtn.onclick = () => finishChallenge(false, "已放弃挑战");
-    chalHudEl.append(chalTitleEl, chalTimeEl, chalStatEl, stopBtn);
-    modalEl = document.createElement("div"); modalEl.id = "nbu-arcade-modal";
-    modalEl.onclick = (e) => { if (e.target === modalEl) closeModal(); };
-    miniToastEl = document.createElement("div"); miniToastEl.id = "nbu-mini-toast";
-
-    const dock = document.createElement("div"); dock.id = "nbu-arcade-dock";
-    skillEl = document.createElement("button"); skillEl.className = "ad-pill ad-skill"; skillEl.onclick = () => openModal("skills");
-    const shopBtn = document.createElement("button"); shopBtn.className = "ad-pill"; shopBtn.textContent = "黑市·挑战"; shopBtn.onclick = () => openModal("shop");
-    radioBtnEl = document.createElement("button"); radioBtnEl.className = "ad-pill"; radioBtnEl.textContent = "电台:静音"; radioBtnEl.onclick = () => window.NBUAudioFX?.cycleRadio?.();
-    dock.append(skillEl, shopBtn, radioBtnEl);
-    document.body.append(tickerEl, paEl, arrestEl, bustedEl, chalHudEl, modalEl, miniToastEl, dock);
-    refreshSkillBadge();
-  }
-
-  function showMiniToast(msg) {
-    ensureUI(); if (!miniToastEl) return;
-    miniToastEl.textContent = msg; miniToastEl.style.display = "block";
-    miniToastT?.(); miniToastT = scope.timeout(() => { miniToastEl.style.display = "none"; }, 2600);
-  }
-  function refreshSkillBadge() {
-    ensureUI(); if (!skillEl) return;
-    const sk = getActiveSkill();
-    skillEl.textContent = `技能·${sk.name}`; skillEl.title = `${sk.name}：${sk.desc}`; skillEl.style.borderColor = sk.color;
-  }
-  function syncRadioUI(mode, name) {
-    ensureUI(); if (!radioBtnEl) return;
-    const muted = window.NBUAudioFX?.isMuted?.();
-    radioBtnEl.textContent = muted ? "音频:静音" : `电台:${name || "静音"}`;
-  }
-
-  function addChaos(baseYuan, reason) {
-    if (busted || !(baseYuan > 0)) return;
-    ensureUI();
-    const sk = getActiveSkill(), mult = sk.chaosMul || 1.0;
-    combo = Math.min(12, comboTimer > 0 ? combo + 1 : 1);
-    maxCombo = Math.max(maxCombo, combo); comboTimer = 5.5;
-    const raw = baseYuan * (1 + (combo - 1) * 0.25), add = Math.round(raw * mult);
-    chaosBill += add; lastReason = `${reason || "校园整活"} +¥${add.toLocaleString("en-US")}`;
-    const cashAdd = Math.round(Math.max(20, Math.round(raw * 0.015)) * mult);
-    window.NBUMissions?.addCash?.(cashAdd);
-    if (tickerEl) {
-      tickerEl.style.display = "flex";
-      const ce = document.getElementById("ct-combo"), se = document.getElementById("ct-sub");
-      if (ce) ce.textContent = `COMBO x${combo}`;
-      if (se) se.textContent = lastReason;
-    }
-  }
-
-  function broadcastPA(stars, customMsg) {
-    ensureUI(); if (!paEl) return;
-    const ch = getActiveChar(), lm = getNearestLandmark();
-    const vType = window.NBUVehicles?.isDriving?.() ? (window.NBUVehicles.getVehicleType?.() || "car") : "foot";
-    const act = vType === "car" ? "开跑车飙车" : (vType === "scooter" ? "骑小电驴狂飙" : (vType === "bike" ? "狂蹬共享单车" : "扛火箭筒整活"));
-    const lines = {
-      2: `【保卫处广播】请正在${lm}${act}的「${ch.name}」同学立刻停止！校门闸机已落杆！`,
-      3: `【保卫处紧急广播】请轰炸${lm}的「${ch.name}」同学速去教务处喝茶，警戒无人机已升空！`,
-      4: `【保卫处全校通告】「${ch.name}」在${lm}已造成 ¥${chaosBill.toLocaleString("en-US")} 财产损失，路障与巡逻车已合围！`,
-      5: `【宁大最高警戒】头号整活王「${ch.name}」已突破五星！请${lm}附近同学保护好早饭并拍抖音！`
-    };
-    paEl.textContent = customMsg || lines[Math.max(2, Math.min(5, stars | 0))] || lines[2];
-    paEl.classList.add("show"); paCooldown = 20;
-    paTimer?.(); paTimer = scope.timeout(() => paEl.classList.remove("show"), 4600);
-  }
-
-  function updateArrestMeter(p) {
-    ensureUI(); if (!arrestEl) return;
-    const v = Math.max(0, Math.min(1, p || 0));
-    arrestEl.style.display = (v > 0.02 && !busted) ? "flex" : "none";
-    const f = document.getElementById("ab-fill"); if (f) f.style.width = `${(v * 100).toFixed(1)}%`;
-  }
-
-  function downloadPoster(info) {
-    const c = document.createElement("canvas"); c.width = 900; c.height = 1120;
-    const g = c.getContext("2d");
-    const bg = g.createLinearGradient(0, 0, 0, 1120); bg.addColorStop(0, "#18182f"); bg.addColorStop(1, "#0b1120");
-    g.fillStyle = bg; g.fillRect(0, 0, 900, 1120);
-    g.fillStyle = "#dc2626"; g.fillRect(0, 0, 900, 148);
-    g.fillStyle = "#fff"; g.font = "900 44px 'Microsoft YaHei',sans-serif"; g.fillText("宁大校园墙 · 紧急快讯", 48, 76);
-    g.font = "700 26px 'Microsoft YaHei',sans-serif"; g.fillStyle = "#fef08a"; g.fillText("被保卫处请去喝茶 · NBU 1:1 开放世界", 48, 122);
-    g.fillStyle = "#fff"; g.font = "900 40px 'Microsoft YaHei',sans-serif"; g.fillText(`头号嫌疑蛙：${info.charName}`, 48, 240);
-    g.fillStyle = "#94a3b8"; g.font = "700 26px 'Microsoft YaHei',sans-serif"; g.fillText(`案发地标：${info.landmark} · 流派：${info.skillName}`, 48, 286);
-    const rows = [["财产损失账单", `¥${info.bill.toLocaleString("en-US")}`], ["最高通缉星级", "★".repeat(info.stars) + "☆".repeat(5 - info.stars)], ["大逃亡存活时长", info.survText], ["最高整活连击", `COMBO x${info.maxCombo}`]];
-    rows.forEach(([k, v], i) => {
-      const rx = 48 + (i % 2) * 415, ry = 360 + Math.floor(i / 2) * 190;
-      g.fillStyle = "rgba(255,255,255,0.08)"; g.fillRect(rx, ry, 385, 155);
-      g.strokeStyle = "#fbbf24"; g.lineWidth = 3; g.strokeRect(rx, ry, 385, 155);
-      g.fillStyle = "#cbd5e1"; g.font = "700 24px 'Microsoft YaHei',sans-serif"; g.fillText(k, rx + 24, ry + 52);
-      g.fillStyle = "#fbbf24"; g.font = "900 40px monospace"; g.fillText(v, rx + 24, ry + 118);
-    });
-    g.fillStyle = "#e2e8f0"; g.font = "700 24px 'Microsoft YaHei',sans-serif";
-    g.fillText("“下次还敢！交完珍珠奶茶保释继续逛宁大！”", 48, 860);
-    g.fillStyle = "#64748b"; g.font = "700 22px monospace"; g.fillText("NINGBO UNIVERSITY 3D OPEN WORLD · #宁大3D #奶蛙一家", 48, 1060);
-    const a = document.createElement("a"); a.download = `nbu_busted_${Date.now()}.png`; a.href = c.toDataURL("image/png"); a.click();
-    showMiniToast("战绩海报已保存为 PNG！");
-  }
-
-  function triggerBusted(wantedInfo) {
-    if (busted) return;
-    busted = true; ensureUI(); updateArrestMeter(0);
-    if (activeChal && activeChal.id === "escape4") finishChallenge(false, "被保卫处请去喝茶了！");
-    window.NBURageCore?.setWheelSlowMo?.(true);
-    window.NBUAudioFX?.playWhistle?.();
-    const ch = getActiveChar(), sk = getActiveSkill(), lm = getNearestLandmark();
-    const sec = Math.max(1, Math.round(chaosTime)), survText = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
-    const info = { charName: ch.name, img: ch.img_path, landmark: lm, skillName: sk.name, bill: chaosBill, stars: Math.max(maxStarsRun, wantedInfo?.stars || 2), survText, maxCombo: Math.max(1, maxCombo) };
-    bustedEl.innerHTML =
-      `<div class="bc-paper"><div class="bc-head"><span>宁大校园墙 · 紧急快讯</span><span style="font-size:12px;color:#fef08a">被保卫处请去喝茶</span></div><div class="bc-body">` +
-      `<div class="bc-mug"><img src="${esc(info.img)}" alt=""><div><div style="font:900 17px/1.2 'Microsoft YaHei'">${esc(info.charName)} ·「${esc(info.landmark)}头号整活王」</div><div style="font-size:12px;color:#cbd5e1;margin-top:4px">流派：${esc(info.skillName)} · ${esc(sk.badge)}</div></div></div>` +
-      `<div class="bc-grid"><div class="bc-stat">宁大财产损失<b>¥${info.bill.toLocaleString("en-US")}</b></div><div class="bc-stat">最高通缉<b>${"★".repeat(info.stars)}${"☆".repeat(5 - info.stars)}</b></div><div class="bc-stat">存活时长<b>${info.survText}</b></div><div class="bc-stat">最高连击<b>COMBO x${info.maxCombo}</b></div></div>` +
-      `<div class="bc-acts"><button type="button" class="bc-btn" id="bc-bail">交奶茶保释重来</button><button type="button" class="bc-btn sec" id="bc-save">保存战绩海报</button></div></div></div>`;
-    bustedEl.classList.add("open");
-    window.NBUKernel?.modal?.push?.({ id: 'busted', blocking: true, dismissible: false });
-    bustedEl.querySelector("#bc-bail").onclick = () => {
-      busted = false; bustedEl.classList.remove("open");
-      window.NBUKernel?.modal?.pop?.('busted');
-      window.NBURageCore?.setWheelSlowMo?.(false);
-      window.NBUWantedProgression?.clearWanted?.();
-      window.exitCampusCar?.(); window.goZone?.(0);
-      chaosBill = dispBill = combo = maxCombo = comboTimer = chaosTime = maxStarsRun = 0;
-      if (tickerEl) tickerEl.style.display = "none";
-      broadcastPA(2, "【保卫处广播】奶茶已签收，同学下次请文明逛校！");
-    };
-    bustedEl.querySelector("#bc-save").onclick = () => {
-      if (window.NBUPhotoShare?.renderChaosCard) {
-        window.NBUPhotoShare.renderChaosCard({
-          stars: info.stars,
-          landmark: info.landmark,
-          headline: `${info.charName}大闹${info.landmark}！损失¥${info.bill.toLocaleString("en-US")}`,
-          subline: `流派·${info.skillName} · 存活 ${info.survText} · 最高连击 x${info.maxCombo}`,
-          bill: info.bill,
-          xp: window.NBUWantedProgression?.getProfile?.()?.xp ?? 0
-        });
-      } else downloadPoster(info);
-    };
-  }
-
-  function ensureChalBeacon(x, z) {
-    if (!window._nbuScene || typeof THREE === "undefined") return;
-    if (!chalBeacon) {
-      chalBeacon = new THREE.Group(); chalBeacon.name = "Arcade_Chal_Beacon";
-      const m = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
-      const cyl = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 2.2, 18, 20, 1, true), m); cyl.position.y = 9; chalBeacon.add(cyl);
-      const rg = new THREE.Mesh(new THREE.RingGeometry(2.8, 3.4, 32), new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false }));
-      rg.rotation.x = -Math.PI * 0.5; rg.position.y = 0.25; chalBeacon.add(rg);
-      window._nbuScene.add(chalBeacon);
-    }
-    const gy = window._nbuGroundY ? window._nbuGroundY(x, z, 0.14) : 0.14;
-    chalBeacon.position.set(x, gy, z); chalBeacon.visible = true;
-  }
-
-  function finishChallenge(win, msg, medal, rewardCash) {
-    if (chalBeacon) chalBeacon.visible = false;
-    const ch = activeChal; activeChal = null;
-    if (chalHudEl) chalHudEl.style.display = "none";
-    if (!ch) return;
-    if (win) {
-      if (rewardCash > 0) window.NBUMissions?.addCash?.(rewardCash);
-      const prev = store.best[ch.id];
-      const rank = { 金牌: 3, 银牌: 2, 铜牌: 1 };
-      if (!prev || (rank[medal] || 0) >= (rank[prev.medal] || 0)) { store.best[ch.id] = { medal, sec: Math.round(ch.elapsed) }; saveStore(); }
-      window.NBUAudioFX?.playLevelUp?.();
-      showMiniToast(`★ 挑战成功「${ch.name}」[${medal}] +$${rewardCash}！${msg}`);
-    } else showMiniToast(`挑战失败「${ch.name}」：${msg}`);
-  }
-
-  function startChallenge(id) {
-    const def = CHALLENGES.find((c) => c.id === id); if (!def) return;
-    closeModal(); window.exitCampusCar?.(); window.standUpFromBench?.();
-    if (window.isInsideBuilding?.()) window.exitBuilding?.(window._nbuPlayerPos);
-    window.setMode?.("walk");
-    activeChal = { id: def.id, name: def.name, left: def.dur, dur: def.dur, elapsed: 0, lms: new Set(), chorus: 0 };
-    if (id === "morning8") {
-      const ride = window.NBUVehicles?.spawnSpecialRide?.("scooter", 566, -160, Math.PI, store.goldRides);
-      if (!ride) { activeChal = null; showMiniToast("附近无安全车位，挑战未开始"); return; }
-      const { x, y, z } = ride.holder.position;
-      const spot = window.NBUCollision.findSafeSpot(x + 1.8, z, y, 0.5, 127, 2);
-      if (!spot.found) { window.NBUVehicles.cancelDrop(ride); activeChal = null; showMiniToast("出发点被占用，请重试"); return; }
-      window._nbuPlayerPos?.set?.(spot.x, window._nbuGroundY?.(spot.x, spot.z, y) ?? y, spot.z);
-      window._nbuWalkYaw = Math.atan2(spot.x - x, spot.z - z);
-      ensureChalBeacon(-373.6, -256.6);
-      showMiniToast("早八冲刺开始！门口有小电驴，85秒飙到曹光彪信息楼！");
-    } else if (id === "escape4") {
-      const gy = window._nbuGroundY ? window._nbuGroundY(0, 12, 0.14) : 0.14;
-      window._nbuPlayerPos?.set?.(0, gy, 12); window._nbuWalkYaw = 0;
-      window.NBUWantedProgression?.clearWanted?.();
-      window.NBUWantedProgression?.reportCrime?.(330, { x: 0, y: gy, z: 12 });
-      showMiniToast("★4 保卫处大逃亡开始！室外存活90秒！");
-    } else if (id === "chorus10") {
-      window.goZone?.(0);
-      showMiniToast("百蛙大合唱开始！跨5大地标按G大笑凑10+合唱！");
-    }
-    ensureUI(); if (chalHudEl) chalHudEl.style.display = "flex";
-  }
-
-  function spawnSquad() {
-    if (!window._nbuScene || !window._nbuPlayerPos) return;
-    squad.forEach((s) => s.grp.parent && s.grp.parent.remove(s.grp)); squad.length = 0;
-    const species = ["founder", "pink", "egg", "dog", "sigma"], pp = window._nbuPlayerPos;
-    species.forEach((sp, i) => {
-      const grp = new THREE.Group(); grp.position.set(pp.x + (i - 2) * 1.4, pp.y, pp.z + 2.5);
-      window._nbuScene.add(grp);
-      const item = { id: sp, grp, hopT: 0, phase: i * 1.1 }; squad.push(item);
-      window._nbuGetNaiTemplate?.(sp)?.then?.((tmpl) => {
-        if (!tmpl || !window._nbuCloneNaiTemplate) return;
-        const cl = window._nbuCloneNaiTemplate(tmpl).scene;
-        const getBox = window._nbuSkinnedBox || ((o) => new THREE.Box3().setFromObject(o));
-        const box = getBox(cl), sz = new THREE.Vector3(), ctr = new THREE.Vector3();
-        box.getSize(sz); cl.scale.setScalar(1.15 / Math.max(0.01, sz.y));
-        const b2 = getBox(cl); b2.getCenter(ctr);
-        cl.position.set(cl.position.x - ctr.x, cl.position.y - b2.min.y, cl.position.z - ctr.z); grp.add(cl);
-      });
-    });
-  }
-
-  function buyItem(id) {
-    const it = SHOP_ITEMS.find((x) => x.id === id); if (!it) return;
-    const ok = window.NBUMissions?.spendCash?.(it.price);
-    if (!ok) { showMiniToast(`现金不足！需要 $${it.price}（整活破坏或做挑战可赚现金）`); return; }
-    if (id === "milktea") { window.NBUWantedProgression?.clearWanted?.(); broadcastPA(2, "【保卫处广播】收到全糖珍珠奶茶，五星通缉已瞬间撤销！"); }
-    else if (id === "squad5") { spawnSquad(); showMiniToast("5只奶蛙跟班小队已就位！按G同步蹦跳大合唱！"); }
-    else if (id === "goldride") {
-      const pp = window._nbuPlayerPos || { x: 0, z: 85 }, yaw = window._nbuWalkYaw || 0;
-      const car = window.NBUVehicles?.spawnSpecialRide?.("car", pp.x - Math.sin(yaw) * 6, pp.z - Math.cos(yaw) * 6, yaw, true);
-      const scooter = car && window.NBUVehicles?.spawnSpecialRide?.("scooter", pp.x - Math.sin(yaw) * 4 + Math.cos(yaw) * 2.4, pp.z - Math.cos(yaw) * 4 - Math.sin(yaw) * 2.4, yaw, true);
-      if (!car || !scooter) {
-        if (car) window.NBUVehicles.cancelDrop(car);
-        window.NBUMissions.addCash(it.price);
-        showMiniToast("空投失败，已退还 " + it.price + " 币"); return;
-      }
-      store.goldRides = true; saveStore();
-      const p = car.holder.position;
-      showMiniToast("黄金载具已空投至附近车道，超跑距你 " + Math.round(Math.hypot(p.x - pp.x, p.z - pp.z)) + " 米");
-    } else if (id === "fireworks60") {
-      fireworksPartyT = 60; window.NBUWeaponWheel?.selectSlot?.(3);
-      showMiniToast("60秒无限烟花狂欢开启！疯狂点击左键放烟花！");
-    }
-    window.NBUAudioFX?.playLevelUp?.(); renderModal();
-  }
-
-  function renderModal() {
-    if (!modalEl) return;
-    const cash = window.NBUMissions?.getCash?.() ?? 0, curSk = getActiveSkill();
-    let body = "";
-    if (modalTab === "shop") {
-      body = SHOP_ITEMS.map((it) => `<div class="am-card"><div><h4>${it.name} <span style="color:#fbbf24">$${it.price}</span></h4><p>${it.desc}</p></div><button class="am-go" data-buy="${it.id}">购买</button></div>`).join("");
-    } else if (modalTab === "chal") {
-      body = CHALLENGES.map((c) => {
-        const b = store.best[c.id], rec = b ? `最佳：${b.medal} (${b.sec}s)` : "未挑战";
-        return `<div class="am-card"><div><h4>${c.name} <span style="color:#38bdf8">${c.dur}s · ${c.reward}</span></h4><p>${c.desc}（金牌:${c.gold} · ${rec}）</p></div><button class="am-go" data-chal="${c.id}">开冲</button></div>`;
-      }).join("");
-    } else {
-      body = Object.values(ARCHETYPES).map((a) => `<div class="am-card" style="border-color:${a.id === curSk.id ? a.color : "rgba(255,255,255,.1)"}"><div><h4 style="color:${a.color}">${a.name} · ${a.badge}${a.id === curSk.id ? " [当前生效]" : ""}</h4><p>${a.desc}</p></div></div>`).join("");
-    }
-    modalEl.innerHTML =
-      `<div class="am-box"><div class="am-head"><span>宁大整活街机 · 黑市与挑战</span><div style="display:flex;align-items:center;gap:10px"><span style="color:#fbbf24;font-family:monospace">$${cash.toLocaleString("en-US")}</span><button class="am-tab" id="am-close">×</button></div></div>` +
-      `<div class="am-tabs"><button class="am-tab${modalTab === "shop" ? " on" : ""}" data-t="shop">黑市小卖部</button><button class="am-tab${modalTab === "chal" ? " on" : ""}" data-t="chal">3大限时挑战</button><button class="am-tab${modalTab === "skills" ? " on" : ""}" data-t="skills">8大奶娃技能</button></div>` +
-      `<div class="am-body">${body}</div></div>`;
-    modalEl.querySelector("#am-close").onclick = closeModal;
-    modalEl.querySelectorAll("[data-t]").forEach((b) => { b.onclick = () => { modalTab = b.dataset.t; renderModal(); }; });
-    modalEl.querySelectorAll("[data-buy]").forEach((b) => { b.onclick = () => buyItem(b.dataset.buy); });
-    modalEl.querySelectorAll("[data-chal]").forEach((b) => { b.onclick = () => startChallenge(b.dataset.chal); });
-  }
-  function openModal(tab) {
-    ensureUI(); if (tab) modalTab = tab; renderModal();
-    if (!modalOpen) window.NBUKernel?.modal?.push?.({ id: 'arcade', onEscape: closeModal });
-    modalOpen = true; modalEl.classList.add('open');
-  }
-  function closeModal() {
-    modalOpen = false; modalEl?.classList.remove('open');
-    window.NBUKernel?.modal?.pop?.('arcade');
-  }
-  function grantMealBuff() { window.NBUMissions?.refillEnergy?.(100, 100); }
-
-  function bindCore() {
-    if (coreBound || !window.NBURageCore?.on) return;
-    coreBound = true;
-    const on = window.NBURageCore.on.bind(window.NBURageCore);
-    on("combat:hit", (p) => {
-      if (p?.weaponId === "water_cannon") {
-        if (!p.hitEntity && !p.hitBuilding) return;
-        const now = performance.now(); if (now - lastWaterChaosMs < 650) return;
-        lastWaterChaosMs = now;
-        addChaos(600, p.hitEntity ? "高压水枪滋人" : "高压水枪冲墙");
-        return;
-      }
-      addChaos(p?.weaponId === "tactical_rpg" ? 28000 : (p?.weaponId === "fireworks_mortar" ? 16000 : 4500), p?.weaponId === "tactical_rpg" ? "火箭弹轰击校园" : "武器命中目标");
-    });
-    on("destruction:stage", (p) => addChaos(p?.stage >= 3 ? 120000 : (p?.stage === 2 ? 48000 : 22000), p?.stage >= 3 ? "建筑轰然坍塌" : "外墙结构破损"));
-    on("emp:pulse", () => addChaos(65000, "全校EMP电磁脉冲"));
-    on("vehicle:drift", () => addChaos(3200, "校园极限漂移"));
-    on("nai:launched", (p) => addChaos(8500, `炸飞${p?.name || "奶蛙"}起飞`));
-    on("campus:reset", () => { chaosBill = dispBill = combo = maxCombo = comboTimer = chaosTime = maxStarsRun = 0; if (tickerEl) tickerEl.style.display = "none"; });
-  }
-
-  function update(simDt, realDt, ctx) {
-    ensureUI(); bindCore();
-    const dt = Math.min(0.05, Math.max(0.001, realDt || 0.016)), pPos = ctx?.playerPos || window._nbuPlayerPos;
-    const wState = window.NBUWantedProgression?.getState?.() || { stars: 0 };
-    if (wState.stars > 0 && !busted) { chaosTime += dt; maxStarsRun = Math.max(maxStarsRun, wState.stars); }
-    if (paCooldown > 0) paCooldown -= dt;
-    if (wState.stars >= 2 && !busted && paCooldown <= 0 && !ctx?.inside) broadcastPA(wState.stars);
-    if (fireworksPartyT > 0) fireworksPartyT = Math.max(0, fireworksPartyT - dt);
-    if (comboTimer > 0) {
-      comboTimer = Math.max(0, comboTimer - dt);
-      const bi = document.getElementById("ct-bar-i"); if (bi) bi.style.width = `${(comboTimer / 5.5) * 100}%`;
-      if (comboTimer <= 0) combo = 0;
-    }
-    if (dispBill < chaosBill) {
-      dispBill = Math.min(chaosBill, dispBill + Math.max(500, (chaosBill - dispBill) * Math.min(1, dt * 10)));
-      const be = document.getElementById("ct-bill"); if (be) be.textContent = `¥${Math.round(dispBill).toLocaleString("en-US")}`;
-    }
-    if (squad.length) {
-      const showSq = !ctx?.inside;
-      for (let i = 0; i < squad.length; i++) squad[i].grp.visible = showSq;
-      if (pPos && showSq) {
-        const yaw = window._nbuWalkYaw || 0;
-        for (let i = 0; i < squad.length; i++) {
-          const s = squad[i], ang = yaw + (i - 2) * 0.55, tx = pPos.x + Math.sin(ang) * 2.8, tz = pPos.z + Math.cos(ang) * 2.8;
-          s.grp.position.x += (tx - s.grp.position.x) * Math.min(1, dt * 4.5);
-          s.grp.position.z += (tz - s.grp.position.z) * Math.min(1, dt * 4.5);
-          const gy = window._nbuGroundY ? window._nbuGroundY(s.grp.position.x, s.grp.position.z, pPos.y) : pPos.y;
-          if (s.hopT > 0) s.hopT = Math.max(0, s.hopT - dt);
-          s.grp.position.y = gy + (s.hopT > 0 ? Math.abs(Math.sin(s.hopT * 14)) * 0.5 : 0);
-          s.grp.rotation.y = Math.atan2(pPos.x - s.grp.position.x, pPos.z - s.grp.position.z);
-        }
-      }
-    }
-    if (activeChal && pPos) {
-      const pausedIndoor = (activeChal.id === "escape4" && !!ctx?.inside) || !!window.NBUPhotoShare?.isOpen?.();
-      if (!pausedIndoor) { activeChal.elapsed += dt; activeChal.left = Math.max(0, activeChal.left - dt); }
-      let progTxt = "";
-      if (activeChal.id === "morning8") {
-        if (activeChal._px !== undefined && Math.hypot(pPos.x - activeChal._px, pPos.z - activeChal._pz) > 45) { finishChallenge(false, "禁止瞬移作弊！"); return; }
-        activeChal._px = pPos.x; activeChal._pz = pPos.z;
-        const d = Math.hypot(pPos.x + 373.6, pPos.z + 256.6);
-        progTxt = `距曹光彪楼 ${Math.round(d)}m`;
-        if (d <= 24) finishChallenge(true, `用时 ${activeChal.elapsed.toFixed(1)}s`, activeChal.elapsed <= 52 ? "金牌" : (activeChal.elapsed <= 70 ? "银牌" : "铜牌"), activeChal.elapsed <= 52 ? 1500 : (activeChal.elapsed <= 70 ? 900 : 500));
-        else if (activeChal.left <= 0) finishChallenge(false, "早八迟到了！");
-      } else if (activeChal.id === "escape4") {
-        progTxt = pausedIndoor ? "室内暂停 · 快回室外！" : `账单 ¥${chaosBill.toLocaleString("en-US")}`;
-        if (!pausedIndoor && activeChal.left <= 0) finishChallenge(true, "成功熬过保卫处合围！", chaosBill >= 200000 ? "金牌" : "银牌", chaosBill >= 200000 ? 2000 : 1200);
-      } else if (activeChal.id === "chorus10") {
-        progTxt = `地标 ${activeChal.lms.size}/5 · 合唱 ${activeChal.chorus}/10`;
-        if (activeChal.lms.size >= 5 && activeChal.chorus >= 10) finishChallenge(true, `用时 ${activeChal.elapsed.toFixed(1)}s`, activeChal.elapsed <= 60 ? "金牌" : (activeChal.elapsed <= 90 ? "银牌" : "铜牌"), activeChal.elapsed <= 60 ? 1800 : 1000);
-        else if (activeChal.left <= 0) finishChallenge(false, "时间到，差一点凑齐百蛙合唱！");
-      }
-      if (activeChal && chalTitleEl && chalTimeEl && chalStatEl) {
-        const tm = `${activeChal.left.toFixed(1)}s`;
-        if (chalTitleEl.textContent !== activeChal.name) chalTitleEl.textContent = activeChal.name;
-        if (chalTimeEl.textContent !== tm) chalTimeEl.textContent = tm;
-        if (chalStatEl.textContent !== progTxt) chalStatEl.textContent = progTxt;
-      }
-    }
-  }
-
-  function onLaughChorus(chorusCount) {
-    squad.forEach((s) => { s.hopT = 1.25; window.NBUAudioFX?.playNaiLaugh?.({ charId: s.id, overlap: true, volume: 0.45 }); });
-    if (activeChal && activeChal.id === "chorus10") {
-      activeChal.lms.add(getNearestLandmark());
-      activeChal.chorus += Math.max(1, chorusCount || 1) + squad.length;
-    }
-  }
-
-  window.NBUArcade = {
-    ARCHETYPES, CHALLENGES, SHOP_ITEMS, getArchetype, getActiveSkill, refreshSkillBadge, syncRadioUI, showMiniToast, grantMealBuff,
-    addChaos, broadcastPA, updateArrestMeter, triggerBusted, isBusted: () => busted,
-    isModalOpen: () => modalOpen,
-    startChallenge, openModal, closeModal, onLaughChorus, update,
-    isFireworksParty: () => fireworksPartyT > 0, hasGoldRides: () => !!store.goldRides, getNearestLandmark,
-    getChaosStats: () => ({ bill: chaosBill, combo, maxCombo, chaosTime })
-  };
-})();
-;
 /* === nbu_photo_share.js === */
 /** 宁波大学 3D 校园 · 1-Tap「我在宁大」明信片工坊、直达链接路由与纯前端 QR 码生成器（零外部 CDN） */
 (function () {
@@ -13815,7 +12294,7 @@
         }
         rec.push({ obj, geo, idx, p, mw, nTri, hit, off: totTri }); totTri += nTri;
       }
-      if (!anyHit) continue;
+      if (!anyHit) { if (!isCap && performance.now() - tSlice > 6) { await new Promise((r) => setTimeout(r, 12)); tSlice = performance.now(); } continue; }
       if (grp.whole && totTri <= 60000) {
         const par = new Int32Array(totTri), vMap = new Map(); for (let t = 0; t < totTri; t++) par[t] = t;
         const find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; }, uni = (x, y) => { const rx = find(x), ry = find(y); if (rx !== ry) par[rx] = ry; };
@@ -13839,7 +12318,7 @@
         }
         if (cloned) { (idx || p).needsUpdate = true; window.NBUCollision?.disableByMesh?.(r.obj); if (hitCount === r.nTri) r.obj.visible = false; }
       }
-      if (!isCap && performance.now() - tSlice > 8) { await new Promise((r) => requestAnimationFrame(r)); tSlice = performance.now(); }
+      if (!isCap && performance.now() - tSlice > 6) { await new Promise((r) => setTimeout(r, 12)); tSlice = performance.now(); }
     }
   }
 
@@ -13956,27 +12435,356 @@
         const pa = a.pos || [0, 0, 0], pb = b.pos || [0, 0, 0];
         return ((pa[0] - camP.x) ** 2 + (pa[2] - camP.z) ** 2) - ((pb[0] - camP.x) ** 2 + (pb[2] - camP.z) ** 2);
       });
-      const isCap = /capture/i.test(window.location.search), narrow = window._nbuIsMobile || (window.innerWidth || 9999) <= 768;
-      const maxConc = isCap ? (narrow ? 3 : 6) : 2, firstMark = Math.min(4, sorted.length);
-      const runPool = async (items, yieldMs) => {
+      const isCap = /capture/i.test(window.location.search), narrow = window._nbuIsMobile || (window.innerWidth || 9999) <= 768, smooth = !isCap && !window._nbuUltraFX;
+      const firstMark = Math.min(4, sorted.length), bgConc = isCap ? (narrow ? 3 : 6) : 2;
+      const idleYield = (ms) => new Promise((r) => setTimeout(r, ms));
+      const runPool = async (items, conc, yieldMs) => {
         let nextIdx = 0;
-        const worker = async () => {
-          while (nextIdx < items.length) {
-            if (await place(items[nextIdx++], campusRoot, originals, state, footprints, pruneZones, hiddenSet).catch(() => false)) count++;
-            if (!isCap && yieldMs > 0) await new Promise((r) => setTimeout(r, yieldMs));
-          }
-        };
-        await Promise.all(Array.from({ length: Math.min(maxConc, items.length) }, worker));
+        const worker = async () => { while (nextIdx < items.length) { if (await place(items[nextIdx++], campusRoot, originals, state, footprints, pruneZones, hiddenSet).catch(() => false)) count++; if (!isCap && yieldMs > 0) await idleYield(yieldMs); } };
+        await Promise.all(Array.from({ length: Math.min(conc, items.length) }, worker));
       };
-      await runPool(sorted.slice(0, firstMark), 8);
+      await runPool(sorted.slice(0, firstMark), 2, 10);
       onFirstBatch?.();
-      await runPool(sorted.slice(firstMark), narrow ? 32 : 22);
+      await runPool(sorted.slice(firstMark), bgConc, narrow ? 42 : (smooth ? 22 : 16));
       clearFootprintTrees(campusRoot, footprints);
       await pruneOverlayTriangles(campusRoot, footprints.concat(pruneZones), isCap);
       disposeHiddenLegacyGeometries(campusRoot, hiddenSet);
     } catch (error) { console.warn("HD manifest unavailable", error); }
     return count;
   };
+})();
+;
+/* === nbu_street_props.js === */
+/**
+ * 宁波大学 3D 校园 · 南门—真诚图书馆中轴建筑街景细化系统
+ * 纯 InstancedMesh 合批：导视灯箱、木条长椅、不锈钢防撞柱、礼仪花箱、停放校园单车排、分类垃圾箱
+ */
+(function () {
+  if (window.NBUStreetProps) return;
+  let root = null;
+
+  function gY(x, z) {
+    return typeof window._nbuGroundY === "function" ? window._nbuGroundY(x, z, 0) : 0;
+  }
+
+  function makeTotemTex() {
+    const c = document.createElement("canvas");
+    c.width = 512; c.height = 1024;
+    const ctx = c.getContext("2d");
+    const bg = ctx.createLinearGradient(0, 0, 0, 1024);
+    bg.addColorStop(0, "#1e293b"); bg.addColorStop(0.28, "#1e293b");
+    bg.addColorStop(0.281, "#faf8f4"); bg.addColorStop(1, "#f1ede6");
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, 512, 1024);
+
+    // Header band
+    ctx.fillStyle = "#f43f5e"; ctx.fillRect(0, 0, 512, 18);
+    ctx.fillStyle = "#ffffff"; ctx.font = "900 44px 'Microsoft YaHei',sans-serif";
+    ctx.fillText("宁波大学", 42, 118);
+    ctx.fillStyle = "#cbd5e1"; ctx.font = "700 22px 'Segoe UI',sans-serif";
+    ctx.fillText("NINGBO UNIVERSITY", 42, 162);
+    ctx.fillStyle = "#f43f5e"; ctx.fillRect(42, 198, 96, 6);
+    ctx.fillStyle = "#e2e8f0"; ctx.font = "600 24px 'Microsoft YaHei',sans-serif";
+    ctx.fillText("校园步行导视 · CAMPUS GUIDE", 42, 246);
+
+    // Directional items
+    const items = [
+      ["↑", "真诚图书馆", "Zhencheng Library · 90m"],
+      ["↖", "黄庆苗楼", "Huangqingmiao Hall · 55m"],
+      ["↑", "校史馆 / 钟楼", "NBU Museum · 420m"],
+      ["↗", "东区体育场", "East Stadium · 360m"],
+      ["→", "甬江餐厅", "Yongjiang Canteen · 280m"]
+    ];
+    let y = 370;
+    items.forEach(([arr, zh, en]) => {
+      ctx.fillStyle = "#f43f5e"; ctx.font = "900 42px 'Segoe UI',sans-serif";
+      ctx.fillText(arr, 42, y);
+      ctx.fillStyle = "#0f172a"; ctx.font = "800 34px 'Microsoft YaHei',sans-serif";
+      ctx.fillText(zh, 104, y - 4);
+      ctx.fillStyle = "#64748b"; ctx.font = "600 18px 'Segoe UI',sans-serif";
+      ctx.fillText(en, 104, y + 26);
+      ctx.fillStyle = "#e2e8f0"; ctx.fillRect(42, y + 48, 428, 2);
+      y += 112;
+    });
+
+    ctx.fillStyle = "#0f172a"; ctx.fillRect(0, 950, 512, 74);
+    ctx.fillStyle = "#94a3b8"; ctx.font = "700 20px 'Segoe UI',sans-serif";
+    ctx.fillText("实事求是 · 经世致用", 42, 994);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  function addInstanced(parent, geo, mat, transforms, castShadow) {
+    if (!transforms.length) return null;
+    const im = new THREE.InstancedMesh(geo, mat, transforms.length);
+    im.castShadow = !!castShadow;
+    im.receiveShadow = true;
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), e = new THREE.Euler();
+    for (let i = 0; i < transforms.length; i++) {
+      const t = transforms[i];
+      p.set(t[0], t[1], t[2]);
+      e.set(t[3] || 0, t[4] || 0, t[5] || 0);
+      q.setFromEuler(e);
+      s.set(t[6] || 1, t[7] || 1, t[8] || 1);
+      m4.compose(p, q, s);
+      im.setMatrixAt(i, m4);
+    }
+    im.instanceMatrix.needsUpdate = true;
+    im.matrixAutoUpdate = false;
+    parent.add(im);
+    return im;
+  }
+
+  function buildBollards(parent, steelMat, glowMat) {
+    const pts = [];
+    // South Plaza + Sincere Library + 5 Campus Hubs bollards
+    for (let x = -22; x <= -11; x += 2.75) pts.push([x, 38.6]);
+    for (let x = 11; x <= 22; x += 2.75) pts.push([x, 38.6]);
+    for (let x = -8; x <= 8; x += 4.0) pts.push([x, -10.5]);
+    for (let x = -268; x <= -242; x += 5.2) pts.push([x, 2.5]);
+    for (let x = -380; x <= -352; x += 5.6) pts.push([x, -592.0]);
+    for (let x = -118; x <= -94; x += 4.8) pts.push([x, -428.0]);
+    for (let z = -645; z <= -625; z += 5.0) if (z !== -635) pts.push([-4.0, z]);
+    for (let x = 186; x <= 206; x += 5.0) pts.push([x, -362.0]);
+
+    const bodyT = [], ringT = [], col = window.NBUCollision;
+    for (let i = 0; i < pts.length; i++) {
+      const [x, z] = pts[i], y = gY(x, z);
+      bodyT.push([x, y + 0.44, z, 0, 0, 0, 1, 1, 1]);
+      ringT.push([x, y + 0.78, z, 0, 0, 0, 1, 1, 1]);
+      col?.registerCylinder?.("sp_bollard_" + i, x, z, 0.15, y, y + 0.95, col.LAYER.PROP);
+    }
+    addInstanced(parent, new THREE.CylinderGeometry(0.085, 0.10, 0.88, 10), steelMat, bodyT, true);
+    addInstanced(parent, new THREE.CylinderGeometry(0.092, 0.092, 0.06, 10), glowMat, ringT, false);
+  }
+
+  function buildWayfindingTotems(parent, darkSteelMat) {
+    const locs = [
+      [-15.5, 42.5, 0.25], [15.8, 42.5, -0.25],
+      [-12.2, -13.5, 0.15], [18.5, -13.5, -0.18],
+      [-239.0, 2.0, -0.22], [-350.0, -592.0, -0.15],
+      [-92.0, -428.0, -0.20], [-4.0, -635.0, Math.PI * 0.5],
+      [208.0, -362.0, -0.25]
+    ];
+    const panelTex = makeTotemTex();
+    const faceMat = new THREE.MeshStandardMaterial({
+      map: panelTex, emissiveMap: panelTex, emissive: new THREE.Color(0xfff4e0),
+      emissiveIntensity: 0.18, roughness: 0.32, metalness: 0.06
+    });
+    const frameT = [], faceT = [], capT = [], col = window.NBUCollision;
+    for (let i = 0; i < locs.length; i++) {
+      const [x, z, ry] = locs[i], y = gY(x, z);
+      frameT.push([x, y + 1.45, z, 0, ry, 0, 1, 1, 1]);
+      capT.push([x, y + 2.94, z, 0, ry, 0, 1, 1, 1]);
+      const ox = Math.sin(ry) * 0.105, oz = Math.cos(ry) * 0.105;
+      faceT.push([x + ox, y + 1.50, z + oz, 0, ry, 0, 1, 1, 1]);
+      faceT.push([x - ox, y + 1.50, z - oz, 0, ry + Math.PI, 0, 1, 1, 1]);
+      col?.registerOBB?.("sp_totem_" + i, x, z, 0.54, 0.18, ry, y, y + 3.0, col.LAYER.PROP);
+    }
+    addInstanced(parent, new THREE.BoxGeometry(0.96, 2.90, 0.20), darkSteelMat, frameT, true);
+    addInstanced(parent, new THREE.BoxGeometry(1.04, 0.08, 0.26), darkSteelMat, capT, true);
+    addInstanced(parent, new THREE.PlaneGeometry(0.86, 2.55), faceMat, faceT, false);
+  }
+
+  function buildBenchesAndBins(parent, woodMat, darkSteelMat, accentMat) {
+    const benches = [
+      [-23.5, 50.0, Math.PI * 0.5], [-23.5, 56.5, Math.PI * 0.5],
+      [23.5, 50.0, -Math.PI * 0.5], [23.5, 56.5, -Math.PI * 0.5],
+      [-15.5, -18.5, Math.PI * 0.5], [-15.5, -26.0, Math.PI * 0.5],
+      [22.5, -18.5, -Math.PI * 0.5], [22.5, -26.0, -Math.PI * 0.5],
+      [-270.0, -2.0, 0], [-240.0, -2.0, 0],
+      [-382.0, -594.0, 0], [-350.0, -594.0, 0],
+      [-119.0, -430.0, 0], [-93.0, -430.0, 0],
+      [-6.0, -640.0, Math.PI * 0.5], [-6.0, -630.0, Math.PI * 0.5],
+      [186.0, -365.0, 0], [206.0, -365.0, 0]
+    ];
+    const seatT = [], backT = [], legT = [], binT = [], lidT = [], col = window.NBUCollision;
+    for (let i = 0; i < benches.length; i++) {
+      const [x, z, ry] = benches[i], y = gY(x, z);
+      const ca = Math.cos(ry), sa = Math.sin(ry);
+      seatT.push([x, y + 0.46, z, 0, ry, 0, 1, 1, 1]);
+      backT.push([x - sa * 0.22, y + 0.78, z - ca * 0.22, -0.18, ry, 0, 1, 1, 1]);
+      col?.registerOBB?.("sp_bench_" + i, x, z, 0.96, 0.34, ry, y, y + 0.95, col.LAYER.PROP);
+      for (const s of [-0.72, 0.72]) {
+        legT.push([x + ca * s, y + 0.24, z - sa * s, 0, ry, 0, 1, 1, 1]);
+      }
+      if (i % 2 === 0) {
+        const bx = x + ca * 1.45, bz = z - sa * 1.45, by = gY(bx, bz);
+        binT.push([bx, by + 0.42, bz, 0, ry, 0, 1, 1, 1]);
+        lidT.push([bx, by + 0.86, bz, 0, ry, 0, 1, 1, 1]);
+        col?.registerCylinder?.("sp_bin_" + i, bx, bz, 0.34, by, by + 0.92, col.LAYER.PROP);
+      }
+    }
+    addInstanced(parent, new THREE.BoxGeometry(1.85, 0.08, 0.48), woodMat, seatT, true);
+    addInstanced(parent, new THREE.BoxGeometry(1.85, 0.36, 0.07), woodMat, backT, true);
+    addInstanced(parent, new THREE.BoxGeometry(0.08, 0.46, 0.44), darkSteelMat, legT, true);
+    addInstanced(parent, new THREE.BoxGeometry(0.56, 0.84, 0.34), darkSteelMat, binT, true);
+    addInstanced(parent, new THREE.BoxGeometry(0.60, 0.06, 0.38), accentMat, lidT, false);
+  }
+
+  function buildPlanters(parent, stoneMat, shrubMat, bloomMat) {
+    const locs = [
+      [-26.5, 42.5, 0], [26.5, 42.5, 0], [-26.5, 62.5, 0], [26.5, 62.5, 0],
+      [-14.5, -11.5, 0], [20.5, -11.5, 0], [21.0, -34.0, 0], [40.5, -34.0, 0],
+      [-266.0, 1.5, 0], [-244.0, 1.5, 0], [-378.0, -593.0, 0], [-354.0, -593.0, 0],
+      [-116.0, -429.0, 0], [-96.0, -429.0, 0], [188.0, -363.0, 0], [204.0, -363.0, 0]
+    ];
+    const boxT = [], trimT = [], bushT = [], flowerT = [], col = window.NBUCollision;
+    for (let i = 0; i < locs.length; i++) {
+      const [x, z, ry] = locs[i], y = gY(x, z);
+      boxT.push([x, y + 0.32, z, 0, ry, 0, 1, 1, 1]);
+      trimT.push([x, y + 0.66, z, 0, ry, 0, 1, 1, 1]);
+      col?.registerOBB?.("sp_planter_" + i, x, z, 1.24, 0.60, ry, y, y + 1.35, col.LAYER.PROP);
+      for (const ox of [-0.65, 0, 0.65]) {
+        bushT.push([x + ox, y + 0.88, z, 0, ox * 2, 0, 1.0, 0.78 + Math.abs(ox) * 0.15, 0.92]);
+      }
+      flowerT.push([x - 0.32, y + 1.18, z + 0.16, 0, 0, 0, 1, 1, 1]);
+      flowerT.push([x + 0.35, y + 1.14, z - 0.14, 0, 0, 0, 0.85, 0.85, 0.85]);
+    }
+    addInstanced(parent, new THREE.BoxGeometry(2.30, 0.64, 1.05), stoneMat, boxT, true);
+    addInstanced(parent, new THREE.BoxGeometry(2.42, 0.08, 1.15), stoneMat, trimT, true);
+    addInstanced(parent, new THREE.DodecahedronGeometry(0.46, 1), shrubMat, bushT, true);
+    addInstanced(parent, new THREE.DodecahedronGeometry(0.16, 0), bloomMat, flowerT, false);
+  }
+
+  function buildBikeRackRow(parent, darkSteelMat) {
+    const bays = [
+      { x0: 26.5, z0: 47.0, dx: 0, dz: 1.38, n: 6, ry: -Math.PI * 0.5 },
+      { x0: -17.5, z0: -32.0, dx: 0, dz: -1.38, n: 6, ry: Math.PI * 0.5 },
+      { x0: -234.0, z0: 4.0, dx: 1.38, dz: 0, n: 5, ry: 0 },
+      { x0: -346.0, z0: -590.0, dx: 1.38, dz: 0, n: 5, ry: 0 },
+      { x0: 210.0, z0: -360.0, dx: 0, dz: -1.38, n: 5, ry: -Math.PI * 0.5 }
+    ];
+    const frameColors = [0x0ea5e9, 0xf43f5e, 0xf59e0b, 0x10b981];
+    const wheelT = [], barT = [], stemT = [], framesByCol = frameColors.map(() => []), col = window.NBUCollision;
+    for (let bi = 0; bi < bays.length; bi++) {
+      const bay = bays[bi];
+      const cx = bay.x0 + bay.dx * (bay.n - 1) * 0.5, cz = bay.z0 + bay.dz * (bay.n - 1) * 0.5, cy = gY(cx, cz);
+      const spanX = Math.abs(bay.dx * (bay.n - 1)) * 0.5 + 0.85, spanZ = Math.abs(bay.dz * (bay.n - 1)) * 0.5 + 0.85;
+      col?.registerAABB?.("sp_bikerack_" + bi, cx - spanX, cx + spanX, cz - spanZ, cz + spanZ, cy, cy + 1.1, col.LAYER.PROP);
+      for (let i = 0; i < bay.n; i++) {
+        const x = bay.x0 + bay.dx * i, z = bay.z0 + bay.dz * i, y = gY(x, z);
+        const ry = bay.ry + ((i % 3) - 1) * 0.05;
+        const ca = Math.cos(ry), sa = Math.sin(ry);
+        wheelT.push([x + ca * 0.50, y + 0.33, z - sa * 0.50, 0, ry, 0, 1, 1, 1]);
+        wheelT.push([x - ca * 0.50, y + 0.33, z + sa * 0.50, 0, ry, 0, 1, 1, 1]);
+        framesByCol[i % frameColors.length].push([x, y + 0.62, z, 0, ry, 0, 1, 1, 1]);
+        stemT.push([x + ca * 0.44, y + 0.76, z - sa * 0.44, 0, ry, 0, 1, 1, 1]);
+        barT.push([x + ca * 0.44, y + 0.90, z - sa * 0.44, 0, ry, 0, 1, 1, 1]);
+      }
+    }
+    const wheelGeo = new THREE.TorusGeometry(0.31, 0.045, 7, 14);
+    addInstanced(parent, wheelGeo, darkSteelMat, wheelT, true);
+    addInstanced(parent, new THREE.CylinderGeometry(0.028, 0.032, 0.32, 8), darkSteelMat, stemT, false);
+    addInstanced(parent, new THREE.BoxGeometry(0.08, 0.08, 0.54), darkSteelMat, barT, false);
+    const frameGeo = new THREE.BoxGeometry(1.04, 0.10, 0.08);
+    framesByCol.forEach((arr, idx) => {
+      const fm = new THREE.MeshStandardMaterial({ color: frameColors[idx], roughness: 0.34, metalness: 0.55 });
+      addInstanced(parent, frameGeo, fm, arr, true);
+    });
+  }
+
+  function makeDormPlaqueTex(title, region) {
+    const c = document.createElement("canvas");
+    c.width = 384; c.height = 132;
+    const ctx = c.getContext("2d");
+    const regName = { main: "本部主区", west: "西校区", north: "北校区", east: "东校区" }[region] || "宁波大学";
+    ctx.fillStyle = "#162032"; ctx.beginPath(); ctx.roundRect(6, 6, 372, 120, 16); ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.22)"; ctx.lineWidth = 3; ctx.stroke();
+    ctx.fillStyle = document.documentElement.dataset.theme === "cozy" ? "#10b981" : "#f43f5e";
+    ctx.beginPath(); ctx.roundRect(18, 22, 9, 88, 5); ctx.fill();
+    ctx.fillStyle = "#ffffff"; ctx.font = "900 38px 'PingFang SC','Microsoft YaHei',sans-serif";
+    ctx.fillText(title, 40, 70);
+    ctx.fillStyle = "#cbd5e1"; ctx.font = "700 18px 'PingFang SC','Microsoft YaHei',sans-serif";
+    ctx.fillText(`${regName} · 学生宿舍`, 40, 104);
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding; tex.anisotropy = 2;
+    return tex;
+  }
+
+  function buildDormSigns(parent, darkSteelMat) {
+    const dorms = (window.NBUWorld?.zones?.() || []).filter((z) => z.isDorm);
+    if (!dorms.length) return;
+    const poleGeo = new THREE.CylinderGeometry(0.06, 0.075, 2.75, 8);
+    const frameGeo = new THREE.BoxGeometry(2.38, 0.86, 0.12);
+    const faceGeo = new THREE.PlaneGeometry(2.26, 0.78);
+    const poleT = [], frameT = [], col = window.NBUCollision;
+    dorms.forEach((d, di) => {
+      const tx = d.target[0], tz = d.target[2], wx = d.walkPos[0], wz = d.walkPos[2];
+      const ang = Math.atan2(wx - tx, wz - tz);
+      const sx = wx - Math.sin(ang) * 3.2, sz = wz - Math.cos(ang) * 3.2, sy = gY(sx, sz);
+      poleT.push([sx - Math.cos(ang) * 0.85, sy + 1.38, sz + Math.sin(ang) * 0.85, 0, ang, 0, 1, 1, 1]);
+      poleT.push([sx + Math.cos(ang) * 0.85, sy + 1.38, sz - Math.sin(ang) * 0.85, 0, ang, 0, 1, 1, 1]);
+      frameT.push([sx, sy + 2.35, sz, 0, ang, 0, 1, 1, 1]);
+      col?.registerOBB?.("sp_dormsign_" + di, sx, sz, 1.18, 0.18, ang, sy, sy + 2.8, col.LAYER.PROP);
+    });
+    addInstanced(parent, poleGeo, darkSteelMat, poleT, true);
+    addInstanced(parent, frameGeo, darkSteelMat, frameT, true);
+    let idx = 0;
+    const mountChunk = () => {
+      if (!root) return;
+      for (let end = Math.min(dorms.length, idx + 5); idx < end; idx++) {
+        const d = dorms[idx], tx = d.target[0], tz = d.target[2], wx = d.walkPos[0], wz = d.walkPos[2];
+        const ang = Math.atan2(wx - tx, wz - tz), sx = wx - Math.sin(ang) * 3.2, sz = wz - Math.cos(ang) * 3.2, sy = gY(sx, sz);
+        const tex = makeDormPlaqueTex(d.name, d.region);
+        const mat = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: new THREE.Color(0xffffff), emissiveIntensity: 0.28, roughness: 0.32, metalness: 0.08 });
+        const f1 = new THREE.Mesh(faceGeo, mat);
+        f1.position.set(sx + Math.sin(ang) * 0.068, sy + 2.35, sz + Math.cos(ang) * 0.068); f1.rotation.y = ang; parent.add(f1);
+        const f2 = new THREE.Mesh(faceGeo, mat);
+        f2.position.set(sx - Math.sin(ang) * 0.068, sy + 2.35, sz - Math.cos(ang) * 0.068); f2.rotation.y = ang + Math.PI; parent.add(f2);
+        const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+        sp.position.set(tx, gY(tx, tz) + 21.5, tz); sp.scale.set(9.2, 3.1, 1); parent.add(sp);
+      }
+      if (idx < dorms.length) setTimeout(mountChunk, 36);
+    };
+    setTimeout(mountChunk, 120);
+  }
+
+  function mount(scene) {
+    if (!scene || root) return root;
+    root = new THREE.Group();
+    root.name = "NBU_StreetProps_Axis";
+
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.28, metalness: 0.82 });
+    const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x262c36, roughness: 0.44, metalness: 0.68 });
+    const glowMat = new THREE.MeshStandardMaterial({ color: 0xfff7ed, emissive: 0xffd580, emissiveIntensity: 0.85, roughness: 0.2 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x9a6338, roughness: 0.78, metalness: 0.02 });
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0xcfc8bc, roughness: 0.86, metalness: 0.02 });
+    const shrubMat = new THREE.MeshStandardMaterial({ color: 0x3b6b2f, roughness: 0.92, metalness: 0.0 });
+    const bloomMat = new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.72, metalness: 0.0 });
+    const accentMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.45, metalness: 0.35 });
+
+    buildBollards(root, steelMat, glowMat);
+    buildWayfindingTotems(root, darkSteelMat);
+    buildBenchesAndBins(root, woodMat, darkSteelMat, accentMat);
+    buildPlanters(root, stoneMat, shrubMat, bloomMat);
+    buildBikeRackRow(root, darkSteelMat);
+    buildDormSigns(root, darkSteelMat);
+
+    scene.add(root);
+    return root;
+  }
+
+  function dispose() {
+    if (!root) return;
+    const geos = new Set(), mats = new Set();
+    root.traverse((o) => {
+      if (o.geometry) geos.add(o.geometry);
+      const ms = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+      ms.forEach((m) => mats.add(m));
+    });
+    geos.forEach((g) => g.dispose?.());
+    mats.forEach((m) => { m.map?.dispose?.(); m.emissiveMap?.dispose?.(); m.dispose?.(); });
+    root.parent?.remove(root);
+    root = null;
+  }
+
+  window.NBUStreetProps = { mount, dispose };
+  window.addEventListener("nbu:ready", () => {
+    setTimeout(() => { if (window._nbuScene) mount(window._nbuScene); }, 420);
+  }, { once: true });
 })();
 ;
 /* === nbu_scene_batcher.js === */
@@ -14266,6 +13074,7 @@
 
   function runEarly(campusRoot, opts) {
     if (!campusRoot || campusRoot.userData._nbuBatched || campusRoot.userData._nbuEarlyBatched) return 0;
+    restoreAll();
     const refs = new Map();
     const saved = batchLegacyStatic(campusRoot, opts, refs, true);
     if (refs.size) opts?.rebindGrids?.(refs);
@@ -14278,8 +13087,9 @@
     "NBU_StreetProps_Axis", "NBU_Metro_And_Street_Infra", "NBU_Vehicle_FX"]);
   const VEHICLE = /(?:^|[_ -])(?:npc|traffic)?(?:car|vehicle|shuttle|bus|taxi|truck|van|scooter|bike|traffic)(?:group|holder)?(?:$|[\d_ -])/i;
   const INTERIOR = /interior/i, HD_NODE = /^(?:HD_|NBU_Batch_(?:HD|Stair)_)/i;
-  const hidden = [], lastEye = new THREE.Vector3();
-  let hiddenCount = 0, ticks = 0, lastScene = null, low = false;
+  const hidden = [], shadowMuted = [], lastEye = new THREE.Vector3();
+  const LOW_PRI_SHADOW = /^(?:NBU_Batch_(?:Leg|Stair|Tree|Fac|Liv|Met|Ax|Shop)_|OSM_Merged_)/i;
+  let hiddenCount = 0, mutedCount = 0, ticks = 0, lastScene = null, low = false, lastSmooth = false;
 
   function countMeshes(o, limit) {
     let count = o.isMesh ? 1 : 0;
@@ -14308,7 +13118,8 @@
     for (let i = 0; i < root.children.length; i++) {
       const o = root.children[i];
       if (!o.visible || o === active || o.userData._keepVis) continue;
-      if (o.isInstancedMesh && o.boundingBox && !o.boundingBox.isEmpty()) {
+      if (o.isInstancedMesh) {
+        if (!o.boundingBox || o.boundingBox.isEmpty()) continue;
         o.updateWorldMatrix(false, false);
         _b.copy(o.boundingBox).applyMatrix4(o.matrixWorld);
         _b.clampPoint(p, _v);
@@ -14319,30 +13130,55 @@
     }
   }
 
-  function cullBuildings(root, p) {
+  function muteShadow(m) {
+    if (!m.castShadow) return;
+    m.userData._nbuCastMuted = true;
+    m.castShadow = false;
+    shadowMuted[mutedCount++] = m;
+  }
+
+  function restoreShadows() {
+    for (let i = 0; i < mutedCount; i++) {
+      const m = shadowMuted[i];
+      if (m && m.userData._nbuCastMuted) { m.userData._nbuCastMuted = false; m.castShadow = true; }
+      shadowMuted[i] = null;
+    }
+    mutedCount = 0;
+  }
+
+  function cullBuildings(root, p, distCap, smooth) {
     root.updateWorldMatrix(true, false);
+    const shR2 = 125 * 125;
     for (let i = 0; i < root.children.length; i++) {
       const o = root.children[i], data = o.userData;
-      if (!o.visible || data._keepVis || !HD_NODE.test(o.name)) continue;
-      if (data._nbuDistLimit2 === undefined) {
+      if (!o.visible || data._keepVis) continue;
+      if (smooth && o.isMesh && o.castShadow && LOW_PRI_SHADOW.test(o.name)) { muteShadow(o); }
+      if (!HD_NODE.test(o.name)) continue;
+      if (data._nbuDistRad === undefined) {
         _b.setFromObject(o);
         if (_b.isEmpty()) {
           _v.setFromMatrixPosition(o.matrixWorld);
-          hideFar(o, p, _v.x, _v.z, 480 * 480);
-          continue;
+          data._nbuDistX = _v.x; data._nbuDistZ = _v.z; data._nbuDistRad = 0;
+        } else {
+          _b.getCenter(_ctr); _b.getSize(_sz);
+          data._nbuDistX = _ctr.x; data._nbuDistZ = _ctr.z;
+          data._nbuDistRad = 0.5 * Math.sqrt(_sz.x * _sz.x + _sz.z * _sz.z);
         }
-        _b.getCenter(_ctr); _b.getSize(_sz);
-        data._nbuDistX = _ctr.x; data._nbuDistZ = _ctr.z;
-        data._nbuDistLimit2 = (480 + 0.5 * Math.sqrt(_sz.x * _sz.x + _sz.z * _sz.z)) ** 2;
       }
-      hideFar(o, p, data._nbuDistX, data._nbuDistZ, data._nbuDistLimit2);
+      const dx = data._nbuDistX - p.x, dz = data._nbuDistZ - p.z, d2 = dx * dx + dz * dz;
+      if (low && d2 > (distCap + data._nbuDistRad) ** 2) { hideFar(o, p, data._nbuDistX, data._nbuDistZ, 0); continue; }
+      if (smooth && d2 > (125 + data._nbuDistRad) ** 2) {
+        if (o.isMesh) muteShadow(o);
+        else o.traverse((m) => { if (m.isMesh && m.castShadow) muteShadow(m); });
+      }
     }
   }
 
   function cullByDistance(scene, cam, inside) {
-    const p = cam.position, bypass = inside || window._nbuIsCaptureRun || p.y > 72;
+    const p = cam.position, smooth = !window._nbuUltraFX && !window._nbuIsCaptureRun;
+    const bypass = inside || window._nbuIsCaptureRun || p.y > 72;
     const active = window.NBUVehicles?.getActiveVehicle?.()?.holder;
-    const refresh = bypass || scene !== lastScene || low !== (p.y < 34) ||
+    const refresh = bypass || scene !== lastScene || low !== (p.y < 34) || smooth !== lastSmooth ||
       ++ticks >= 10 || lastEye.distanceToSquared(p) > 36;
     // Traffic and life updates can write visible every frame. Reapply only our own hides between scans.
     for (let i = 0; i < hiddenCount; i++) {
@@ -14352,25 +13188,30 @@
       if (refresh) hidden[i] = null;
     }
     if (!refresh) return;
+    restoreShadows();
     hiddenCount = ticks = 0;
     lastScene = bypass ? null : scene;
+    lastSmooth = smooth;
     if (bypass) return;
     lastEye.copy(p); low = p.y < 34;
+    const lifeR = smooth ? 155 : 240, propR = smooth ? 190 : 270, vehR = smooth ? 130 : 220, bldgR = smooth ? 340 : 480;
     for (let i = 0; i < scene.children.length; i++) {
       const o = scene.children[i], name = o.name, data = o.userData;
       if (o === active || data._keepVis) continue;
-      if (name === "Campus_Life_3D") cullProps(o, p, active, 240 * 240);
-      else if (name === "External_Hero_Props_3D") cullProps(o, p, active, 270 * 270);
-      else if (name === "NBU_Campus_Root") { if (low) cullBuildings(o, p); }
+      if (name === "Campus_Life_3D") { cullProps(o, p, active, lifeR * lifeR); if (smooth) o.traverse((m) => { if (m.isMesh && m.castShadow) muteShadow(m); }); }
+      else if (name === "External_Hero_Props_3D") cullProps(o, p, active, propR * propR);
+      else if (name === "NBU_StreetProps_Axis" || name === "NBU_Campus_Shops_3D") cullProps(o, p, active, 185 * 185);
+      else if (name === "NBU_Campus_Root") cullBuildings(o, p, bldgR, smooth);
       else if (o.visible && o.isGroup && !PROTECTED.has(name) && !data.interior && !data.isInterior &&
         !INTERIOR.test(name) && (!name || VEHICLE.test(name)) && countMeshes(o, 10) >= 10) {
-        hideFar(o, p, o.position.x, o.position.z, 220 * 220);
+        hideFar(o, p, o.position.x, o.position.z, vehR * vehR);
       }
     }
   }
 
   function restoreAll() {
     for (let i = 0; i < hiddenCount; i++) { if (hidden[i]) { restore(hidden[i]); hidden[i] = null; } }
+    restoreShadows();
     hiddenCount = ticks = 0; lastScene = null;
   }
 
@@ -14382,6 +13223,7 @@
       const isCap = /capture/i.test(window.location.search);
       const rebindMap = new Map(), sc = opts && opts.scene;
       const finish = () => {
+        restoreAll();
         if (rebindMap.size && opts && typeof opts.rebindGrids === "function") opts.rebindGrids(rebindMap);
         if (sc) {
           batchFrozenGroup(sc.getObjectByName("NBU_Real_Photo_Facades"), "Fac");
@@ -14389,22 +13231,24 @@
           batchFrozenGroup(sc.getObjectByName("NBU_Metro_And_Street_Infra"), "Met");
         }
         campusRoot.updateMatrixWorld(true);
+        ticks = 10; lastScene = null;
       };
       if (isCap) {
-        batchInstTrees(campusRoot); batchHDBuildings(campusRoot, rebindMap); batchLegacyStatic(campusRoot, opts, rebindMap); finish();
+        restoreAll(); batchInstTrees(campusRoot); batchHDBuildings(campusRoot, rebindMap); batchLegacyStatic(campusRoot, opts, rebindMap); finish();
         return { batched: true };
       }
-      // Time-slice across 4 frames to prevent a single 500ms+ post-load main-thread freeze
-      requestAnimationFrame(() => {
-        batchInstTrees(campusRoot);
-        requestAnimationFrame(() => {
-          batchHDBuildings(campusRoot, rebindMap);
-          requestAnimationFrame(() => {
-            batchLegacyStatic(campusRoot, opts, rebindMap);
-            requestAnimationFrame(finish);
-          });
-        });
-      });
+      // Time-slice across idle gaps to prevent any post-load main-thread freeze
+      const step = (fn, ms) => setTimeout(() => requestAnimationFrame(fn), ms);
+      step(() => {
+        restoreAll(); batchInstTrees(campusRoot);
+        step(() => {
+          restoreAll(); batchHDBuildings(campusRoot, rebindMap);
+          step(() => {
+            restoreAll(); batchLegacyStatic(campusRoot, opts, rebindMap);
+            step(finish, 60);
+          }, 60);
+        }, 60);
+      }, 60);
       return { batched: "sliced" };
     }
   };
@@ -15120,11 +13964,11 @@ class SpatialGrid2D {
   add(e, minX, maxX, minZ, maxZ) { e.minX = minX; e.maxX = maxX; e.minZ = minZ; e.maxZ = maxZ; e._q = 0; for (let x = Math.floor(minX * this.inv), x1 = Math.floor(maxX * this.inv); x <= x1; x++) for (let z = Math.floor(minZ * this.inv), z1 = Math.floor(maxZ * this.inv); z <= z1; z++) { const k = (x + 2048) * 4096 + (z + 2048); let a = this.cells.get(k); if (!a) this.cells.set(k, a = []); a.push(e); } }
   query(minX, maxX, minZ, maxZ, out = []) { out.length = 0; if (!this.cells.size) return out; const q = ++this._q; for (let x = Math.floor(minX * this.inv), x1 = Math.floor(maxX * this.inv); x <= x1; x++) for (let z = Math.floor(minZ * this.inv), z1 = Math.floor(maxZ * this.inv); z <= z1; z++) { const a = this.cells.get((x + 2048) * 4096 + (z + 2048)); if (!a) continue; for (let i = 0; i < a.length; i++) { const e = a[i]; if (e._q !== q) { e._q = q; if (maxX >= e.minX && minX <= e.maxX && maxZ >= e.minZ && minZ <= e.maxZ) out.push(e); } } } return out; }
 }
-const $ = (id) => document.getElementById(id), wrap = $("canvas-wrap"), scene = new THREE.Scene(), isCaptureRun = /capture/i.test(window.location.search), isMobile = /Android|iPhone|iPad|iPod|Mobile|MicroMessenger/i.test(navigator.userAgent || "") || (Math.min(window.innerWidth || 9999, window.innerHeight || 9999) <= 768 && "ontouchstart" in window), DAY_BG = new THREE.Color(0x2472d4), NIGHT_BG = new THREE.Color(0x050b18), COL_BULB = new THREE.Color(0xffc966), COL_PROJ = new THREE.Color(0xfff4d6);
+const $ = (id) => document.getElementById(id), wrap = $("canvas-wrap"), scene = new THREE.Scene(), _qp0 = new URLSearchParams(window.location.search), isCaptureRun = /capture/i.test(window.location.search), isMobile = /Android|iPhone|iPad|iPod|Mobile|MicroMessenger/i.test(navigator.userAgent || "") || (Math.min(window.innerWidth || 9999, window.innerHeight || 9999) <= 768 && "ontouchstart" in window), DAY_BG = new THREE.Color(0x2472d4), NIGHT_BG = new THREE.Color(0x050b18), COL_BULB = new THREE.Color(0xffc966), COL_PROJ = new THREE.Color(0xfff4d6); if (isMobile) { window._nbuUltraFX = false; window._nbuEdition = "smooth"; } else if (window._nbuEdition === "cinema" || _qp0.get("tier") === "cinema") { window._nbuUltraFX = true; window._nbuEdition = "cinema"; } else if (_qp0.get("tier") === "smooth" || !window._nbuEdition) { window._nbuUltraFX = false; window._nbuEdition = "smooth"; }
 window._nbuScene = scene; window._nbuIsMobile = isMobile; scene.background = DAY_BG; scene.fog = new THREE.FogExp2(0x6baee8, 0.00028);
 const camera = new THREE.PerspectiveCamera(isMobile ? 52 : 45, Math.max(1, wrap.clientWidth) / Math.max(1, wrap.clientHeight), 0.35, 6200); camera.position.set(...ZONES[0].pos);
 let renderer; try { renderer = new THREE.WebGLRenderer({ antialias: !isMobile, powerPreference: isMobile ? "default" : "high-performance", preserveDrawingBuffer: isCaptureRun }); } catch (e) { window._nbuWebGLFailed = true; const sp = $("gta-splash"); if (sp && sp.open) sp.close(); const ld = $("loading"); if (ld) ld.innerHTML = '<div style="text-align:center;padding:24px;color:#0f172a;max-width:360px"><h3 style="margin-bottom:8px">浏览器未开启 WebGL 3D 加速</h3><p style="font-size:13px;opacity:.8;margin-bottom:14px">请开启硬件加速，或点击右上角“用系统浏览器打开”体验完整 1:1 宁大 3D 校园。</p><button onclick="const g=document.getElementById(\'gallery\');if(g&&g.children.length){document.getElementById(\'loading\').style.display=\'none\';g.hidden=false;g.style.display=\'block\';}else location.href=\'nbu_gta6_showcase.html?nosplash=1\'" style="padding:10px 18px;border:none;border-radius:10px;background:#a7202c;color:#fff;font-weight:700;cursor:pointer">浏览高清校园实景图库</button></div>'; throw e; }
-renderer.setSize(Math.max(1, wrap.clientWidth), Math.max(1, wrap.clientHeight)); renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.15 : (isCaptureRun ? 2.0 : 1.25))); renderer.outputEncoding = THREE.sRGBEncoding; renderer.shadowMap.enabled = !isMobile; renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = !isMobile; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.04; renderer.localClippingEnabled = false; renderer.info.autoReset = false; renderer.domElement.setAttribute("role", "img"); renderer.domElement.setAttribute("aria-label", "宁波大学三维校园，可切换鸟瞰、漫步与无人机视角"); wrap.appendChild(renderer.domElement);
+renderer.setSize(Math.max(1, wrap.clientWidth), Math.max(1, wrap.clientHeight)); renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.1 : (isCaptureRun ? 2.0 : (window._nbuUltraFX ? 1.5 : 1.1)))); renderer.outputEncoding = THREE.sRGBEncoding; renderer.shadowMap.enabled = !isMobile; renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = !isMobile; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.04; renderer.localClippingEnabled = false; renderer.info.autoReset = false; renderer.domElement.setAttribute("role", "img"); renderer.domElement.setAttribute("aria-label", "宁波大学三维校园，可切换鸟瞰、漫步与无人机视角"); wrap.appendChild(renderer.domElement);
 const maxAniso = Math.min(isMobile ? 4 : 16, renderer.capabilities.getMaxAnisotropy()), controls = new THREE.OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.dampingFactor = 0.08; controls.maxPolarAngle = Math.PI * 0.488; controls.target.set(...ZONES[0].target);
 const texLoader = new THREE.TextureLoader(), SH = window.createNBUShaders(renderer, texLoader, maxAniso), postFX = SH.createPostPipeline(Math.max(1, wrap.clientWidth), Math.max(1, wrap.clientHeight));
 const criticalTexPromises = (SH.criticalTexPromises || []).slice(), loadTrackedTex = (url) => { let done = null; criticalTexPromises.push(new Promise((r) => { done = r; })); const t = texLoader.load(url, () => done && done(), undefined, () => done && done()); t.encoding = THREE.sRGBEncoding; t.anisotropy = maxAniso; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; return t; };
@@ -15236,9 +14080,9 @@ function renderFrame(inside, forceFull = false) {
   for (let i = 0; i < archUplights.length; i++) archUplights[i].visible = isNight && !inside;
   updateNearestLamps(inside, forceFull);
   const wantH = pickShadowH(camera.position.y); if (wantH !== curShadowH || isNight !== curShadowNight) setShadowBounds(wantH);
-  const focus = shotCamOverride ? shotCamOverride.target : (walkMode ? playerPos : (droneMode ? camera.position : controls.target)), shRes = sun.shadow.mapSize.width || 1024, snap = Math.max(0.08, (curShadowH * 2) / shRes), sx = Math.round(focus.x / snap) * snap, sy = Math.round(focus.y / snap) * snap, sz = Math.round(focus.z / snap) * snap, nowMs = performance.now(), shGap = [900, 1500, 2400][pf?.getTier?.() || 0] || 900;
+  const focus = shotCamOverride ? shotCamOverride.target : (walkMode ? playerPos : (droneMode ? camera.position : controls.target)), shRes = sun.shadow.mapSize.width || 1024, snap = Math.max(0.08, (curShadowH * 2) / shRes), sx = Math.round(focus.x / snap) * snap, sy = Math.round(focus.y / snap) * snap, sz = Math.round(focus.z / snap) * snap, nowMs = performance.now(), smoothSh = !window._nbuUltraFX && !isCaptureRun, shGap = (smoothSh ? [2600, 3200, 4200] : [900, 1500, 2400])[pf?.getTier?.() || 0] || 2600;
   if (inside !== prevInside || Math.abs(playerPos.y - lastPlayerY) > 0.5) { shadowDirty = true; prevInside = inside; lastPlayerY = playerPos.y; }
-  const sunShift = Math.hypot(sx - lastSunX, sz - lastSunZ) > 6.0 || Math.abs(sy - lastSunY) > 6.0, isActiveMotion = _moveInfo.moving || (window.NBUVehicles?.getSpeed?.() ?? 0) > 0.1 || droneAuto, dynTick = !inside && isActiveMotion && (nowMs - lastShadowMs >= shGap);
+  const sunShift = Math.hypot(sx - lastSunX, sz - lastSunZ) > (smoothSh ? 16.0 : 6.0) || Math.abs(sy - lastSunY) > 6.0, isActiveMotion = _moveInfo.moving || (window.NBUVehicles?.getSpeed?.() ?? 0) > 0.1 || droneAuto, dynTick = !inside && isActiveMotion && (nowMs - lastShadowMs >= shGap);
   if (forceFull || shadowDirty || sunShift || dynTick) { const sd = SH.atmoUniforms.uSunDir.value; sun.target.position.set(sx, sy, sz); sun.position.set(sx + sd.x * 460, sy + Math.max(48, sd.y * 460), sz + sd.z * 460); renderer.shadowMap.needsUpdate = true; shadowDirty = false; lastSunX = sx; lastSunY = sy; lastSunZ = sz; lastShadowMs = nowMs; }
   const exp = SH.getLookdevExposure ? SH.getLookdevExposure(isNight, inside) : (inside ? 1.02 : (isNight ? 1.04 : 0.96)), tRefl = pf ? performance.now() : 0;
   if (!inside) renderWaterReflection(exp, forceFull); else SH.realWaterMat.uniforms.uHasRefl.value = 0.0;
@@ -15336,7 +14180,8 @@ async function onModelLoaded(gltf) { window._nbuCamera = camera;
   });
   const batchOpts = { scene, waterMeshes, flagMeshes, walkableRx: WALKABLE_RX, rebindGrids: (rm) => { [camOccGrid, overheadGrid, walkGrid].forEach((g) => g.cells.forEach((a) => { for (let i = 0; i < a.length; i++) { const nm = rm.get(a[i].mesh); if (nm) a[i].mesh = nm; } })); groundCache.clear(); window.NBUCollision?.rebindMeshRefs?.(rm); } };
   setTimeout(() => { window.NBUSceneBatcher?.runEarly?.(campusRoot, batchOpts); window.loadHDBuildings(scene, campusRoot, matState, hideLoad).then((count) => { hideLoad(); if (window.NBUSceneBatcher) window.NBUSceneBatcher.run(campusRoot, batchOpts); if (count) { applyNightMaterials(); window.NBURealFacades?.setNight?.(isNight || weatherIdx === 1); } shadowDirty = reflDirty = true; }); }, 280);
-  const qp = new URLSearchParams(window.location.search), rc = qp.get("randcapture"), ac = qp.get("autocapture"), hv = qp.get("hudview");
+  const qp = new URLSearchParams(window.location.search), rc = qp.get("randcapture"), ac = qp.get("autocapture"), hv = qp.get("hudview"), qx = parseFloat(qp.get("x")), qz = parseFloat(qp.get("z")), qy = parseFloat(qp.get("yaw")), qw = parseInt(qp.get("w") || "", 10), qm = qp.get("mode");
+  if (Number.isFinite(qx) && Number.isFinite(qz)) { playerPos.set(qx, window._nbuGroundY(qx, qz, 0), qz); if (Number.isFinite(qy)) walkYaw = qy; if (qm === "3d" || qm === "walk" || qm === "drone") requestView(qm === "3d" ? "orbit" : qm, true); if (Number.isInteger(qw) && qw >= 0 && qw <= 3) setTimeout(() => window.setWeather(qw), 260); }
   if (rc) runRandCapture(rc, parseInt(qp.get("seed") || "202603", 10) || 202603); else if (ac) runAutoCapture(ac);
   else if (hv) waitReady(1800).then(async () => { if (hv === "night") { window.setWeather(3); await wait(800); } else if (hv === "lib1f" || hv === "lib2f") { window.syncZoneHighlight(1); window.enterBuildingQuick("library"); await wait(1600); if (hv === "lib2f") { window.goInteriorFloor(2); await wait(900); } } document.title = `宁波大学 3D [HUDREADY:${hv}]`; });
 }
@@ -15397,7 +14242,7 @@ window.setWeather = (idx) => { if (!Number.isInteger(idx) || idx < 0 || idx > 3)
 window.toggleDrone = () => { if (!window.NBUDroneCam) return; requestView(droneMode ? "orbit" : "drone", true); };
 window.toggleDroneAuto = (force) => { if (!droneMode) window.toggleDrone(); droneAuto = (typeof force === "boolean") ? force : !droneAuto; if (droneAuto) { if (window.NBUDroneCam) window.NBUDroneCam.startFromZone(ZONES, currentZone, camera); } else if (window.NBUDroneCam) { window.NBUDroneCam.syncManualAngles(walkYaw, walkPitch, camera); } $("drone-lbl").innerText = droneAuto ? "巡航中" : "无人机"; const daBtn = $("btn-drone-auto"); if (daBtn) { daBtn.classList.toggle("active", droneAuto); daBtn.innerText = droneAuto ? "巡航中" : "自动巡航"; } };
 window.cycleDroneSpeed = () => { const steps = [1, 2, 4, 6]; droneSpeedMul = steps[(steps.indexOf(droneSpeedMul) + 1) % steps.length]; const sb = $("btn-drone-spd"); if (sb) sb.innerText = `速度 ${droneSpeedMul}x`; };
-window.toggleUI = (forceHidden) => { uiHidden = typeof forceHidden === "boolean" ? forceHidden : !uiHidden; if (uiHidden && window.closeMoreZones) window.closeMoreZones(); document.body.classList.toggle("nbu-clean-hud", uiHidden); ["hud-top", "zone-dock", "minimap-wrap", "nbu-touch-ctl", "nbu-joy-base", "nbu-act-pad", "nbu-xp-badge", "nbu-weapon-pill", "nbu-arcade-dock", "nbu-chaos-ticker", "nbu-shop-prompt"].forEach((id) => { const el = $(id); if (el) { el.style.opacity = uiHidden ? "0" : "1"; el.style.visibility = uiHidden ? "hidden" : ""; el.style.pointerEvents = uiHidden ? "none" : ""; } }); document.querySelectorAll("#hud-top .glass-bar").forEach((b) => { b.style.pointerEvents = uiHidden ? "none" : ""; }); };
+window.toggleUI = (forceHidden) => { uiHidden = typeof forceHidden === "boolean" ? forceHidden : !uiHidden; if (uiHidden) { window.closeMoreZones?.(); window.toggleMoreTools?.(false); } document.body.classList.toggle("nbu-clean-hud", uiHidden); ["hud-top", "zone-dock", "minimap-wrap", "nbu-touch-ctl", "nbu-joy-base", "nbu-act-pad", "nbu-xp-badge", "nbu-weapon-pill", "nbu-arcade-dock", "nbu-chaos-ticker", "nbu-shop-prompt"].forEach((id) => { const el = $(id); if (el) { el.style.opacity = uiHidden ? "0" : "1"; el.style.visibility = uiHidden ? "hidden" : ""; el.style.pointerEvents = uiHidden ? "none" : ""; } }); document.querySelectorAll("#hud-top .glass-bar").forEach((b) => { b.style.pointerEvents = uiHidden ? "none" : ""; }); };
 window._nbuLookdevRefs = { sun, hemi, scene, renderer, SH, camera, controls, getWeather: () => weatherIdx, markDirty: () => { shadowDirty = true; reflDirty = true; }, getCampusRoot: () => campusRoot, setWalkAngles: (yaw, pitch) => { window._nbuWalkYaw = walkYaw = yaw; walkPitch = pitch; }, stepCinemaFrame: (dt, forceShadow) => { const d = Math.min(0.05, Math.max(0.001, dt || 1 / 60)); window._nbuCinemaDt = d; const tNow = SH.atmoUniforms.uTime.value + d; SH.atmoUniforms.uTime.value = tNow; if (window.NBUCampusLife) window.NBUCampusLife.update(tNow, d, isNight, false); if (window.NBULivingWorld) window.NBULivingWorld.update(tNow, d, isNight, false, camera.position); if (window.NBUMetroTrain) window.NBUMetroTrain.update(d, isNight, false); for (let i = 0; i < flagMeshes.length; i++) { const fm = flagMeshes[i]; fm.rotation.y = Math.sin(tNow * 3.6 + i * 1.1) * 0.18; fm.updateMatrix(); fm.updateMatrixWorld(true); } if (window.updateGTA6Gameplay) window.updateGTA6Gameplay(tNow, walkMode, playerPos, camera, _moveInfo, scene); if (window.NBUNaiFamilyRoster) window.NBUNaiFamilyRoster.update(d, playerPos, camera.position, camera); skyDome.visible = true; skyDome.position.copy(camera.position); nightStars.visible = isNight; nightStars.position.copy(camera.position); for (let i = 0; i < floodHalos.length; i++) floodHalos[i].visible = isNight; if (shotCamOverride) { camera.position.copy(shotCamOverride.pos); camera.lookAt(shotCamOverride.target); } renderFrame(false, !!forceShadow); return renderer.domElement.toDataURL("image/jpeg", 0.94); } };
 window._nbuSetShotCam = (pos, tgt) => { flyAnim = null; shotCamOverride = (Array.isArray(pos) && Array.isArray(tgt)) ? { pos: new THREE.Vector3(pos[0], pos[1], pos[2]), target: new THREE.Vector3(tgt[0], tgt[1], tgt[2]) } : null; shadowDirty = reflDirty = true; };
 const droneAltEl = $("drone-alt");
@@ -15421,8 +14266,8 @@ const engineAuxReady = auxReady.then(() => {
   minimap = window.NBUEngineAux.createMinimapController({ mmCanvas: $("minimap"), camera, playerPos, ZONES, state: { get walkMode() { return walkMode; }, get currentZone() { return currentZone; }, get isNight() { return isNight; } } });
   return window.NBUEngineAux.createCaptureRunner({ SH, scene, camera, controls, playerPos, ZONES, criticalTexPromises, tuneExternalAssets, wait, _telemetry, camOccGrid, overheadGrid, treeGrid, get extRoot() { return extRoot; }, get campusRoot() { return campusRoot; }, get isNight() { return isNight; }, cancelFlight() { flyAnim = null; }, get shotCamOverride() { return shotCamOverride; }, set shotCamOverride(v) { shotCamOverride = v; }, setWalkAngles(y, p) { window._nbuWalkYaw = walkYaw = y; walkPitch = p; } });
 });
-window.toggleQualityFX = (force) => { if (isMobile) return false; window._nbuUltraFX = typeof force === "boolean" ? force : !window._nbuUltraFX; const b = $("btn-quality"), l = $("quality-lbl"); if (b) b.classList.toggle("active", !!window._nbuUltraFX); if (l) l.textContent = window._nbuUltraFX ? "电影" : "流畅"; const dpr = Math.min(window.devicePixelRatio || 1, window._nbuUltraFX ? 1.5 : 1.25); renderer.setPixelRatio(dpr); SH.atmoUniforms.uDpr.value = dpr; postFX.resize(Math.max(1, wrap.clientWidth), Math.max(1, wrap.clientHeight)); shadowDirty = reflDirty = true; window.NBUGTAPhoneMap?.showZoneBanner?.(window._nbuUltraFX ? "电影画质 · 开启 GTAO 与水面镜面反射" : "极速流畅 · 高帧率直出模式"); return window._nbuUltraFX; };
-engScope.listen(window, "resize", () => { const w = wrap.clientWidth, h = wrap.clientHeight; if (w <= 0 || h <= 0) return; const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.15 : (isCaptureRun ? 2.0 : (window._nbuUltraFX ? 1.5 : 1.25))); renderer.setPixelRatio(dpr); SH.atmoUniforms.uDpr.value = dpr; camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setSize(w, h); postFX.resize(w, h); shadowDirty = true; reflDirty = true; });
+window.toggleQualityFX = (force) => { if (isMobile) return false; window._nbuUltraFX = typeof force === "boolean" ? force : !window._nbuUltraFX; const b = $("btn-quality"), l = $("quality-lbl"); if (b) b.classList.toggle("active", !!window._nbuUltraFX); if (l) l.textContent = window._nbuUltraFX ? "电影画质" : "流畅画质"; const dpr = Math.min(window.devicePixelRatio || 1, window._nbuUltraFX ? 1.5 : 1.1); renderer.setPixelRatio(dpr); SH.atmoUniforms.uDpr.value = dpr; postFX.resize(Math.max(1, wrap.clientWidth), Math.max(1, wrap.clientHeight)); shadowDirty = reflDirty = true; window.NBUGTAPhoneMap?.showZoneBanner?.(window._nbuUltraFX ? "满血电影画质 · 开启 GTAO 与水面镜面反射" : "极速流畅画质 · 高帧率直出模式"); return window._nbuUltraFX; }; window.switchCampusEdition = (target) => { const wantCin = target === "cinema", q = new URLSearchParams(); q.set("nosplash", "1"); q.set("x", playerPos.x.toFixed(1)); q.set("z", playerPos.z.toFixed(1)); q.set("yaw", walkYaw.toFixed(2)); q.set("mode", activeMode); if (weatherIdx) q.set("w", String(weatherIdx)); const isDev = /gta6\.html$/i.test(location.pathname); if (isDev) { q.set("tier", wantCin ? "cinema" : "smooth"); location.href = "gta6.html?" + q.toString(); } else { location.href = (wantCin ? "cinema.html?" : "index.html?") + q.toString(); } };
+engScope.listen(window, "resize", () => { const w = wrap.clientWidth, h = wrap.clientHeight; if (w <= 0 || h <= 0) return; const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.1 : (isCaptureRun ? 2.0 : (window._nbuUltraFX ? 1.5 : 1.1))); renderer.setPixelRatio(dpr); SH.atmoUniforms.uDpr.value = dpr; camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setSize(w, h); postFX.resize(w, h); shadowDirty = true; reflDirty = true; });
 window._nbuRegisterSolidBox = (box, id) => { if (!box || box.isEmpty()) return; if (window.NBUCollision) window.NBUCollision.registerAABB(id || ("box_" + Math.round(box.min.x) + "_" + Math.round(box.min.z)), box.min.x, box.max.x, box.min.z, box.max.z, box.min.y, box.max.y, window.NBUCollision.LAYER.BUILDING); }; window._nbuRegisterWalkable = (mesh) => { if (!mesh || !mesh.isMesh) return; const b = new THREE.Box3().setFromObject(mesh); if (!b.isEmpty()) { walkGrid.add({ mesh }, b.min.x - 0.5, b.max.x + 0.5, b.min.z - 0.5, b.max.z + 0.5); if (groundCache.size) { const x0 = Math.floor((b.min.x - 0.5) * 4), x1 = Math.ceil((b.max.x + 0.5) * 4), z0 = Math.floor((b.min.z - 0.5) * 4), z1 = Math.ceil((b.max.z + 0.5) * 4); if ((x1 - x0) * (z1 - z0) < 4000) { for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) groundCache.delete((gx + 16384) * 32768 + (gz + 16384)); } else groundCache.clear(); } } }; window._nbuPruneTreeGrid = (boxes) => { if (!boxes || !boxes.length) return; treeGrid.cells.forEach((arr) => { for (let i = arr.length - 1; i >= 0; i--) { const b = arr[i].box; if (boxes.some((tb) => b.max.x >= tb.min.x - 2 && b.min.x <= tb.max.x + 2 && b.max.z >= tb.min.z - 2 && b.min.z <= tb.max.z + 2)) arr.splice(i, 1); } }); window.NBUCollision?.pruneTreesInBoxes?.(boxes); };
 function hitsSolidExterior(cx, cz, nx, nz, yVal) {
   if (window.NBUCollision) return window.NBUCollision.hitsSolid(cx, cz, nx, nz, typeof yVal === "number" ? yVal : playerPos.y, 0.52, 1 | 2 | 4 | 8 | 16 | 32 | 64);
@@ -15481,426 +14326,1668 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
   window.NBUSceneBatcher?.cullByDistance?.(scene, camera, inside); window.NBULivingWorld?.prepare?.(camera, isCaptureRun || !!window._nbuUltraFX); if (_pf) _pf.markPhase("simMs", performance.now() - _tSim); renderFrame(inside); if (window.NBUCombatFeel) window.NBUCombatFeel.endFrame(camera); if (!inside) { const _tMm = _pf ? performance.now() : 0; drawMiniMap(); if (_pf) _pf.markPhase("minimapMs", performance.now() - _tMm); }
 })(performance.now());
 ;
-/* === nbu_director_studio.js === */
-/**
- * 宁波大学 3D 校园 · 抖音爆款导演工坊（纯净/极简HUD、安全构图框、线框变身、平滑四季天气、4套爆款剧本与内置全音轨直录）
- */
-(function () {
-  const CLEAN_SEL = "#hud-top,#zone-dock,#minimap-wrap,#walk-hint,#drone-hud,#drive-hud,#missile-hud,#missile-crosshair,#fpv-dot,#interior-hud,#nbu-xp-badge,#nbu-weapon-pill,#nbu-touch-ctl,#nbu-joy-base,#nbu-act-pad,#nbu-mob-utils,#nbu-touch-tip,#nbu-wanted-strip,#npc-prompt,#nbu-nr-prompt,#nbu-arcade-dock,#nbu-chaos-ticker,#nbu-arrest-bar,#nbu-pa-banner,#nbu-chal-hud,#nbu-social-bar,#nbu-metro-hud,#nbu-metro-prompt,#npc-dialog,#nbu-nai-dlg,.nbu-bubble,.nbu-nr-bub,#nbu-nr-toast,#nbu-mini-toast,#nbu-xp-toast,#stamp-toast,#passed";
-  const MINIMAL_SEL = "#hud-top,#zone-dock,#walk-hint,#drone-hud,#drive-hud,#missile-hud,#nbu-xp-badge,#nbu-arcade-dock,#nbu-touch-ctl,#nbu-joy-base,#nbu-act-pad,#nbu-mob-utils,#nbu-touch-tip,#nbu-social-bar,#nbu-metro-prompt,#npc-prompt,#nbu-nr-prompt,#passed,#stamp-toast,#nbu-xp-toast,#nbu-nr-toast,#nbu-mini-toast,.nbu-bubble,.nbu-nr-bub";
-  const W_RGB = [[0x24, 0x72, 0xd4], [0xd9, 0x8a, 0x56], [0x64, 0x78, 0x8c], [0x05, 0x0b, 0x18]];
-  const W_UNIF = [[0, 0, 0, 1.0], [0, 1, 0, 1.15], [0, 0, 1, 1.85], [1, 0, 0, 0.9]];
-  let uiReady = false, panelOpen = false, guideMode = "off", wireOn = false, hudPreset = "full";
-  let panelEl = null, guideEl = null, wechatEl = null, pinEl = null, dramaEl = null, discEl = null, recBadgeEl = null, clearEl = null;
-  let scriptToken = 0, shotRaf = 0, weatherRaf = 0, shotResolve = null, weatherResolve = null, weatherSweeping = false;
-  let recorder = null, recVStream = null, recChunks = [], recTimer = null, recStartMs = 0, recPrevGuide = "off";
-  const origWire = new WeakMap(), sweepBg = typeof THREE !== "undefined" ? new THREE.Color() : null;
-  const byId = (id) => document.getElementById(id);
-  const esc = (s) => String(s || "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const lerp = (a, b, t) => a + (b - a) * t;
-  const easeIO = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+/* === nbu_road_nav.js === */
+(() => {
+  'use strict';
 
-  function ensureUI() {
-    if (uiReady || typeof document === "undefined" || !document.head) return;
-    uiReady = true;
-    const st = document.createElement("style");
-    st.textContent = [
-      `body.nbu-clean-hud :is(${CLEAN_SEL}){opacity:0!important;visibility:hidden!important;pointer-events:none!important}`,
-      `body.nbu-minimal-hud :is(${MINIMAL_SEL}){opacity:0!important;visibility:hidden!important;pointer-events:none!important}`,
-      "body.nbu-minimal-hud #minimap-wrap{bottom:16px!important;left:16px!important;transform:scale(0.92);transform-origin:bottom left}",
-      "body.nbu-minimal-hud #nbu-wanted-strip{top:16px!important;right:16px!important}",
-      "body.nbu-minimal-hud #nbu-chaos-ticker{top:64px!important;right:16px!important;left:auto!important;align-items:flex-end!important}",
-      "body.nbu-minimal-hud #nbu-pa-banner{top:16px!important}",
-      "#nbu-dir-panel{position:fixed;top:64px;right:14px;z-index:54;width:min(336px,92vw);max-height:80dvh;overflow-y:auto;display:none;flex-direction:column;gap:8px;padding:12px;border-radius:16px;background:rgba(12,14,30,.95);border:1px solid rgba(251,191,36,.45);color:#f8fafc;font-family:-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 18px 50px rgba(0,0,0,.6)}",
-      "#nbu-dir-panel.open{display:flex}.dp-hd{display:flex;justify-content:space-between;align-items:center;font:900 14px/1.2 'Microsoft YaHei',sans-serif;color:#fde68a}.dp-sec{font:800 11px/1.2 'Microsoft YaHei',sans-serif;color:#94a3b8;margin-top:4px;letter-spacing:.06em}",
-      ".dp-row{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}.dp-row2{display:grid;grid-template-columns:1fr 1fr;gap:6px}",
-      ".dp-btn{cursor:pointer;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.07);color:#f8fafc;padding:7px 8px;border-radius:9px;font:700 11.5px/1.25 'Microsoft YaHei',sans-serif;text-align:center}.dp-btn:hover{background:rgba(167,32,44,.75)}.dp-btn.on{background:#a7202c;border-color:#fbbf24;color:#fff}",
-      ".dp-card{cursor:pointer;display:flex;flex-direction:column;gap:2px;text-align:left;border:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.05);color:#fff;padding:8px 10px;border-radius:10px}.dp-card:hover{border-color:#fbbf24;background:rgba(251,191,36,.12)}.dp-card b{font:800 12.5px/1.25 'Microsoft YaHei',sans-serif;color:#fef3c7}.dp-card span{font:600 11px/1.35 'Microsoft YaHei',sans-serif;color:#cbd5e1}",
-      ".dp-rec{border:none;border-radius:10px;padding:10px;font:900 13px/1 'Microsoft YaHei',sans-serif;color:#fff;background:linear-gradient(115deg,#dc2626,#ea580c);box-shadow:0 6px 18px rgba(220,38,38,.4)}.dp-rec.live{background:#16a34a}",
-      "#nbu-dir-guide{position:fixed;inset:0;z-index:44;pointer-events:none;display:none}#nbu-dir-guide.show{display:block}",
-      ".dg-box{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);border:2px dashed rgba(251,191,36,.8);box-shadow:0 0 0 9999px rgba(4,6,16,.55)}.dg-danger{position:absolute;background:rgba(239,68,68,.22);border:1px dashed rgba(248,113,113,.65);color:#fecaca;font:700 10px/1 'Microsoft YaHei',sans-serif;display:flex;align-items:center;justify-content:center}",
-      "#nbu-dir-wechat{position:fixed;inset:0;z-index:55;display:none;align-items:center;justify-content:center;background:rgba(8,10,18,.90);pointer-events:none;font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif}#nbu-dir-wechat.show{display:flex}",
-      ".wc-phone{width:min(360px,88vw);border-radius:26px;background:#ededed;color:#111;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.7);border:4px solid #1f2937}.wc-top{background:#ededed;border-bottom:1px solid #d4d4d8;padding:12px 16px;text-align:center;font:800 15px/1.2 sans-serif}.wc-time{text-align:center;font:600 11px/1 sans-serif;color:#71717a;margin:10px 0 8px}.wc-chat{padding:6px 14px 20px;display:flex;flex-direction:column;gap:10px}.wc-msg{display:flex;gap:8px;align-items:flex-start}.wc-msg.me{flex-direction:row-reverse}.wc-av{width:34px;height:34px;border-radius:6px;background:#2563eb;color:#fff;font:900 13px/34px sans-serif;text-align:center;flex-shrink:0}.wc-msg.me .wc-av{background:#a7202c}.wc-bub{max-width:74%;padding:9px 12px;border-radius:8px;background:#fff;font:600 14px/1.4 sans-serif;box-shadow:0 1px 2px rgba(0,0,0,.08)}.wc-msg.me .wc-bub{background:#95ec69}",
-      "#nbu-dir-pin{position:fixed;left:18px;top:18px;z-index:46;display:none;align-items:center;gap:12px;padding:9px 15px;border-radius:10px;background:rgba(10,14,28,.84);border-left:4px solid #fbbf24;color:#fff;font-family:-apple-system,'Microsoft YaHei',sans-serif;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,.45)}#nbu-dir-pin.show{display:flex}.dp-num{font:900 24px/1 Arial,sans-serif;color:#fbbf24}.dp-pt b{display:block;font:900 16px/1.2 'Microsoft YaHei',sans-serif}.dp-pt small{font:700 11px/1.2 Arial,sans-serif;color:#cbd5e1;letter-spacing:.08em}",
-      "#nbu-dir-drama{position:fixed;top:18px;left:18px;z-index:46;display:none;align-items:center;gap:10px;padding:8px 15px;border-radius:999px;background:rgba(10,14,28,.88);border:1.5px solid rgba(251,191,36,.72);color:#fff;font:800 13.5px/1.2 'Microsoft YaHei',sans-serif;pointer-events:none;box-shadow:0 8px 26px rgba(0,0,0,.45)}#nbu-dir-drama.show{display:flex}#nbu-dir-drama b{color:#fbbf24;font-family:monospace;font-size:15px}",
-      "#nbu-dir-disc{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:47;display:none;padding:9px 18px;border-radius:999px;background:rgba(15,23,42,.90);border:1.5px solid #fbbf24;color:#fef08a;font:800 13.5px/1.3 'Microsoft YaHei',sans-serif;pointer-events:none;white-space:nowrap;box-shadow:0 10px 28px rgba(0,0,0,.5)}#nbu-dir-disc.show{display:block}",
-      "#nbu-dir-clear{position:fixed;inset:0;z-index:56;display:none;align-items:center;justify-content:center;background:rgba(8,10,20,.62);pointer-events:none;font-family:-apple-system,'Microsoft YaHei',sans-serif}#nbu-dir-clear.show{display:flex}.dc-card{width:min(380px,90vw);padding:22px 24px;border-radius:20px;background:rgba(15,23,42,.96);border:2px solid #fbbf24;text-align:center;color:#fff;box-shadow:0 24px 64px rgba(0,0,0,.65)}.dc-card h3{font:900 26px/1.2 'Microsoft YaHei',sans-serif;color:#fde047;margin-bottom:8px}.dc-card p{font:700 14px/1.6 'Microsoft YaHei',sans-serif;color:#e2e8f0;margin-bottom:14px}.dc-btns{display:grid;grid-template-columns:1fr 1fr;gap:10px}.dc-btns span{padding:9px 0;border-radius:10px;font:800 13px/1 'Microsoft YaHei',sans-serif;background:#a7202c;color:#fff}.dc-btns span:last-child{background:#334155}",
-      "#nbu-dir-recbadge{position:fixed;top:14px;right:14px;z-index:60;display:none;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:rgba(185,28,28,.95);color:#fff;font:800 12px/1 monospace;border:1px solid #fecaca;cursor:pointer}#nbu-dir-recbadge.show{display:flex}.dg-dot{width:8px;height:8px;border-radius:50%;background:#fff;animation:dgBlink 1s infinite}@keyframes dgBlink{0%,100%{opacity:1}50%{opacity:.2}}"
-    ].join("");
-    document.head.appendChild(st);
+  const MERGE = 3.5, CELL = 40, SNAP = 220, MAJOR = 0.82;
+  const index = new Map();
+  let loaded = false, generation = 0, last = null;
 
-    panelEl = document.createElement("div"); panelEl.id = "nbu-dir-panel";
-    panelEl.innerHTML =
-      `<div class="dp-hd"><span>🎬 宁大抖音爆款导演工坊</span><button type="button" class="dp-btn" id="dp-close" style="padding:3px 9px">✕</button></div>` +
-      `<div class="dp-sec">画面模式（拍片零遮挡）</div>` +
-      `<div class="dp-row"><button type="button" class="dp-btn on" data-hud="full">完整HUD</button><button type="button" class="dp-btn" data-hud="minimal">极简爆款</button><button type="button" class="dp-btn" data-hud="clean">0 UI纯净</button></div>` +
-      `<div class="dp-row"><button type="button" class="dp-btn on" data-guide="off">关参考框</button><button type="button" class="dp-btn" data-guide="16x9">16:9宽屏</button><button type="button" class="dp-btn" data-guide="9x16">9:16安全区</button></div>` +
-      `<div class="dp-row2"><button type="button" class="dp-btn" id="dp-wire">🧱 线框建校切换</button><button type="button" class="dp-btn" id="dp-sweep">🌅 一键四季渐变</button></div>` +
-      `<div class="dp-sec">4 套抖音真实爆款剧本（一键自动演播）</div>` +
-      `<button type="button" class="dp-card" data-sc="morning8_drama"><b>① GTA6宁大 · 40秒骑小电驴赶早八</b><span>对标3010转发：逼真微信“老师点名了”开场→小电驴穿越校园+极简计时条</span></button>` +
-      `<button type="button" class="dp-card" data-sc="vibe_loop"><b>② 万物皆可Vibe · 宁大12大特色建筑FPV大片（42s）</b><span>对标1.3万赞：南门/图书馆/南天门/龙赛/绣山/校史馆/安中/钟楼/会堂/潘天寿/体育场/北门大石</span></button>` +
-      `<button type="button" class="dp-card" data-sc="gta_cruise"><b>③ GTA6 校园生活 · 跑车穿越宁大核心建筑群</b><span>第三人称沉浸漫游：开跑车穿越中轴→南天门→包玉刚红砖钟楼→潘天寿艺术学院</span></button>` +
-      `<button type="button" class="dp-card" data-sc="wireframe_reveal"><b>④ 代码线框 1秒变 3D 宁大（22s）</b><span>对标6789赞：建筑线框+编号地标牌→扫屏点亮实景校园</span></button>` +
-      `<div class="dp-row2"><button type="button" class="dp-rec" id="dp-rec">● 开始录成视频</button><button type="button" class="dp-btn" id="dp-stop">⏹ 停止演播</button></div>`;
-
-    guideEl = document.createElement("div"); guideEl.id = "nbu-dir-guide";
-    wechatEl = document.createElement("div"); wechatEl.id = "nbu-dir-wechat";
-    wechatEl.innerHTML = `<div class="wc-phone"><div class="wc-top">东区宿舍 404 (4)</div><div class="wc-time">上午 07:58</div><div class="wc-chat"><div class="wc-msg"><div class="wc-av">室友</div><div class="wc-bub">老师刚刚在曹光彪楼点名了！！</div></div><div class="wc-msg"><div class="wc-av">室友</div><div class="wc-bub">还有40秒点到你，你人呢？？</div></div><div class="wc-msg me"><div class="wc-av">我</div><div class="wc-bub">我刚出东区宿舍楼下😭 马上骑小电驴冲过来！</div></div></div></div>`;
-    pinEl = document.createElement("div"); pinEl.id = "nbu-dir-pin";
-    dramaEl = document.createElement("div"); dramaEl.id = "nbu-dir-drama";
-    discEl = document.createElement("div"); discEl.id = "nbu-dir-disc";
-    clearEl = document.createElement("div"); clearEl.id = "nbu-dir-clear";
-    recBadgeEl = document.createElement("button"); recBadgeEl.id = "nbu-dir-recbadge"; recBadgeEl.type = "button";
-    recBadgeEl.innerHTML = `<i class="dg-dot"></i><span id="dp-rectime">REC 00:00</span><span>点击停止并下载</span>`;
-    recBadgeEl.onclick = stopRecord;
-
-    document.body.append(panelEl, guideEl, wechatEl, pinEl, dramaEl, discEl, clearEl, recBadgeEl);
-    byId("dp-close").onclick = () => togglePanel(false);
-    panelEl.querySelectorAll("[data-hud]").forEach((b) => { b.onclick = () => setHudPreset(b.dataset.hud); });
-    panelEl.querySelectorAll("[data-guide]").forEach((b) => { b.onclick = () => toggleGuide(b.dataset.guide); });
-    byId("dp-wire").onclick = () => setWireframe(!wireOn);
-    byId("dp-sweep").onclick = () => sweepWeather((window._nbuLookdevRefs?.getWeather?.() || 0), ((window._nbuLookdevRefs?.getWeather?.() || 0) + 1) % 4, 3.2);
-    panelEl.querySelectorAll("[data-sc]").forEach((b) => { b.onclick = () => playScript(b.dataset.sc); });
-    byId("dp-rec").onclick = () => (recorder ? stopRecord() : startRecord());
-    byId("dp-stop").onclick = () => stopScript();
-    window.addEventListener("resize", () => { if (guideMode !== "off") renderGuide(); });
+  function insert(grid, size, point) {
+    const key = Math.floor(point.x / size) + ',' + Math.floor(point.z / size);
+    let bucket = grid.get(key);
+    if (!bucket) grid.set(key, bucket = []);
+    bucket.push(point);
   }
 
-  function syncPanelBtns() {
-    if (!panelEl) return;
-    panelEl.querySelectorAll("[data-hud]").forEach((b) => b.classList.toggle("on", b.dataset.hud === hudPreset));
-    panelEl.querySelectorAll("[data-guide]").forEach((b) => b.classList.toggle("on", b.dataset.guide === guideMode));
-    const wb = byId("dp-wire"); if (wb) wb.classList.toggle("on", wireOn);
-    const rb = byId("dp-rec"); if (rb) { rb.classList.toggle("live", !!recorder); rb.textContent = recorder ? "■ 停止并下载视频" : "● 开始录成视频"; }
-  }
-
-  function togglePanel(force) {
-    ensureUI();
-    panelOpen = typeof force === "boolean" ? force : !panelOpen;
-    panelEl.classList.toggle("open", panelOpen);
-    syncPanelBtns();
-    return panelOpen;
-  }
-
-  function setHudPreset(mode) {
-    ensureUI();
-    hudPreset = ["full", "minimal", "clean"].includes(mode) ? mode : "full";
-    if (typeof window.toggleUI === "function") window.toggleUI(hudPreset === "clean");
-    document.body.classList.toggle("nbu-clean-hud", hudPreset === "clean");
-    document.body.classList.toggle("nbu-minimal-hud", hudPreset === "minimal");
-    document.body.classList.toggle("nbu-director-clean", hudPreset !== "full");
-    window.NBUMobileControls?.syncMode?.();
-    syncPanelBtns();
-    return hudPreset;
-  }
-
-  function renderGuide() {
-    ensureUI();
-    guideEl.classList.toggle("show", guideMode !== "off");
-    if (guideMode === "off") { guideEl.innerHTML = ""; return; }
-    const vw = window.innerWidth, vh = window.innerHeight, ratio = guideMode === "9x16" ? 9 / 16 : 16 / 9;
-    let w = vw * 0.94, h = w / ratio;
-    if (h > vh * 0.94) { h = vh * 0.94; w = h * ratio; }
-    const danger916 = guideMode === "9x16"
-      ? `<div class="dg-danger" style="top:0;left:0;right:0;height:11%">抖音顶部搜索栏</div><div class="dg-danger" style="right:0;bottom:22%;width:16%;height:36%">点赞评论区</div><div class="dg-danger" style="bottom:0;left:0;right:0;height:22%">抖音文案/话题区</div>`
-      : `<div class="dg-danger" style="bottom:0;left:0;right:0;height:10%">安全字幕底边</div>`;
-    guideEl.innerHTML = `<div class="dg-box" style="width:${Math.round(w)}px;height:${Math.round(h)}px">${danger916}</div>`;
-  }
-  function toggleGuide(mode) { guideMode = mode || (guideMode === "off" ? "16x9" : "off"); renderGuide(); syncPanelBtns(); }
-
-  function setWireframe(flag) {
-    ensureUI(); wireOn = !!flag;
-    const sc = window._nbuScene; if (!sc) return wireOn;
-    const applyMat = (m) => {
-      if (!m || typeof m.wireframe !== "boolean") return;
-      if (!origWire.has(m)) origWire.set(m, m.wireframe);
-      m.wireframe = wireOn ? true : !!origWire.get(m);
-    };
-    sc.traverse((o) => {
-      if (!o.isMesh || !o.material) return;
-      if (/sky|star|water|flag|ground|road|lawn|grass/i.test(o.name || "")) return;
-      if (Array.isArray(o.material)) o.material.forEach(applyMat); else applyMat(o.material);
-    });
-    window._nbuLookdevRefs?.markDirty?.();
-    syncPanelBtns();
-    return wireOn;
-  }
-
-  function showWechatHook(show, customMsgs) {
-    ensureUI();
-    if (customMsgs && Array.isArray(customMsgs)) {
-      const chat = wechatEl.querySelector(".wc-chat");
-      if (chat) chat.innerHTML = customMsgs.map((m) => `<div class="wc-msg${m.me ? " me" : ""}"><div class="wc-av">${esc(m.av || (m.me ? "我" : "室友"))}</div><div class="wc-bub">${esc(m.text)}</div></div>`).join("");
+  function nearest(grid, size, x, z, radius) {
+    let best = null, limit = radius * radius;
+    const right = Math.floor((x + radius) / size);
+    const bottom = Math.floor((z + radius) / size);
+    for (let i = Math.floor((x - radius) / size); i <= right; i++) {
+      for (let j = Math.floor((z - radius) / size); j <= bottom; j++) {
+        const bucket = grid.get(i + ',' + j);
+        if (!bucket) continue;
+        for (const p of bucket) {
+          const d = (p.x - x) ** 2 + (p.z - z) ** 2;
+          if (d <= limit) { best = p; limit = d; }
+        }
+      }
     }
-    wechatEl.classList.toggle("show", !!show);
-  }
-  function showLandmarkPin(num, title, sub) {
-    ensureUI();
-    if (!title) { pinEl.classList.remove("show"); return; }
-    pinEl.innerHTML = `<div class="dp-num">${esc(num || "01")}</div><div class="dp-pt"><b>${esc(title)}</b><small>${esc(sub || "NINGBO UNIVERSITY · 3D")}</small></div>`;
-    pinEl.classList.add("show");
-  }
-  function showDramaPill(html) { ensureUI(); if (!html) { dramaEl.classList.remove("show"); return; } dramaEl.innerHTML = html; dramaEl.classList.add("show"); }
-  function showDisclaimer(txt) { ensureUI(); if (!txt) { discEl.classList.remove("show"); return; } discEl.textContent = txt; discEl.classList.add("show"); }
-  function showClearModal(title, desc) {
-    ensureUI();
-    if (!title) { clearEl.classList.remove("show"); return; }
-    clearEl.innerHTML = `<div class="dc-card"><h3>${esc(title)}</h3><p>${esc(desc || "").replace(/&lt;br&gt;/gi, "<br>")}</p><div class="dc-btns"><span>再跑一次</span><span>继续逛宁大</span></div></div>`;
-    clearEl.classList.add("show");
-  }
-  function hideOverlays() { showWechatHook(false); showLandmarkPin(null); showDramaPill(null); showDisclaimer(null); showClearModal(null); }
-
-  function resetCamPose() {
-    const cam = window._nbuLookdevRefs?.camera;
-    if (!cam) return;
-    cam.up.set(0, 1, 0);
-    const defFov = window._nbuIsMobile ? 52 : 45;
-    if (Math.abs(cam.fov - defFov) > 0.05) { cam.fov = defFov; cam.updateProjectionMatrix(); }
+    return best;
   }
 
-  function sweepWeather(fromIdx, toIdx, durationSec = 3.0) {
-    cancelAnimationFrame(weatherRaf);
-    if (weatherResolve) { const r = weatherResolve; weatherResolve = null; r(); }
-    const refs = window._nbuLookdevRefs;
-    if (!refs || !refs.SH) { window.setWeather?.(toIdx); return Promise.resolve(); }
-    const f = Math.max(0, Math.min(3, fromIdx | 0)), t = Math.max(0, Math.min(3, toIdx | 0));
-    if (f === t || durationSec <= 0.05) { window.setWeather?.(t); return Promise.resolve(); }
-    const uA = W_UNIF[f], uB = W_UNIF[t], cA = W_RGB[f], cB = W_RGB[t];
-    const shU = refs.SH.atmoUniforms, durMs = durationSec * 1000, t0 = performance.now();
-    let midSwitched = false, stepIdx = 0;
-    weatherSweeping = true;
-    return new Promise((resolve) => {
-      weatherResolve = resolve;
-      function step(now) {
-        const k = Math.min(1, (now - t0) / durMs), e = easeIO(k);
-        if (shU) {
-          shU.uNight.value = lerp(uA[0], uB[0], e);
-          shU.uSunset.value = lerp(uA[1], uB[1], e);
-          shU.uRain.value = lerp(uA[2], uB[2], e);
-          shU.uCloudCov.value = lerp(uA[3], uB[3], e);
-        }
-        if (refs.scene && sweepBg) {
-          sweepBg.setRGB(lerp(cA[0], cB[0], e) / 255, lerp(cA[1], cB[1], e) / 255, lerp(cA[2], cB[2], e) / 255);
-          refs.scene.background = sweepBg;
-        }
-        if (k >= 0.5 && !midSwitched) {
-          midSwitched = true;
-          if (t === 2) { window.NBULivingWorld?.setRain?.(true); window.NBUAudioFX?.setRain?.(true); }
-          if (t === 3) { window.NBURealFacades?.setNight?.(true); window.NBULivingWorld?.setNight?.(true); }
-        }
-        refs.markDirty?.();
-        if (refs.SH.updateSkyRT && ((stepIdx++ & 3) === 0 || k >= 1)) refs.SH.updateSkyRT(refs.renderer, true);
-        if (k < 1) weatherRaf = requestAnimationFrame(step);
-        else { weatherSweeping = false; weatherResolve = null; window.setWeather?.(t); resolve(); }
-      }
-      weatherRaf = requestAnimationFrame(step);
-    });
-  }
-
-  function flyShot(p0, t0, p1, t1, durationSec = 4.0, bankDeg = 0) {
-    cancelAnimationFrame(shotRaf);
-    if (shotResolve) { const r = shotResolve; shotResolve = null; r(false); }
-    const durMs = Math.max(100, durationSec * 1000), start = performance.now(), myTok = scriptToken;
-    const refs = window._nbuLookdevRefs, cam = refs?.camera, bankRad = (Number(bankDeg) || 0) * Math.PI / 180;
-    return new Promise((resolve) => {
-      shotResolve = resolve;
-      function tick(now) {
-        if (myTok !== scriptToken) { resetCamPose(); shotResolve = null; resolve(false); return; }
-        const k = Math.min(1, (now - start) / durMs), e = easeIO(k);
-        window._nbuSetShotCam?.(
-          [lerp(p0[0], p1[0], e), lerp(p0[1], p1[1], e), lerp(p0[2], p1[2], e)],
-          [lerp(t0[0], t1[0], e), lerp(t0[1], t1[1], e), lerp(t0[2], t1[2], e)]
-        );
-        if (cam && Math.abs(bankRad) > 0.001) {
-          const r = Math.sin(k * Math.PI) * bankRad;
-          cam.up.set(Math.sin(r), Math.cos(r), 0).normalize();
-        } else if (cam) cam.up.set(0, 1, 0);
-        if (k < 1) shotRaf = requestAnimationFrame(tick);
-        else { resetCamPose(); shotResolve = null; resolve(true); }
-      }
-      shotRaf = requestAnimationFrame(tick);
-    });
-  }
-
-  function flyFpvCurve(posArr, tgtArr, durationSec = 10.0, opts = {}) {
-    cancelAnimationFrame(shotRaf);
-    if (shotResolve) { const r = shotResolve; shotResolve = null; r(false); }
-    if (!Array.isArray(posArr) || posArr.length < 2 || typeof THREE === "undefined") return Promise.resolve(false);
-    const pCurve = new THREE.CatmullRomCurve3(posArr.map((p) => new THREE.Vector3(p[0], p[1], p[2])), !!opts.closed, "centripetal", 0.5);
-    const tCurve = new THREE.CatmullRomCurve3(tgtArr.map((t) => new THREE.Vector3(t[0], t[1], t[2])), !!opts.closed, "centripetal", 0.5);
-    pCurve.arcLengthDivisions = 320; tCurve.arcLengthDivisions = 320;
-    const refs = window._nbuLookdevRefs, cam = refs?.camera, myTok = scriptToken;
-    const durMs = Math.max(400, durationSec * 1000), start = performance.now();
-    const maxBank = (Number(opts.maxBankDeg) || 14) * Math.PI / 180, baseFov = Number(opts.baseFov) || (window._nbuIsMobile ? 52 : 45);
-    const pulses = Math.max(1, Number(opts.pulses) || 2), p0 = new THREE.Vector3(), p1 = new THREE.Vector3(), p2 = new THREE.Vector3(), tg = new THREE.Vector3();
-    const f1 = new THREE.Vector3(), f2 = new THREE.Vector3(), cr = new THREE.Vector3();
-    let curRoll = 0, curFov = baseFov, lastNow = start;
-    return new Promise((resolve) => {
-      shotResolve = resolve;
-      function tick(now) {
-        if (myTok !== scriptToken) { resetCamPose(); shotResolve = null; resolve(false); return; }
-        const dt = Math.min(0.05, Math.max(0.004, (now - lastNow) * 0.001)); lastNow = now;
-        const k = Math.min(1, (now - start) / durMs);
-        const u = Math.max(0, Math.min(0.999, k - 0.032 * Math.sin(k * Math.PI * 2 * pulses)));
-        const speedSig = 1 - 0.20 * Math.cos(k * Math.PI * 2 * pulses);
-        pCurve.getPointAt(u, p0); tCurve.getPointAt(u, tg);
-        pCurve.getPointAt(Math.min(0.999, u + 0.012), p1); pCurve.getPointAt(Math.min(0.999, u + 0.028), p2);
-        f1.subVectors(p1, p0).normalize(); f2.subVectors(p2, p1).normalize(); cr.crossVectors(f1, f2);
-        const bankTgt = Math.max(-maxBank, Math.min(maxBank, -cr.y * 5.2 + (Number(opts.biasDeg) || 0) * Math.PI / 180 * Math.sin(k * Math.PI)));
-        curRoll += (bankTgt - curRoll) * (1 - Math.exp(-5.5 * dt));
-        const fovTgt = baseFov + Math.max(0, speedSig - 0.85) * 14 + Math.abs(curRoll) * 12;
-        curFov += (fovTgt - curFov) * (1 - Math.exp(-4.5 * dt));
-        window._nbuSetShotCam?.([p0.x, p0.y, p0.z], [tg.x, tg.y, tg.z]);
-        if (cam) {
-          cam.up.set(Math.sin(curRoll), Math.cos(curRoll), 0).normalize();
-          if (Math.abs(cam.fov - curFov) > 0.05) { cam.fov = curFov; cam.updateProjectionMatrix(); }
-        }
-        if (k < 1) shotRaf = requestAnimationFrame(tick);
-        else { resetCamPose(); shotResolve = null; resolve(true); }
-      }
-      shotRaf = requestAnimationFrame(tick);
-    });
-  }
-
-  function stopScript() {
-    scriptToken++; cancelAnimationFrame(shotRaf); cancelAnimationFrame(weatherRaf);
-    if (shotResolve) { const r = shotResolve; shotResolve = null; r(false); }
-    if (weatherResolve) { const r = weatherResolve; weatherResolve = null; r(); }
-    if (weatherSweeping) { weatherSweeping = false; window.setWeather?.(window._nbuLookdevRefs?.getWeather?.() ?? 0); }
-    resetCamPose();
-    window._nbuSetShotCam?.(null, null);
-    window.NBUCombatFeel?.setCinemaDamageMul?.(1.0);
-    setWireframe(false); hideOverlays();
-  }
-
-  async function playScript(name) {
-    stopScript(); togglePanel(false);
-    const tok = ++scriptToken, alive = () => tok === scriptToken;
-    if (name === "gta_cruise") {
-      setHudPreset("minimal"); window.setWeather?.(1); window.setMode?.("walk"); window.goZone?.(0);
-      showLandmarkPin("GTA", "宁波大学 · 1:1 开放世界", "NBU OPEN WORLD · 校园建筑巡游");
-      const near = window.NBUVehicles?.findNearestCar?.(window._nbuPlayerPos);
-      if (near) window.NBUVehicles.enterCar(near);
-      window.NBUAudioFX?.setRadioMode?.(1);
-      await wait(5000); if (!alive()) return;
-      window.exitCampusCar?.(); window.setMode?.("3d"); window.setWeather?.(3);
-      showLandmarkPin("02", "潘天寿艺术学院 · 璀璨夜景", "PAN TIANSHOU COLLEGE · NEON NIGHT");
-      await flyFpvCurve([[-796, 30, -304], [-768, 22, -326], [-718, 26, -342]], [[-738, 9, -396], [-738, 9, -396], [-738, 9, -396]], 5.0, { maxBankDeg: 12, pulses: 1 }); if (!alive()) return;
-      showLandmarkPin("03", "包玉刚红砖钟楼 · 林杏琴会堂", "CLOCK TOWER & AUDITORIUM");
-      await flyFpvCurve([[-205, 26, -432], [-255, 20, -456], [-340, 20, -545]], [[-255, 13, -520], [-255, 13, -520], [-373, 9, -618]], 5.0, { maxBankDeg: 13, pulses: 1 }); if (!alive()) return;
-      window._nbuSetShotCam?.(null, null); showLandmarkPin(null);
-    } else if (name === "vibe_loop") {
-      setHudPreset("clean"); window.setMode?.("3d"); window.setWeather?.(0);
-      const shots = [
-        ["01", "南门大石 · 礼仪门中轴", "SOUTH GATE · NINGBO UNIVERSITY", [[0, 12, 134], [-18, 16, 98], [10, 20, 62]], [[0, 6, 56], [0, 7, 36], [8, 11, -72]], 4.0, 12, null],
-        ["02", "真诚图书馆 · 双中庭光井", "ZHENCHENG LIBRARY", [[-22, 34, 52], [-4, 32, 36], [34, 34, 18]], [[16, 12, -76], [19, 12, -76], [19, 12, -76]], 3.8, 13, null],
-        ["03", "南天门 · 包玉书科学楼", "BAO YUSHU SCIENCE HALL", [[-225, 28, -142], [-265, 24, -154], [-305, 26, -152]], [[-265, 10, -210], [-265, 10, -210], [-265, 10, -210]], 3.8, 14, null],
-        ["04", "龙赛理科楼 · 绣山工程楼", "LONGSAI & XIUSHAN HALLS", [[-362, 24, -84], [-395, 22, -96], [-348, 26, -312]], [[-395, 10, -152], [-395, 10, -152], [-330, 11, -388]], 4.0, 14, [0, 1, 3.6]],
-        ["05", "宁大校史馆 · 安中大楼", "HISTORY HALL & ANZHONG HALL · 黄金黄昏", [[-84, 22, -386], [-102, 20, -396], [18, 36, -388]], [[-103, 8, -452], [-103, 8, -452], [93, 21, -462]], 4.0, 13, null],
-        ["06", "包玉刚红砖钟楼 · 宁波烟雨", "CLOCK TOWER · MONSOON RAIN", [[-216, 26, -448], [-255, 20, -458], [-294, 24, -462]], [[-255, 13, -520], [-255, 13, -520], [-255, 13, -520]], 4.0, 14, [1, 2, 3.4]],
-        ["07", "林杏琴会堂 · 赤陶门框", "LIN XINGQIN AUDITORIUM", [[-334, 18, -552], [-372, 14, -562], [-410, 20, -564]], [[-373, 9, -618], [-373, 9, -618], [-373, 9, -618]], 3.8, 13, null],
-        ["08", "潘天寿建筑与艺术设计学院", "PAN TIANSHOU COLLEGE · 璀璨夜景", [[-806, 36, -306], [-776, 30, -318], [-730, 34, -326]], [[-738, 9, -396], [-738, 9, -396], [-738, 9, -396]], 4.2, 14, [2, 3, 3.6]],
-        ["09", "北区体育场张拉膜 · 周亦卿体育馆", "STADIUM & GYM · NEON NIGHT", [[286, 86, -492], [238, 66, -540], [182, 54, -586]], [[110, 8, -720], [110, 8, -720], [110, 8, -720]], 3.8, 12, null],
-        ["10", "风华路 818 号 · 北门大石", "NORTH GATE BOULDER · 818 FENGHUA RD", [[-196, 12, -820], [-220, 9, -814], [-244, 12, -818]], [[-220, 5, -784], [-220, 5, -784], [-220, 5, -784]], 3.8, 10, null],
-        ["NBU", "实事求是 · 经世致用", "1986 → 2026 · 宁波大学 3D", [[26, 36, 166], [14, 24, 150], [0, 12, 134]], [[0, 8, 40], [0, 7, 48], [0, 6, 56]], 3.8, 10, [3, 0, 3.4]]
-      ];
-      for (const [num, title, sub, pPts, tPts, sec, bank, sw] of shots) {
-        showLandmarkPin(num, title, sub);
-        const jobs = [flyFpvCurve(pPts, tPts, sec, { maxBankDeg: bank, pulses: 1 })];
-        if (sw) jobs.push(sweepWeather(sw[0], sw[1], sw[2]));
-        await Promise.all(jobs); if (!alive()) return;
-      }
-      window._nbuSetShotCam?.(null, null); showLandmarkPin(null);
-    } else if (name === "morning8_drama") {
-      setHudPreset("minimal"); window.setWeather?.(0);
-      showWechatHook(true);
-      await wait(3000); if (!alive()) return;
-      showWechatHook(false);
-      window.NBUArcade?.startChallenge?.("morning8");
-      await wait(250); if (!alive()) return;
-      const near = window.NBUVehicles?.findNearestCar?.(window._nbuPlayerPos);
-      if (near) window.NBUVehicles.enterCar(near);
-      window.NBUAudioFX?.setRadioMode?.(2);
-      showDramaPill(`早八极限点名 <b>东区宿舍 → 曹光彪楼</b> · 按 W+Shift 狂飙！`);
-      await wait(5000); if (!alive()) return;
-      showDramaPill(null);
-    } else if (name === "wireframe_reveal") {
-      setHudPreset("clean"); window.setMode?.("3d"); window.setWeather?.(3); setWireframe(true);
-      showLandmarkPin("CODE", "210 栋建筑 · 纯代码三维重建", "WIREFRAME MESH · NBU 3D");
-      await flyShot([-36, 26, 134], [0, 8, 40], [0, 20, 108], [0, 8, 20], 4.0, 10); if (!alive()) return;
-      setWireframe(false);
-      await Promise.all([sweepWeather(3, 0, 2.0), flyShot([0, 20, 108], [0, 8, 20], [0, 14, 60], [0, 10, -72], 4.2, -10)]); if (!alive()) return;
-      showLandmarkPin("02", "宁波大学 · 真诚图书馆", "REAL-TIME WEBGL · 60 FPS");
-      await flyShot([0, 14, 60], [0, 10, -72], [45, 28, -25], [0, 10, -72], 4.0, 12); if (!alive()) return;
-      window._nbuSetShotCam?.(null, null); showLandmarkPin(null);
+  function build(segments) {
+    const fine = new Map(), nodes = [];
+    function vertex(x, z) {
+      const hit = nearest(fine, MERGE, x, z, MERGE);
+      if (hit) return hit;
+      const p = { x, z, edges: [], stamp: 0, cost: Infinity, prev: null, comp: -1 };
+      insert(fine, MERGE, p);
+      nodes.push(p);
+      return p;
     }
-  }
-
-  function cleanupRec() {
-    if (recVStream) { recVStream.getVideoTracks().forEach((t) => t.stop()); recVStream = null; }
-    recorder = null; clearInterval(recTimer); recTimer = null;
-    recBadgeEl?.classList.remove("show");
-    if (recPrevGuide !== "off") { const g = recPrevGuide; recPrevGuide = "off"; toggleGuide(g); }
-    syncPanelBtns();
-  }
-
-  function startRecord(fps = 30) {
-    ensureUI();
-    if (recorder && recorder.state !== "inactive") return false;
-    const cv = document.querySelector("#canvas-wrap canvas");
-    if (!cv || typeof cv.captureStream !== "function" || typeof MediaRecorder === "undefined") {
-      window.NBUArcade?.showMiniToast?.("当前浏览器不支持直接录屏，建议使用 OBS 录制"); return false;
+    for (const seg of segments) {
+      if (!Array.isArray(seg)) continue;
+      const [x, z, u, v, , major] = seg;
+      if (![x, z, u, v].every(Number.isFinite) || Math.hypot(u - x, v - z) < 0.5) continue;
+      const a = vertex(x, z), b = vertex(u, v);
+      if (a === b) continue;
+      const cost = Math.hypot(b.x - a.x, b.z - a.z) * (major ? MAJOR : 1);
+      a.edges.push({ to: b, cost });
+      b.edges.push({ to: a, cost });
     }
-    togglePanel(false);
-    recPrevGuide = guideMode; if (guideMode !== "off") toggleGuide("off");
+    // Prune isolated road islands: keep only the largest connected component
+    let bestComp = -1, bestSize = 0, compId = 0;
+    for (const start of nodes) {
+      if (start.comp !== -1 || !start.edges.length) continue;
+      const q = [start];
+      start.comp = compId;
+      for (let i = 0; i < q.length; i++) {
+        for (const e of q[i].edges) {
+          if (e.to.comp === -1) { e.to.comp = compId; q.push(e.to); }
+        }
+      }
+      if (q.length > bestSize) { bestSize = q.length; bestComp = compId; }
+      compId++;
+    }
+    index.clear();
+    for (const n of nodes) {
+      if (n.comp === bestComp) insert(index, CELL, n);
+    }
+    return index.size > 0;
+  }
+
+  function push(heap, entry) {
+    let i = heap.length;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (heap[parent].f <= entry.f) break;
+      heap[i] = heap[parent];
+      i = parent;
+    }
+    heap[i] = entry;
+  }
+
+  function pop(heap) {
+    const first = heap[0], tail = heap.pop();
+    if (heap.length) {
+      let i = 0;
+      while (2 * i + 1 < heap.length) {
+        let child = 2 * i + 1;
+        if (child + 1 < heap.length && heap[child + 1].f < heap[child].f) child++;
+        if (heap[child].f >= tail.f) break;
+        heap[i] = heap[child];
+        i = child;
+      }
+      heap[i] = tail;
+    }
+    return first;
+  }
+
+  function search(start, goal) {
+    const stamp = ++generation, heap = [];
+    function visit(p, cost, prev) {
+      p.stamp = stamp; p.cost = cost; p.prev = prev;
+      push(heap, { p, cost, f: cost + MAJOR * Math.hypot(goal.x - p.x, goal.z - p.z) });
+    }
+    visit(start, 0, null);
+    while (heap.length) {
+      const { p, cost } = pop(heap);
+      if (cost !== p.cost) continue;
+      if (p === goal) {
+        const route = [];
+        for (let n = p; n; n = n.prev) route.push(n);
+        return route.reverse();
+      }
+      for (const edge of p.edges) {
+        const next = edge.to, g = cost + edge.cost;
+        if (next.stamp !== stamp || g < next.cost) visit(next, g, p);
+      }
+    }
+    return null;
+  }
+
+  function append(points, x, z) {
+    const b = points[points.length - 1];
+    if (b && b.x === x && b.z === z) return;
+    if (points.length >= 2) {
+      const a = points[points.length - 2];
+      const ux = b.x - a.x, uz = b.z - a.z, vx = x - b.x, vz = z - b.z;
+      const dot = ux * vx + uz * vz, cross = Math.abs(ux * vz - uz * vx);
+      if (dot > 0 && cross <= 0.035 * dot && cross <= 0.25 * Math.hypot(x - a.x, z - a.z)) points.pop();
+    }
+    points.push({ x, z });
+  }
+
+  const quantize = n => Math.round(n / 4);
+
+  function findPath(sx, sz, tx, tz) {
+    const fallback = () => [{ x: sx, z: sz }, { x: tx, z: sz }, { x: tx, z: tz }];
+    if (!loaded || ![sx, sz, tx, tz].every(Number.isFinite)) return fallback();
+    const key = [sx, sz, tx, tz].map(quantize).join(',');
+    if (!last || key !== last.key ||
+        Math.hypot(sx - last.a.x, sz - last.a.z) > SNAP ||
+        Math.hypot(tx - last.b.x, tz - last.b.z) > SNAP) {
+      const a = nearest(index, CELL, sx, sz, SNAP);
+      const b = nearest(index, CELL, tx, tz, SNAP);
+      if (!a || !b) return fallback();
+      last = { key, a, b, route: search(a, b) };
+    }
+    if (!last.route) return fallback();
+    const r = last.route;
+    // Direct short-circuit when start & target snap to the same node or direct neighbor without backtracking
+    if (r.length <= 2) return [{ x: sx, z: sz }, { x: tx, z: tz }];
+    // Trim hairpin backtracking at off-road start/end snaps
+    let lo = 0, hi = r.length - 1;
+    if (hi > lo && ((r[lo + 1].x - r[lo].x) * (sx - r[lo].x) + (r[lo + 1].z - r[lo].z) * (sz - r[lo].z)) > 0) lo++;
+    if (hi > lo && ((r[hi - 1].x - r[hi].x) * (tx - r[hi].x) + (r[hi - 1].z - r[hi].z) * (tz - r[hi].z)) > 0) hi--;
+    const points = [{ x: sx, z: sz }];
+    for (let i = lo; i <= hi; i++) append(points, r[i].x, r[i].z);
+    append(points, tx, tz);
+    return points;
+  }
+
+  function pathLength(pts) {
+    let total = 0;
+    for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+    return total;
+  }
+
+  const ready = (async () => {
     try {
-      recVStream = cv.captureStream(fps);
-      const aStream = window.NBUAudioFX?.getRecordStream?.();
-      const tracks = [...recVStream.getVideoTracks(), ...(aStream ? aStream.getAudioTracks() : [])];
-      const mime = ["video/mp4;codecs=avc1", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"].find((m) => MediaRecorder.isTypeSupported(m)) || "";
-      recChunks = [];
-      recorder = new MediaRecorder(new MediaStream(tracks), mime ? { mimeType: mime, videoBitsPerSecond: 8000000 } : { videoBitsPerSecond: 8000000 });
-      recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
-      recorder.onerror = () => { cleanupRec(); window.NBUArcade?.showMiniToast?.("录制异常中断，已自动清理"); };
-      recorder.onstop = () => {
-        const blob = new Blob(recChunks, { type: mime || "video/webm" });
-        const ext = (mime || "").includes("mp4") ? "mp4" : "webm";
-        const url = URL.createObjectURL(blob), a = document.createElement("a");
-        a.href = url; a.download = `nbu_douyin_${Date.now()}.${ext}`; document.body.appendChild(a); a.click(); document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-        cleanupRec();
-        window.NBUArcade?.showMiniToast?.(`视频已导出为 .${ext}，可直接导入剪映发抖音！`);
-      };
-      recorder.start(250); recStartMs = Date.now();
-      recBadgeEl.classList.add("show");
-      recTimer = setInterval(() => {
-        const s = Math.floor((Date.now() - recStartMs) / 1000);
-        const el = byId("dp-rectime"); if (el) el.textContent = `REC ${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-      }, 300);
-      syncPanelBtns(); return true;
-    } catch (_) {
-      cleanupRec();
-      window.NBUArcade?.showMiniToast?.("录制启动失败，请重试或改用 OBS"); return false;
+      let segs = null;
+      if (window.NBUCampusRegistry?.ready) {
+        const res = await window.NBUCampusRegistry.ready;
+        segs = res?.infra?.road_segs;
+      }
+      if (!Array.isArray(segs)) {
+        const response = await fetch('data/nbu_osm_infra.json?v=r98');
+        if (!response.ok) return false;
+        segs = (await response.json()).road_segs;
+      }
+      loaded = Array.isArray(segs) && build(segs);
+      return loaded;
+    } catch { return false; }
+  })();
+
+  window.NBURoadNav = { ready, isReady: () => loaded, findPath, pathLength };
+})();
+;
+/* === nbu_vice_races.js === */
+(() => {
+  "use strict";
+  const w = window;
+  const inVice = () => document.documentElement.dataset.theme === "vice";
+  if (!inVice()) {
+    w.NBUViceRaces = {
+      list: () => [], start: () => false, stop() {}, isActive: () => false,
+      getBest: () => null, getNextWaypoint: () => null, dispose() {}
+    };
+    return;
+  }
+
+  const routes = [
+    { id: "race_south_axis", name: "向南向江 · 甬江滨江极速线", zones: [0, 1, 2, 3, 23, 32, 11], limit: 190 },
+    { id: "race_clocktower", name: "宁波帮红砖史诗线 · 10:29钟楼", zones: [0, 1, 7, 8, 9], limit: 165 },
+    { id: "race_stadium", name: "白鹭林天使之路 · 东区环道", zones: [1, 5, 6, 12, 17, 15], limit: 210 },
+    { id: "gig_early_class", name: "赶早八冲刺 · 南门→包玉书", zones: [0, 1, 2], limit: 95 },
+    { id: "gig_library_book", name: "限时还书 · 甬江餐厅→图书馆", zones: [17, 30, 1], limit: 115 },
+    { id: "gig_campus_express", name: "校园闪送 · 体育场→林杏琴", zones: [12, 7, 8], limit: 155 }
+  ];
+  const radius = 12;
+  const records = new Map();
+  const storageKey = id => "nbu_vice_race_best_" + id;
+  const banner = text => w.NBUGTAPhoneMap?.showZoneBanner?.(text);
+  let race = null, frame = 0, fovFrame = 0, hud, progress, clock, marker, audio, passedTimer;
+  let baseFov = null, adjusting = false, previous = performance.now();
+
+  function getBest(id) {
+    if (!routes.some(route => route.id === id)) return null;
+    let best = records.get(id) ?? Infinity;
+    try {
+      const saved = Number(w.localStorage.getItem(storageKey(id)));
+      if (Number.isFinite(saved) && saved > 0) best = Math.min(best, saved);
+    } catch {}
+    return Number.isFinite(best) ? best : null;
+  }
+
+  function format(seconds, countdown = false) {
+    const ticks = (countdown ? Math.ceil : Math.floor)(Math.max(0, seconds) * 10);
+    const pad = n => String(n).padStart(2, "0");
+    return pad(Math.floor(ticks / 600)) + ":" + pad(Math.floor(ticks / 10) % 60) + "." + ticks % 10;
+  }
+
+  function waypoints(route) {
+    const zones = w.NBUWorld?.zones?.();
+    if (!zones?.length) return null;
+    const points = route.zones.map((index, i) => {
+      const zone = zones[Math.max(0, Math.min(index, zones.length - 1))];
+      const pos = [zone?.walkPos, zone?.target].find(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[2]));
+      if (!pos) return null;
+      const x = pos[0], z = pos[2], y = w._nbuGroundY?.(x, z, 0) ?? 0;
+      return { x, y, z, name: zone.name || "检查点 " + (i + 1) };
+    });
+    return points.every(Boolean) ? points : null;
+  }
+
+  function createHud() {
+    hud = document.createElement("div");
+    hud.id = "vice-race-hud";
+    hud.setAttribute("role", "region");
+    hud.setAttribute("aria-label", "校园计时赛");
+    hud.style.cssText = `
+      position:fixed;top:calc(env(safe-area-inset-top, 0px) + 64px);left:50%;
+      transform:translateX(-50%);z-index:24;box-sizing:border-box;width:max-content;
+      max-width:94vw;padding:7px 9px 7px 15px;align-items:center;gap:clamp(8px,1.2vw,16px);
+      color:#0f172a;background:rgba(255,252,248,0.94);border:1.5px solid rgba(244,63,94,0.45);border-radius:14px;
+      box-shadow:0 10px 28px rgba(15,23,42,0.14);backdrop-filter:blur(14px);
+      font:700 clamp(12px,1.5vw,14px)/1.3 "PingFang SC","Microsoft YaHei",sans-serif;
+      font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:auto`;
+    hud.innerHTML = `
+      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;color:#0f172a"></span>
+      <span aria-label="当前检查点" style="color:#f43f5e"></span>
+      <span role="timer" aria-label="剩余时间" style="color:#d97706;font:800 1.14em monospace"></span>
+      <button type="button" aria-label="放弃本场竞速" style="cursor:pointer;color:#fff;
+        background:#f43f5e;border:none;border-radius:8px;padding:5px 11px;
+        font:inherit;outline-offset:2px">放弃</button>`;
+    progress = hud.children[1];
+    clock = hud.children[2];
+    const button = hud.querySelector("button");
+    button.onfocus = () => { button.style.outline = "2px solid #73faff"; };
+    button.onblur = () => { button.style.outline = ""; };
+    button.onclick = () => { stop(); banner("已放弃竞速"); };
+    document.body.appendChild(hud);
+  }
+
+  function createMarker() {
+    const group = new THREE.Group();
+    const disposables = [];
+    function glow(geometry, color, opacity, height) {
+      const material = new THREE.MeshBasicMaterial({
+        color, opacity, transparent: true, blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide, depthWrite: false, toneMapped: false
+      });
+      disposables.push(geometry, material);
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.y = height;
+      group.add(mesh);
+      return mesh;
+    }
+    const beam = glow(new THREE.CylinderGeometry(2.2, 3.6, 52, 36, 1, true), 0xff168e, 0.22, 26);
+    const ring = glow(new THREE.RingGeometry(radius - 0.9, radius, 64), 0xffcc48, 0.85, 0.16);
+    ring.rotation.x = -Math.PI / 2;
+    const diamond = glow(new THREE.OctahedronGeometry(1.5), 0xffdf62, 0.95, 6);
+    diamond.scale.y = 1.6;
+    return { group, beam, ring, diamond, disposables };
+  }
+
+  function aim() {
+    const { points, index } = race;
+    const p = points[index];
+    marker.group.position.set(p.x, p.y, p.z);
+    marker.beam.material.color.setHex(index === 0 ? 0x22d3ee : index === points.length - 1 ? 0xffb126 : 0xff168e);
+    const pos = w._nbuPlayerPos;
+    const distM = pos ? Math.round(Math.hypot(pos.x - p.x, pos.z - p.z)) : 0;
+    progress.textContent = race.armed ? `${p.name} · ${distM}m (${index + 1}/${points.length})` : `起点 ${p.name} · ${distM}m`;
+    if (!race.armed) clock.textContent = "前往起点";
+  }
+
+  function chime(finish) {
+    if (w.NBUAudioFX?.isMuted?.()) return;
+    if (finish) w.NBUAudioFX?.playLevelUp?.();
+    else w.NBUPlayfeelPolish?.playUiClick?.(820);
+  }
+
+  function stop() {
+    if (!race) return;
+    cancelAnimationFrame(frame);
+    race = null;
+    if (hud) hud.style.display = "none";
+    marker?.group.parent?.remove(marker.group);
+  }
+
+  function complete(elapsed) {
+    const { id, name } = race.route;
+    stop();
+    w.NBURageCore?.setTimedSlowMo?.(1200, 0.28);
+    w.NBURageCore?.emit?.("xp:gain", { amount: 120, reason: name });
+    const best = getBest(id);
+    if (best === null || elapsed < best) {
+      records.set(id, elapsed);
+      try { w.localStorage.setItem(storageKey(id), String(elapsed)); } catch {}
+    }
+    const result = "用时 " + format(elapsed) + "　最佳纪录 " + format(Math.min(best ?? Infinity, elapsed));
+    const passed = document.getElementById("passed");
+    if (!passed) return banner("MISSION PASSED!  " + result);
+    clearTimeout(passedTimer);
+    const small = passed.querySelector("small") || document.createElement("small");
+    small.textContent = result;
+    passed.hidden = true;
+    passed.replaceChildren("MISSION PASSED!", small);
+    void passed.offsetWidth;
+    passed.hidden = false;
+    passedTimer = setTimeout(() => { if (small.textContent === result) passed.hidden = true; }, 2800);
+  }
+
+  function tick(now) {
+    if (!race || !inVice()) return stop();
+    const rawDt = Math.min(0.05, Math.max(0, (now - race.lastNow) / 1000));
+    race.lastNow = now;
+    const mode = w.NBUKernel?.mode?.current?.() || "walk";
+    const activePlay = !document.hidden && (mode === "walk" || mode === "vehicle");
+    if (marker?.group) marker.group.visible = activePlay;
+    if (activePlay) {
+      if (race.armed) {
+        race.elapsed += rawDt;
+        const left = race.route.limit - race.elapsed;
+        if (left <= 0) { stop(); return banner("竞速超时，挑战失败"); }
+        const time = format(left, true);
+        if (clock.textContent !== time) clock.textContent = time;
+      }
+      const pulse = Math.sin(now * 0.004);
+      marker.beam.material.opacity = 0.2 + pulse * 0.06;
+      marker.ring.scale.setScalar(1 + pulse * 0.035);
+      marker.ring.material.opacity = 0.76 + pulse * 0.18;
+      marker.diamond.position.y = 6 + pulse * 0.45;
+      marker.diamond.rotation.y = now * 0.0018;
+
+      const pos = w._nbuPlayerPos, point = race.points[race.index];
+      if (pos) {
+        const distM = Math.round(Math.hypot(pos.x - point.x, pos.z - point.z));
+        const label = race.armed ? `${point.name} · ${distM}m (${race.index + 1}/${race.points.length})` : `起点 ${point.name} · ${distM}m`;
+        if (progress.textContent !== label) progress.textContent = label;
+      }
+      if (pos && Math.hypot(pos.x - point.x, pos.z - point.z) <= radius) {
+        if (!race.armed) {
+          race.armed = true;
+          race.elapsed = 0;
+          banner("竞速开始！");
+        }
+        const finish = ++race.index === race.points.length;
+        chime(finish);
+        if (finish) return complete(race.elapsed);
+        aim();
+      }
+    }
+    frame = requestAnimationFrame(tick);
+  }
+
+  function start(id) {
+    if (!inVice()) return false;
+    const route = routes.find(item => item.id === id);
+    if (!route) return false;
+    const points = waypoints(route);
+    if (!points || !w._nbuScene || !w.THREE || !document.body) {
+      banner("校园路线尚未就绪，请稍后再试");
+      return false;
+    }
+    stop();
+    if (!hud) createHud();
+    if (!marker) marker = createMarker();
+    if (id.startsWith("race_") && !w.NBUVehicles?.isDriving?.()) {
+      w.NBUPlayfeelPolish?.showToast?.("按 E / F 驾驶附近跑车或单车，冲刺更快！", 3600);
+    }
+    const pos = w._nbuPlayerPos;
+    const atStart = !!(pos && Math.hypot(pos.x - points[0].x, pos.z - points[0].z) <= radius * 1.4);
+    race = { route, points, index: atStart ? 1 : 0, armed: atStart, elapsed: 0, lastNow: performance.now() };
+    hud.firstElementChild.textContent = route.name;
+    hud.style.display = "flex";
+    aim();
+    w._nbuScene.add(marker.group);
+    frame = requestAnimationFrame(tick);
+    return true;
+  }
+
+  function getNextWaypoint() {
+    if (!race) return null;
+    const { x, z, name } = race.points[race.index];
+    return { x, z, name };
+  }
+
+  function startFovLoop() {
+    if (fovFrame || !inVice()) return;
+    previous = performance.now();
+    fovFrame = requestAnimationFrame(updateFov);
+  }
+  function updateFov(now) {
+    fovFrame = 0;
+    const dt = Math.min(0.05, Math.max(0, now - previous) / 1000);
+    previous = now;
+    if (document.hidden || !inVice() || w.NBUFPV?.isActive?.()) return;
+    const camera = w._nbuCamera;
+    if (!camera) return;
+    const driving = !!w.NBUVehicles?.isDriving?.();
+    if (!driving && !adjusting) return;
+    if (driving && baseFov === null) baseFov = camera.fov;
+    const baseline = baseFov ?? (w._nbuIsMobile ? 52 : 45);
+    const speedKmh = driving ? Math.abs(w.NBUVehicles?.getSpeed?.() || 0) * 3.6 : 0;
+    const target = baseline + (driving ? 7 * Math.min(1, speedKmh / 100) : 0);
+    const delta = target - camera.fov;
+    if (!driving && Math.abs(delta) <= 0.02) {
+      camera.fov = baseline;
+      camera.updateProjectionMatrix();
+      adjusting = false;
+      baseFov = null;
+      return;
+    }
+    adjusting = true;
+    camera.fov = Math.abs(delta) <= 0.02 ? target : camera.fov + delta * (1 - Math.exp(-5.5 * dt));
+    camera.updateProjectionMatrix();
+    fovFrame = requestAnimationFrame(updateFov);
+  }
+
+  function dispose() {
+    stop();
+    cancelAnimationFrame(fovFrame); fovFrame = 0;
+    clearTimeout(passedTimer);
+    marker?.disposables?.forEach(d => d.dispose?.());
+    marker = null;
+    hud?.remove();
+    hud = null;
+    audio?.close?.().catch?.(() => {});
+    audio = null;
+  }
+
+  w.NBUViceRaces = {
+    list: () => routes.map(route => ({ ...route, zones: route.zones.slice() })),
+    start, stop, isActive: () => !!race, getBest, getNextWaypoint, clearRecords: () => records.clear(), dispose
+  };
+  w.NBURageCore?.on?.("vehicle:mount", startFovLoop);
+  w.NBURageCore?.on?.("fpv:change", ({ active }) => { if (!active && w.NBUVehicles?.isDriving?.()) startFovLoop(); });
+  w.NBUKernel?.mode?.subscribe?.(({ current }) => { if (current === "vehicle") startFovLoop(); });
+  document.addEventListener("visibilitychange", () => { if (race) race.lastNow = performance.now(); if (!document.hidden && w.NBUVehicles?.isDriving?.()) startFovLoop(); });
+})();
+;
+/* === nbu_campus_map_draw.js === */
+/* nbu_campus_map_draw.js — Apple Maps / 高德级 1:1 真实宁大矢量校园地图与局部雷达渲染器 */
+(function () {
+  "use strict";
+  let cache = null;
+  let radarCache = null;
+
+  const ROAD_LABELS = [
+    ["轨道交通二号线", -640, -862, 0, 1.0, "#475569", 10],
+    ["风华路", 230, -865, -0.34, 1.0, "#475569", 10],
+    ["海江大道", -410, 48, 0.56, 1.0, "#475569", 10],
+    ["逸夫路", 520, -680, 1.18, 1.15, "#64748b", 9.5],
+    ["庄市大道", -280, -1080, 0, 1.15, "#64748b", 9.5],
+    ["思源路", -1040, -1060, 0, 1.35, "#64748b", 9.5],
+    ["中官路", -880, -1310, -0.32, 1.35, "#64748b", 9.5],
+    ["毓秀路", -820, -1120, 0, 1.35, "#64748b", 9.5],
+    ["白鹭林 · 天使之路", -110, -565, 0.42, 1.45, "#0f766e", 9.5]
+  ];
+  const DISTRICT_LABELS = [
+    ["本部主区", -210, -290], ["西校区", -930, -560], ["北校区", -910, -1080],
+    ["东校区", 460, -290], ["学生一村", 205, -155], ["甬江公寓", 550, -75]
+  ];
+
+  function getPalette(isCozy, isNight) {
+    if (isNight) return { park: "#0f172a", parkTint: "#132038", water: "#123854", waterEdge: "#1e4e73", roadMinor: "#273549", roadMinorEdge: "#1b2638", roadMajor: "#3b4c63", roadStroke: "#1e293b", rail: "#64748b", railDash: "#cbd5e1", bldg: "#1e293b", bldgShadow: "rgba(2,6,23,0.45)", bldgStroke: "#334155", hero: "#2b3a55", heroShadow: "rgba(2,6,23,0.52)", heroStroke: "#475569", track: "#7f383f", turf: "#1c4a38", ink: "#e2e8f0", accent: isCozy ? "#34d399" : "#fb7185", riverHalo: "rgba(18,56,84,0.92)", riverInk: "#7dd3fc", roadHalo: "rgba(15,23,42,0.92)", roadInk: "#cbd5e1", roadGreen: "#5eead4", distInk: "rgba(148,163,184,0.34)", ctrlBg: "rgba(15,23,42,0.88)", ctrlBd: "rgba(148,163,184,0.28)", scaleTick: "#94a3b8", ctrlInk: "#e2e8f0" };
+    const ui = { riverHalo: "rgba(190,226,247,0.92)", riverInk: "#2b7cb3", roadHalo: "rgba(255,255,255,0.95)", roadInk: "", roadGreen: "#0f766e", distInk: "rgba(71,85,105,0.24)", ctrlBg: "rgba(255,255,255,0.88)", ctrlBd: "rgba(15,23,42,0.08)", scaleTick: "#475569", ctrlInk: "#1e293b" };
+    return isCozy ? Object.assign({ park: "#e9f2e4", parkTint: "#dfecd8", water: "#bfe3f7", waterEdge: "#93c9e8", roadMinor: "#ffffff", roadMinorEdge: "#dde3dc", roadMajor: "#ffffff", roadStroke: "#cbd5d1", rail: "#64748b", railDash: "#f8fafc", bldg: "#efe6d8", bldgShadow: "rgba(120,113,108,0.16)", bldgStroke: "#d9ccb9", hero: "#f5d7b4", heroShadow: "rgba(154,107,62,0.20)", heroStroke: "#d8a978", track: "#e18274", turf: "#84c78a", ink: "#1e293b", accent: "#047857" }, ui)
+      : Object.assign({ park: "#edf3e8", parkTint: "#e2edd9", water: "#bee2f7", waterEdge: "#91c6e7", roadMinor: "#ffffff", roadMinorEdge: "#dee2dd", roadMajor: "#fffefb", roadStroke: "#cbd3ce", rail: "#475569", railDash: "#f8fafc", bldg: "#f0e7da", bldgShadow: "rgba(100,116,139,0.16)", bldgStroke: "#dbd0c0", hero: "#f6d6b3", heroShadow: "rgba(154,107,62,0.22)", heroStroke: "#d6a472", track: "#df7d70", turf: "#81c488", ink: "#0f172a", accent: "#d91b4c" }, ui);
+  }
+
+  function drawVectorWorld(c, w, h, pal, inf, data, reg, toPt, scaleMul) {
+    c.fillStyle = pal.park;
+    c.fillRect(0, 0, w, h);
+
+    // 1. Waterways & Yongjiang River (soft cerulean with delicate bank)
+    const waters = inf && Array.isArray(inf.water_polys) ? inf.water_polys : [];
+    if (waters.length) {
+      c.fillStyle = pal.water;
+      c.strokeStyle = pal.waterEdge;
+      c.lineWidth = 0.8 * scaleMul;
+      c.lineJoin = "round";
+      for (let i = 0; i < waters.length; i++) {
+        const pts = waters[i].pts;
+        if (!pts || pts.length < 3) continue;
+        c.beginPath();
+        for (let k = 0; k < pts.length; k++) {
+          const p = toPt(pts[k][0], pts[k][1]);
+          if (k === 0) c.moveTo(p.cx, p.cy); else c.lineTo(p.cx, p.cy);
+        }
+        c.closePath(); c.fill(); c.stroke();
+      }
+    }
+
+    // 2. Campus Roads (crisp white carriageways with delicate casing)
+    const roads = inf && Array.isArray(inf.road_segs) ? inf.road_segs : [];
+    if (roads.length) {
+      c.lineCap = "round"; c.lineJoin = "round";
+      c.strokeStyle = pal.roadMinorEdge; c.lineWidth = 2.6 * scaleMul; c.beginPath();
+      for (let i = 0; i < roads.length; i++) {
+        const r = roads[i]; if (r[5]) continue;
+        const a = toPt(r[0], r[1]), b = toPt(r[2], r[3]);
+        c.moveTo(a.cx, a.cy); c.lineTo(b.cx, b.cy);
+      }
+      c.stroke();
+      c.strokeStyle = pal.roadMinor; c.lineWidth = 1.7 * scaleMul; c.stroke();
+
+      c.strokeStyle = pal.roadStroke; c.lineWidth = 6.0 * scaleMul; c.beginPath();
+      for (let i = 0; i < roads.length; i++) {
+        const r = roads[i]; if (!r[5]) continue;
+        const a = toPt(r[0], r[1]), b = toPt(r[2], r[3]);
+        c.moveTo(a.cx, a.cy); c.lineTo(b.cx, b.cy);
+      }
+      c.stroke();
+      c.strokeStyle = pal.roadMajor; c.lineWidth = 4.2 * scaleMul; c.stroke();
+    }
+
+    // 3. Elevated Metro Line 2 (clean modern transit line)
+    const metro = inf && Array.isArray(inf.metro_spline) ? inf.metro_spline : [];
+    if (metro.length >= 2) {
+      c.save();
+      c.strokeStyle = pal.rail; c.lineWidth = 2.8 * scaleMul; c.lineCap = "round";
+      c.beginPath();
+      for (let i = 0; i < metro.length; i++) {
+        const p = toPt(metro[i][0], metro[i][1]);
+        if (i === 0) c.moveTo(p.cx, p.cy); else c.lineTo(p.cx, p.cy);
+      }
+      c.stroke();
+      c.strokeStyle = pal.railDash; c.lineWidth = 1.3 * scaleMul;
+      c.setLineDash([6 * scaleMul, 6 * scaleMul]);
+      c.stroke();
+      c.restore();
+    }
+
+    // 4. Dual Athletic Stadium Tracks (East & West)
+    const drawTrack = (tx, tz, rmx, rmz) => {
+      const sp = toPt(tx, tz), spR = toPt(tx + rmx, tz + rmz);
+      const rx = Math.max(8 * scaleMul, Math.abs(spR.cx - sp.cx));
+      const ry = Math.max(12 * scaleMul, Math.abs(spR.cy - sp.cy));
+      c.fillStyle = pal.track; c.beginPath(); c.ellipse(sp.cx, sp.cy, rx, ry, 0, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = "rgba(255,255,255,0.55)"; c.lineWidth = 0.7 * scaleMul;
+      c.beginPath(); c.ellipse(sp.cx, sp.cy, rx * 0.82, ry * 0.86, 0, 0, Math.PI * 2); c.stroke();
+      c.fillStyle = pal.turf; c.beginPath(); c.ellipse(sp.cx, sp.cy, rx * 0.63, ry * 0.71, 0, 0, Math.PI * 2); c.fill();
+    };
+    drawTrack(40, -690, 52, 82);
+    drawTrack(-1055, -670, 44, 72);
+
+    // 5. All 504 OSM Context Footprints (soft 2.5D shadow + warm beige fill)
+    const boxes = inf && Array.isArray(inf.bldg_boxes) ? inf.bldg_boxes : [];
+    const shOff = 1.1 * scaleMul;
+    if (boxes.length) {
+      c.fillStyle = pal.bldgShadow;
+      for (let i = 0; i < boxes.length; i++) {
+        const b = boxes[i], p0 = toPt(b[0], b[2]), p1 = toPt(b[1], b[3]);
+        c.fillRect(Math.min(p0.cx, p1.cx) + shOff, Math.min(p0.cy, p1.cy) + shOff, Math.max(1.4, Math.abs(p1.cx - p0.cx)), Math.max(1.4, Math.abs(p1.cy - p0.cy)));
+      }
+      c.fillStyle = pal.bldg; c.strokeStyle = pal.bldgStroke; c.lineWidth = 0.55 * scaleMul;
+      for (let i = 0; i < boxes.length; i++) {
+        const b = boxes[i], p0 = toPt(b[0], b[2]), p1 = toPt(b[1], b[3]);
+        const x = Math.min(p0.cx, p1.cx), y = Math.min(p0.cy, p1.cy);
+        const rw = Math.max(1.4, Math.abs(p1.cx - p0.cx)), rh = Math.max(1.4, Math.abs(p1.cy - p0.cy));
+        c.fillRect(x, y, rw, rh); c.strokeRect(x, y, rw, rh);
+      }
+    }
+
+    // 6. 55 Named Hero Landmark Polygons (warm architectural sand + soft 2.5D shadow)
+    const bldgs = data && Array.isArray(data.buildings) ? data.buildings : [];
+    if (bldgs.length && reg.polyLocalToWorld) {
+      const hOff = 1.7 * scaleMul;
+      for (let pass = 0; pass < 2; pass++) {
+        c.fillStyle = pass === 0 ? pal.heroShadow : pal.hero;
+        c.strokeStyle = pal.heroStroke; c.lineWidth = 0.75 * scaleMul; c.lineJoin = "round";
+        for (let i = 0; i < bldgs.length; i++) {
+          const poly = reg.polyLocalToWorld(bldgs[i], 0);
+          if (!poly || poly.length < 3) continue;
+          c.beginPath();
+          for (let k = 0; k < poly.length; k++) {
+            const p = toPt(poly[k][0], poly[k][1]);
+            const dx = pass === 0 ? hOff : 0, dy = pass === 0 ? hOff : 0;
+            if (k === 0) c.moveTo(p.cx + dx, p.cy + dy); else c.lineTo(p.cx + dx, p.cy + dy);
+          }
+          c.closePath(); c.fill();
+          if (pass === 1) c.stroke();
+        }
+      }
     }
   }
 
-  function stopRecord() { if (recorder && recorder.state !== "inactive") recorder.stop(); }
+  function drawBaseMap(ctx, w, h, pad, isCozy, baseToCanvas, view) {
+    const reg = window.NBUCampusRegistry;
+    const inf = reg && reg.getInfra ? reg.getInfra() : null;
+    const data = reg && reg.getData ? reg.getData() : null;
+    if (!inf && !data) return false;
 
-  window.NBUKernel?.scope?.("director")?.defer?.(window.NBUKernel?.input?.bind?.({
-    id: "director_panel", code: "KeyD", priority: 600, allowModified: true, allowInModal: true, preventDefault: true,
-    run: (e) => (e.ctrlKey && e.shiftKey ? (togglePanel(), true) : false)
-  }));
-  window.setHudPreset = setHudPreset;
-  window.NBUDirector = {
-    togglePanel, setHudPreset, toggleGuide, setWireframe, sweepWeather, flyShot, flyFpvCurve,
-    playScript, stopScript, startRecord, stopRecord,
-    showWechatHook, showLandmarkPin, showDramaPill, showDisclaimer, showClearModal, hideOverlays,
-    isRecording: () => !!recorder
-  };
-  if (typeof window !== "undefined") {
-    const qp = new URLSearchParams(window.location.search);
-    if (qp.get("director") === "1") window.addEventListener("nbu:ready", () => togglePanel(true), { once: true });
-    if (qp.get("hud") === "clean" || qp.get("hud") === "minimal") window.addEventListener("nbu:ready", () => setHudPreset(qp.get("hud")), { once: true });
+    const z = (view && view.zoom) || 1, px = (view && view.panX) || 0, py = (view && view.panY) || 0, isNight = document.body.classList.contains("night-mode");
+    const pal = getPalette(isCozy, isNight);
+    const key = `v3:${w}x${h}:${pad}:${isCozy ? 1 : 0}:${isNight ? 1 : 0}:${inf ? 1 : 0}:${data ? 1 : 0}`;
+    if (!cache || cache.key !== key) {
+      const dpr = Math.min(2, window.devicePixelRatio || 1.5);
+      const off = document.createElement("canvas");
+      off.width = Math.max(1, Math.round(w * dpr));
+      off.height = Math.max(1, Math.round(h * dpr));
+      const c = off.getContext("2d");
+      c.scale(dpr, dpr);
+      drawVectorWorld(c, w, h, pal, inf, data, reg, (wx, wz) => baseToCanvas(wx, wz, w, h), 1);
+      cache = { key, canvas: off };
+    }
+
+    // 1. Crisp supersampled vector atlas (zoomed/panned on GPU)
+    ctx.fillStyle = pal.park;
+    ctx.fillRect(0, 0, w, h);
+    ctx.save();
+    ctx.translate(w * 0.5 + px, h * 0.5 + py);
+    ctx.scale(z, z);
+    ctx.translate(-w * 0.5, -h * 0.5);
+    ctx.drawImage(cache.canvas, 0, 0, w, h);
+    ctx.restore();
+
+    // 2. Crisp Screen-Space River & Road Labels (NEVER blurred or blown up on zoom!)
+    const roadBoxes = [];
+    const toScreen = (wx, wz) => {
+      const p0 = baseToCanvas(wx, wz, w, h);
+      return { cx: w * 0.5 + (p0.cx - w * 0.5) * z + px, cy: h * 0.5 + (p0.cy - h * 0.5) * z + py };
+    };
+    ctx.save();
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const rv = toScreen(-640, 145);
+    if (rv.cx > 48 && rv.cx < w - 48 && rv.cy > 24 && rv.cy < h - 24) {
+      ctx.font = "800 16px 'PingFang SC','Microsoft YaHei',sans-serif";
+      ctx.strokeStyle = pal.riverHalo; ctx.lineWidth = 4;
+      ctx.strokeText("甬   江", rv.cx, rv.cy);
+      ctx.fillStyle = pal.riverInk; ctx.fillText("甬   江", rv.cx, rv.cy);
+      roadBoxes.push({ x: rv.cx - 38, y: rv.cy - 12, w: 76, h: 24 });
+    }
+    for (let i = 0; i < ROAD_LABELS.length; i++) {
+      const [txt, wx, wz, rot, minZ, col, sz] = ROAD_LABELS[i];
+      if (z < minZ) continue;
+      const pt = toScreen(wx, wz);
+      if (pt.cx < 44 || pt.cx > w - 48 || pt.cy < 28 || pt.cy > h - 28) continue;
+      const fsz = Math.round(sz + 2);
+      ctx.save();
+      ctx.translate(pt.cx, pt.cy);
+      if (rot) ctx.rotate(rot);
+      ctx.font = `700 ${fsz}px 'PingFang SC','Microsoft YaHei',sans-serif`;
+      ctx.strokeStyle = pal.roadHalo; ctx.lineWidth = 3.8; ctx.lineJoin = "round";
+      ctx.strokeText(txt, 0, 0);
+      ctx.fillStyle = isNight ? (col === "#0f766e" ? pal.roadGreen : pal.roadInk) : col;
+      ctx.fillText(txt, 0, 0);
+      ctx.restore();
+      const rw = txt.length * fsz + 12;
+      roadBoxes.push({ x: pt.cx - rw * 0.5, y: pt.cy - 11, w: rw, h: 22 });
+    }
+    // Subtle Apple Maps district watermarks (only on zoomed-in view so 1x overview stays crystal-clean)
+    if (z >= 1.35) {
+      ctx.font = "800 13px 'PingFang SC','Microsoft YaHei',sans-serif";
+      ctx.fillStyle = pal.distInk;
+      for (let i = 0; i < DISTRICT_LABELS.length; i++) {
+        const [dTxt, wx, wz] = DISTRICT_LABELS[i], dp = toScreen(wx, wz);
+        if (dp.cx > 48 && dp.cx < w - 48 && dp.cy > 28 && dp.cy < h - 28) ctx.fillText(dTxt, dp.cx, dp.cy);
+      }
+    }
+    ctx.restore();
+    window._nbuMapRoadBoxes = roadBoxes;
+
+    // 3. Minimalist Glass Compass Rose (top-left)
+    const cx = 26, cy = 26;
+    ctx.save();
+    ctx.fillStyle = pal.ctrlBg;
+    ctx.strokeStyle = pal.ctrlBd; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(cx, cy, 15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = pal.accent;
+    ctx.beginPath(); ctx.moveTo(cx, cy - 10); ctx.lineTo(cx - 3.6, cy + 1.5); ctx.lineTo(cx, cy - 1); ctx.lineTo(cx + 3.6, cy + 1.5); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = pal.ctrlInk; ctx.font = "800 11px Arial"; ctx.textAlign = "center";
+    ctx.fillText("N", cx, cy + 12);
+
+    // 4. Minimalist Zoom-Accurate Scale Bar (bottom-left)
+    const p0 = baseToCanvas(0, 0, w, h), p100 = baseToCanvas(100, 0, w, h);
+    const pxPerM = Math.max(0.02, (Math.abs(p100.cx - p0.cx) / 100) * z);
+    const steps = [50, 100, 150, 200, 300, 500, 1000];
+    let meters = steps[steps.length - 1];
+    for (let i = 0; i < steps.length; i++) { if (steps[i] * pxPerM >= 48) { meters = steps[i]; break; } }
+    const barW = meters * pxPerM, bx = 18, by = h - 16;
+    ctx.fillStyle = pal.ctrlBg;
+    ctx.strokeStyle = pal.ctrlBd; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.roundRect(bx - 8, by - 17, barW + 26, 24, 8); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = pal.scaleTick; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(bx, by - 4); ctx.lineTo(bx, by); ctx.lineTo(bx + barW, by); ctx.lineTo(bx + barW, by - 4); ctx.stroke();
+    ctx.fillStyle = pal.ctrlInk; ctx.textAlign = "center"; ctx.font = "700 12px -apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif";
+    ctx.fillText(meters + " m", bx + barW * 0.5, by - 5.5);
+    ctx.restore();
+    return true;
   }
+
+  function getRadarAtlas(isCozy, isNight) {
+    const reg = window.NBUCampusRegistry, inf = reg?.getInfra?.() || null, data = reg?.getData?.() || null;
+    if (!inf && !data) return null;
+    const key = `${isCozy ? 1 : 0}:${isNight ? 1 : 0}:${inf ? 1 : 0}:${data ? 1 : 0}`;
+    if (radarCache && radarCache.key === key) return radarCache;
+    const b = reg.getBounds ? reg.getBounds() : null;
+    const x0 = b?.minimap_x?.[0] ?? -1120, x1 = b?.minimap_x?.[1] ?? 720;
+    const z0 = b?.minimap_z?.[0] ?? -1340, z1 = b?.minimap_z?.[1] ?? 320;
+    const S = 1100, dx = x1 - x0 || 1, dz = z1 - z0 || 1, sc = S / Math.max(dx, dz);
+    const W = Math.round(dx * sc), H = Math.round(dz * sc);
+    const off = document.createElement("canvas"); off.width = W; off.height = H;
+    const c = off.getContext("2d");
+    const pal = getPalette(isCozy, isNight);
+    drawVectorWorld(c, W, H, pal, inf, data, reg, (x, z) => ({ cx: (x - x0) * sc, cy: (z - z0) * sc }), 1.55);
+    radarCache = { key, canvas: off, x0, z0, sc, W, H, park: pal.park };
+    return radarCache;
+  }
+
+  let radarZones = null;
+  function getRadarZones() {
+    if (radarZones) return radarZones;
+    const zs = window.NBUWorld?.zones?.();
+    if (!zs || !zs.length) return null;
+    radarZones = zs.map((z) => {
+      const t = z.target || z.walkPos || [0, 0, 0];
+      const short = z.isDorm ? (z.name === "西区学生公寓" ? "西区4号" : z.name.replace(/公寓|研究生/g, "").replace("号楼", "号")) : z.name.replace(/宁波大学|·教师教育学院|·小音乐厅|·宁大站/g, "");
+      return { name: z.name, short, x: t[0], z: t[2], isDorm: !!z.isDorm };
+    });
+    return radarZones;
+  }
+
+  const _txtW = new Map();
+  const measW = (ctx, px, txt) => { const k = px + "|" + txt; let v = _txtW.get(k); if (v === undefined) { v = ctx.measureText(txt).width; if (_txtW.size > 512) _txtW.clear(); _txtW.set(k, v); } return v; };
+
+  function drawLocalRadar(ctx, w, h, px, pz, ang, isCozy, wantedOverlay, navOverlay) {
+    const isNight = document.documentElement.dataset.weather === "night" || document.body.classList.contains("night-mode");
+    const atlas = getRadarAtlas(isCozy, isNight);
+    if (!atlas) return false;
+    const s = Math.max(1, Math.min(3, w / 224));
+    const radiusM = window.NBUVehicles?.isDriving?.() ? 210 : 155;
+    const scale = (Math.min(w, h) * 0.5) / radiusM;
+    const cx = w * 0.5, cy = h * 0.5;
+    const toXY = (wx, wz) => [cx + (wx - px) * scale, cy + (wz - pz) * scale];
+    ctx.save();
+    ctx.fillStyle = atlas.park; ctx.fillRect(0, 0, w, h);
+    const sx = (px - atlas.x0) * atlas.sc, sy = (pz - atlas.z0) * atlas.sc;
+    const drawScale = scale / atlas.sc;
+    ctx.drawImage(atlas.canvas, cx - sx * drawScale, cy - sy * drawScale, atlas.W * drawScale, atlas.H * drawScale);
+    if (wantedOverlay) wantedOverlay(ctx, toXY);
+    if (navOverlay) navOverlay(ctx, toXY, cx, cy);
+
+    // Crisp HiDPI-scaled nearby building labels on the local radar (12 CSS px bold!)
+    const rZones = getRadarZones();
+    let nearestName = "";
+    if (rZones) {
+      const near = [];
+      let bestD2 = 1e9;
+      for (let i = 0; i < rZones.length; i++) {
+        const z = rZones[i], dx = z.x - px, dz = z.z - pz, d2 = dx * dx + dz * dz;
+        if (d2 < bestD2) { bestD2 = d2; nearestName = z.name; }
+        if (d2 > radiusM * radiusM * 1.45) continue;
+        const rx = cx + dx * scale, ry = cy + dz * scale;
+        if (rx < 12 * s || rx > w - 12 * s || ry < 22 * s || ry > h - 28 * s) continue;
+        near.push({ z, rx, ry, d2 });
+      }
+      near.sort((a, b) => a.d2 - b.d2);
+      const placed = [
+        { x: 0, y: 0, w: 30 * s, h: 28 * s },
+        { x: w - 32 * s, y: 0, w: 32 * s, h: 28 * s },
+        { x: cx - 10 * s, y: cy - 10 * s, w: 20 * s, h: 20 * s }
+      ];
+      const fPx = Math.round(12 * s);
+      ctx.font = `700 ${fPx}px 'PingFang SC','Microsoft YaHei',sans-serif`;
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      let drawn = 0;
+      for (let i = 0; i < near.length && drawn < 5; i++) {
+        const { z, rx, ry } = near[i];
+        const tw = measW(ctx, fPx, z.short) + 6 * s, th = 15 * s;
+        const lx = Math.max(4 * s, Math.min(w - tw - 4 * s, rx - tw * 0.5));
+        const ly = Math.max(22 * s, Math.min(h - 30 * s - th, ry - th - 4 * s));
+        if (placed.some((b) => lx < b.x + b.w + 2 * s && lx + tw + 2 * s > b.x && ly < b.y + b.h + 2 * s && ly + th + 2 * s > b.y)) continue;
+        placed.push({ x: lx, y: ly, w: tw, h: th });
+        ctx.fillStyle = z.isDorm ? "#0d9488" : (isCozy ? "#059669" : "#e11d48");
+        ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.8 * s;
+        ctx.beginPath(); ctx.arc(rx, ry, 3.2 * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.lineWidth = 3.8 * s; ctx.lineJoin = "round"; ctx.strokeStyle = isNight ? "rgba(15,23,42,0.92)" : "rgba(255,255,255,0.96)";
+        ctx.strokeText(z.short, lx + tw * 0.5, ly + th * 0.5);
+        ctx.fillStyle = isNight ? (z.isDorm ? "#5eead4" : "#f1f5f9") : (z.isDorm ? "#0f766e" : "#0f172a");
+        ctx.fillText(z.short, lx + tw * 0.5, ly + th * 0.5);
+        drawn++;
+      }
+    }
+
+    const accent = isCozy ? "#10b981" : "#f43f5e";
+    ctx.fillStyle = isCozy ? "rgba(16,185,129,0.20)" : "rgba(244,63,94,0.20)";
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, Math.min(w, h) * 0.30, ang - 0.45, ang + 0.45); ctx.closePath(); ctx.fill();
+    ctx.translate(cx, cy); ctx.rotate(ang + Math.PI * 0.5);
+    ctx.fillStyle = accent; ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2.2 * s;
+    ctx.beginPath(); ctx.moveTo(0, -8.5 * s); ctx.lineTo(6 * s, 6.5 * s); ctx.lineTo(0, 3.5 * s); ctx.lineTo(-6 * s, 6.5 * s); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+    ctx.save();
+    ctx.fillStyle = isNight ? "rgba(15,23,42,0.88)" : "rgba(255,255,255,0.92)"; ctx.beginPath(); ctx.roundRect(6 * s, 6 * s, 22 * s, 22 * s, 6 * s); ctx.fill();
+    ctx.fillStyle = isNight ? "#f1f5f9" : "#1e293b"; ctx.font = `800 ${Math.round(11.5 * s)}px Arial`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText("N", 17 * s, 17.5 * s);
+    if (nearestName) {
+      const tag = "附近 · " + nearestName, nPx = Math.round(12 * s);
+      ctx.font = `700 ${nPx}px 'PingFang SC','Microsoft YaHei',sans-serif`;
+      const tw = Math.min(w - 14 * s, measW(ctx, nPx, tag) + 16 * s), bh = 23 * s;
+      ctx.fillStyle = "rgba(15,23,42,0.84)"; ctx.beginPath(); ctx.roundRect((w - tw) * 0.5, h - bh - 5 * s, tw, bh, 8 * s); ctx.fill();
+      ctx.fillStyle = "#ffffff"; ctx.fillText(tag, w * 0.5, h - bh * 0.5 - 4.5 * s, tw - 10 * s);
+    }
+    ctx.restore();
+    return true;
+  }
+
+  function bindMapZoomPan(cv, wrap, state, onRender, onReset) {
+    if (!cv || !wrap) return { didDrag: () => false };
+    let dragging = false, moved = false, sx = 0, sy = 0, px0 = 0, py0 = 0, rafId = 0;
+    const sched = () => { if (!rafId) rafId = requestAnimationFrame(() => { rafId = 0; onRender(); }); };
+    const clampZoom = (z) => Math.max(0.85, Math.min(4.5, z));
+    const clampPan = () => {
+      const r = cv.getBoundingClientRect(), w = r.width || 720, h = r.height || 560;
+      const mx = Math.max(w * 0.22, w * 0.52 * (state.zoom - 0.45));
+      const my = Math.max(h * 0.22, h * 0.52 * (state.zoom - 0.45));
+      state.panX = Math.max(-mx, Math.min(mx, state.panX));
+      state.panY = Math.max(-my, Math.min(my, state.panY));
+    };
+    const zoomAt = (factor, fx, fy) => {
+      const r = cv.getBoundingClientRect(), w = r.width || 720, h = r.height || 560;
+      const oldZ = state.zoom, newZ = clampZoom(oldZ * factor);
+      if (Math.abs(newZ - oldZ) < 1e-4) return;
+      const cx = fx - w * 0.5, cy = fy - h * 0.5, ratio = newZ / oldZ;
+      state.panX = cx - (cx - state.panX) * ratio;
+      state.panY = cy - (cy - state.panY) * ratio;
+      state.zoom = newZ; clampPan();
+      sched();
+    };
+    cv.style.cursor = "grab";
+    cv.setAttribute("tabindex", "0");
+    cv.setAttribute("role", "region");
+    cv.setAttribute("aria-label", "宁波大学交互式校园地图，可用方向键平移、加减号缩放");
+    window.NBUKernel?.input?.bind?.({
+      id: "map_canvas_nav", codes: ["Equal", "NumpadAdd", "Minus", "NumpadSubtract", "Digit0", "Numpad0", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"],
+      priority: 920, allowInModal: true, repeat: true, preventDefault: true,
+      run: (e) => {
+        if (document.activeElement !== cv) return false;
+        const r = cv.getBoundingClientRect(), step = 56;
+        if (e.code === "Equal" || e.code === "NumpadAdd") zoomAt(1.25, r.width * 0.5, r.height * 0.5);
+        else if (e.code === "Minus" || e.code === "NumpadSubtract") zoomAt(1 / 1.25, r.width * 0.5, r.height * 0.5);
+        else if (e.code === "Digit0" || e.code === "Numpad0") { state.zoom = 1; state.panX = 0; state.panY = 0; onRender(); }
+        else if (e.code === "ArrowLeft") { state.panX += step; clampPan(); onRender(); }
+        else if (e.code === "ArrowRight") { state.panX -= step; clampPan(); onRender(); }
+        else if (e.code === "ArrowUp") { state.panY += step; clampPan(); onRender(); }
+        else if (e.code === "ArrowDown") { state.panY -= step; clampPan(); onRender(); }
+        return true;
+      }
+    });
+    cv.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const r = cv.getBoundingClientRect();
+      zoomAt(e.deltaY < 0 ? 1.18 : 1 / 1.18, e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+    cv.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      dragging = true; moved = false; sx = e.clientX; sy = e.clientY; px0 = state.panX; py0 = state.panY;
+      cv.style.cursor = "grabbing"; cv.setPointerCapture?.(e.pointerId);
+    });
+    cv.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      if (Math.hypot(dx, dy) > 5) moved = true;
+      state.panX = px0 + dx; state.panY = py0 + dy; clampPan();
+      sched();
+    });
+    const endDrag = () => { dragging = false; cv.style.cursor = "grab"; };
+    cv.addEventListener("pointerup", endDrag);
+    cv.addEventListener("pointercancel", endDrag);
+
+    const ctl = document.createElement("div");
+    ctl.className = "mp-zoom-ctl";
+    ctl.innerHTML = `<button type="button" data-z="in" aria-label="放大地图">+</button><button type="button" data-z="out" aria-label="缩小地图">−</button><button type="button" data-z="reset" aria-label="重置视图">复位</button>`;
+    wrap.appendChild(ctl);
+    ctl.querySelector("[data-z='in']").onclick = () => { const r = cv.getBoundingClientRect(); zoomAt(1.32, r.width * 0.5, r.height * 0.5); };
+    ctl.querySelector("[data-z='out']").onclick = () => { const r = cv.getBoundingClientRect(); zoomAt(1 / 1.32, r.width * 0.5, r.height * 0.5); };
+    ctl.querySelector("[data-z='reset']").onclick = () => { state.zoom = 1; state.panX = 0; state.panY = 0; onReset ? onReset() : onRender(); };
+    return { didDrag: () => moved };
+  }
+
+  function mountQuickTeleport(teleportTo) {
+    if (document.getElementById("nbu-tp-pop")) return null;
+    const pop = document.createElement("aside");
+    pop.id = "nbu-tp-pop";
+    pop.setAttribute("aria-label", "快速传送");
+    pop.innerHTML = `<div class="tp-head"><span>快速传送</span><button type="button" class="ph-close" id="tp-x" aria-label="关闭">✕</button></div><div class="mp-seg" id="tp-seg" style="margin:8px 12px 6px"><button type="button" data-tg="bldg" class="active">教学 · 地标</button><button type="button" data-tg="dorm">学生宿舍楼</button></div><input type="search" class="mp-search" id="tp-q" placeholder="搜索建筑或几号楼..." style="margin:0 12px 6px;width:calc(100% - 24px)" /><div class="mp-cats" id="tp-cats" style="padding:0 12px;margin-bottom:6px"></div><div class="tp-list" id="tp-list"></div>`;
+    document.body.appendChild(pop);
+    let open = false, grp = "bldg", regFilter = "全部";
+    const REG_NAME = { main: "本部主区", west: "西校区", north: "北校区", east: "东校区" };
+    const BLDG_CATS = ["全部", "本部主区", "西校区", "北校区", "东校区"];
+    const DORM_CATS = ["全部", "学生一村", "本部公寓", "西区公寓", "甬江公寓", "东区公寓", "学生二村"];
+    const dGrpOf = (n) => n.includes("一村") ? "学生一村" : n.includes("二村") ? "学生二村" : n.includes("西区") ? "西区公寓" : n.includes("甬江") ? "甬江公寓" : n.includes("东区") || n.includes("留学生") ? "东区公寓" : "本部公寓";
+    pop.querySelectorAll("#tp-seg [data-tg]").forEach((b) => { b.onclick = () => { grp = b.dataset.tg; regFilter = "全部"; render(); }; });
+    const render = () => {
+      pop.querySelectorAll("#tp-seg [data-tg]").forEach((b) => b.classList.toggle("active", b.dataset.tg === grp));
+      const catsEl = pop.querySelector("#tp-cats"), CATS = grp === "dorm" ? DORM_CATS : BLDG_CATS;
+      catsEl.innerHTML = CATS.map((c) => `<button type="button" class="mp-cat${c === regFilter ? " active" : ""}" data-rc="${c}">${c}</button>`).join("");
+      catsEl.querySelectorAll("[data-rc]").forEach((b) => { b.onclick = () => { regFilter = b.dataset.rc; render(); }; });
+      const list = pop.querySelector("#tp-list"), q = (pop.querySelector("#tp-q")?.value || "").trim().toLowerCase();
+      const zones = window.NBUWorld?.zones?.() || [], p = window._nbuPlayerPos || { x: 0, z: 0 };
+      const items = zones.map((z, i) => {
+        const tx = z.walkPos ? z.walkPos[0] : (z.target ? z.target[0] : 0), tz = z.walkPos ? z.walkPos[2] : (z.target ? z.target[2] : 0);
+        const rName = REG_NAME[z.region] || "本部主区", dGrp = z.isDorm ? dGrpOf(z.name) : rName;
+        return { z, i, rName, dGrp, d: Math.round(Math.hypot(tx - p.x, tz - p.z)) };
+      }).filter((o) => {
+        if (grp === "dorm" ? !o.z.isDorm : o.z.isDorm) return false;
+        if (regFilter !== "全部" && (grp === "dorm" ? o.dGrp !== regFilter : o.rName !== regFilter)) return false;
+        if (q) return o.z.name.toLowerCase().includes(q) || o.rName.includes(q) || o.dGrp.includes(q) || (o.z.name === "西区学生公寓" && "西区公寓4号楼西区4号".includes(q));
+        return true;
+      });
+      if (!items.length) {
+        list.innerHTML = `<div style="padding:20px 12px;text-align:center;color:#64748b;font-size:13.5px">未找到匹配地点<div style="margin-top:10px"><button type="button" class="mp-tp-btn sec" id="tp-clr">清空筛选</button></div></div>`;
+        list.querySelector("#tp-clr").onclick = () => { regFilter = "全部"; pop.querySelector("#tp-q").value = ""; render(); };
+        return;
+      }
+      list.innerHTML = items.map((o) => `<button type="button" class="tp-item" data-ti="${o.i}"><span>${o.z.name === "西区学生公寓" ? "西区公寓4号楼" : o.z.name}<em style="font-style:normal;font-size:12px;color:#64748b;margin-left:6px">${o.rName}</em></span><small>${o.d}m · 传送</small></button>`).join("");
+    };
+    const tpListEl = pop.querySelector("#tp-list");
+    tpListEl.addEventListener("pointerdown", (e) => { if (e.target.closest("[data-ti]")) e.preventDefault(); });
+    tpListEl.addEventListener("click", (e) => { const b = e.target.closest("[data-ti]"); if (!b) return; const idx = Number(b.dataset.ti); toggle(false); teleportTo(idx); });
+    let closeTpModal = null;
+    const toggle = (force) => {
+      open = typeof force === "boolean" ? force : !open;
+      if (open) { window.NBUGTAPhoneMap?.togglePhone?.(false); window.NBUGTAPhoneMap?.toggleMap?.(false); }
+      pop.classList.toggle("open", open);
+      if (open) {
+        render(); if (!window._nbuIsMobile) pop.querySelector("#tp-q")?.focus();
+        closeTpModal?.(); closeTpModal = window.NBUKernel?.modal?.push?.({ id: "quick_tp", blocking: true, onEscape: () => toggle(false) }) || null;
+      } else { closeTpModal?.(); closeTpModal = null; }
+    };
+    pop.querySelector("#tp-x").onclick = () => toggle(false);
+    pop.querySelector("#tp-q").oninput = render;
+    return { toggle };
+  }
+
+  window.NBUCampusMapDraw = { drawBaseMap, drawLocalRadar, bindMapZoomPan, mountQuickTeleport };
+})();
+;
+/* === nbu_gta_phone_map.js === */
+/* nbu_gta_phone_map.js — GTA 风格智能手机任务 + 全屏校园大地图 + 区域名淡入提示 */
+(function () {
+  const theme = document.documentElement.dataset.theme || "vice";
+  const isCozy = theme === "cozy";
+
+  const REG_MAP = { main: "本部主区", west: "西校区", north: "北校区", east: "东校区" };
+  const BLDG_CATS = ["全部", "本部主区", "西校区", "北校区", "东校区"];
+  const DORM_CATS = ["全部", "学生一村", "本部公寓", "西区公寓", "甬江公寓", "东区公寓", "学生二村"];
+  const dormGroupOf = (name) => name.includes("一村") ? "学生一村" : name.includes("二村") ? "学生二村" : name.includes("西区") ? "西区公寓" : name.includes("甬江") ? "甬江公寓" : name.includes("东区") || name.includes("留学生") ? "东区公寓" : "本部公寓";
+  let mapGroup = "bldg"; // "bldg" (教学·地标建筑) | "dorm" (学生宿舍楼)
+
+  const MESSAGES = isCozy ? [
+    { id: "m1", from: "奶蛙队长", tag: "打卡", zone: 1, preview: "真诚图书馆门口阳光正好，先来合个影吧。", body: "真诚图书馆门口阳光正好，先来合个影，顺便进楼逛逛三层大厅。" },
+    { id: "m2", from: "干饭蛙", tag: "美食", zone: 17, preview: "甬江餐厅刚出炉，快过来集合！", body: "甬江餐厅刚出炉，沿着林荫道走过去很近，到了叫我。" },
+    { id: "m3", from: "地铁向导", tag: "观光", zone: 13, preview: "高架二号线快进站了，来坐一圈看全校。", body: "宁波大学站高架二号线快进站了，上车可以俯瞰整个校园。" }
+  ] : [
+    { id: "m1", from: "阿杰", tag: "飙车", zone: 11, raceId: "race_south_axis", preview: "南门“甬江浪潮”下集合，跑一趟滨江线！", body: "我把车停在南门“甬江浪潮”下了。过了真诚图书馆，沿甬江滨江线一路冲到潘天寿艺术学院！" },
+    { id: "m2", from: "老陈", tag: "接头", zone: 7, raceId: "race_clocktower", preview: "红砖钟楼上的 10:29，猜到是哪天了吗？", body: "从南门过真诚图书馆，抬头看红砖钟楼。10:29，记的就是宁大校庆日 10 月 29 日。过了林杏琴会堂，咱们北大门见！" },
+    { id: "m3", from: "夜莺", tag: "挑战", zone: 12, raceId: "race_stadium", preview: "穿过应麟路的白鹭林，来跑东区环道！", body: "从真诚图书馆出发，穿过应麟路“白鹭林·天使之路”。过安中大楼，绕东区体育场，再经甬江餐厅冲到周奕卿体育馆！" },
+    { id: "m4", from: "早八搭子", tag: "支线", zone: 2, raceId: "gig_early_class", preview: "快迟到了！从南门冲去包玉书科学楼占位。", body: "还有不到 2 分钟上课，骑车或者冲刺穿过中轴直奔包玉书科学楼！" },
+    { id: "m5", from: "图书管理员", tag: "支线", zone: 1, raceId: "gig_library_book", preview: "有本孤本快超期了，速从甬江餐厅送回图书馆。", body: "帮我把书从甬江餐厅一路送到真诚图书馆门口，别超时间！" },
+    { id: "m6", from: "校园闪送", tag: "支线", zone: 8, raceId: "gig_campus_express", preview: "急单：把道具箱从体育场送到林杏琴会堂。", body: "晚会开场在即，从东区体育场经钟楼直达林杏琴会堂，算你头功！" }
+  ];
+
+  let phoneOpen = false, mapOpen = false, activeMsg = null, activeCat = "全部";
+  let activeTarget = null, lastZoneIdx = -1, zoneToastTimer = null, arrivalTimer = null;
+  let phoneScope = null, closePhoneModal = null, closeMapModal = null;
+
+  function getZones() { return (window.NBUWorld && window.NBUWorld.zones && window.NBUWorld.zones()) || []; }
+  function getPlayerXZ() { const p = window._nbuPlayerPos; if (p) return { x: p.x, z: p.z }; const cam = window._nbuCamera; return cam ? { x: cam.position.x, z: cam.position.z } : { x: 0, z: 0 }; }
+  function zoneXZ(z) { if (!z) return { x: 0, z: 0 }; if (z.walkPos) return { x: z.walkPos[0], z: z.walkPos[2] }; return z.target ? { x: z.target[0], z: z.target[2] } : { x: 0, z: 0 }; }
+  function distToZone(z) { const p = getPlayerXZ(), t = zoneXZ(z); return Math.round(Math.hypot(t.x - p.x, t.z - p.z)); }
+
+  function injectStyles() {
+    if (document.getElementById("nbu-pm-style")) return;
+    const accent = isCozy ? "#047857" : "#d91b4c";
+    const accent2 = isCozy ? "#065f46" : "#b45309";
+    const bg = isCozy ? "rgba(255,255,255,0.94)" : "rgba(255,252,248,0.94)";
+    const panel = isCozy ? "#f0fdf4" : "#ffffff";
+    const fg = isCozy ? "#0f2922" : "#0f172a";
+    const sub = isCozy ? "#47695e" : "#475569";
+    const border = isCozy ? "rgba(16,185,129,0.22)" : "rgba(15,23,42,0.11)";
+    const css = `
+      #zone-banner{position:fixed;top:70px;left:22px;z-index:24;display:flex;align-items:center;gap:10px;pointer-events:none;opacity:0;transform:translateX(-10px);transition:opacity .35s ease,transform .35s ease;color:#0f172a;background:rgba(255,252,248,0.90);padding:8px 15px;border-radius:12px;border:1px solid rgba(255,255,255,0.9);box-shadow:0 8px 24px rgba(15,23,42,.12);backdrop-filter:blur(12px)}
+      #zone-banner.show{opacity:1;transform:none}
+      #zone-banner i{width:18px;height:3px;border-radius:99px;background:${accent};display:inline-block}
+      #zone-banner span{font:700 15.5px/1.2 "PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:.04em}
+      #nav-banner{position:fixed;bottom:224px;left:16px;z-index:16;display:none;align-items:center;gap:10px;padding:10px 14px;border-radius:14px;background:${bg};border:1px solid rgba(255,255,255,0.9);color:${fg};box-shadow:0 10px 28px rgba(15,23,42,.14);backdrop-filter:blur(14px);max-width:274px}
+      #nav-banner.show{display:flex}
+      .nav-ico{width:32px;height:32px;border-radius:9px;background:${accent};color:#fff;display:grid;place-items:center;flex-shrink:0}
+      .nav-main{min-width:0;flex:1}.nav-t{font-size:14.5px;font-weight:700;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .nav-s{font-size:13px;color:${sub};margin-top:2px;font-variant-numeric:tabular-nums}
+      .nav-x{border:none;background:transparent;color:${sub};font-size:14px;padding:2px 4px;cursor:pointer}
+      #gta-phone{position:fixed;right:18px;bottom:18px;z-index:35;width:304px;height:min(468px,calc(100vh - 92px));border-radius:26px;background:${bg};color:${fg};border:1.5px solid rgba(255,255,255,0.95);box-shadow:0 24px 60px rgba(15,23,42,.18);display:flex;flex-direction:column;overflow:hidden;transform:translateY(115%);opacity:0;pointer-events:none;transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .22s ease;backdrop-filter:blur(18px)}
+      #gta-phone.open{transform:translateY(0);opacity:1;pointer-events:auto}
+      .ph-top{display:flex;justify-content:space-between;align-items:center;padding:12px 18px 8px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;color:${sub};border-bottom:1px solid ${border}}
+      .ph-head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px 10px;font-size:16px;font-weight:800;letter-spacing:.01em}
+      .ph-close{border:1px solid ${border};background:${panel};color:${fg};width:30px;height:30px;border-radius:999px;cursor:pointer;display:grid;place-items:center;font-size:13px}
+      .ph-body{flex:1;overflow-y:auto;padding:8px 14px 14px;display:flex;flex-direction:column;gap:9px;scrollbar-width:thin;scrollbar-color:rgba(15,23,42,.18) transparent}.ph-body::-webkit-scrollbar,.tp-list::-webkit-scrollbar{width:4px}.ph-body::-webkit-scrollbar-thumb,.tp-list::-webkit-scrollbar-thumb{background:rgba(15,23,42,.20);border-radius:99px}
+      .ph-item{text-align:left;border:1px solid ${border};background:${panel};color:${fg};border-radius:14px;padding:12px 14px;cursor:pointer;box-shadow:0 2px 8px rgba(15,23,42,.04);transition:border-color .15s ease,transform .15s ease,box-shadow .15s ease}
+      .ph-item:hover{border-color:${accent};transform:translateY(-1px);box-shadow:0 6px 16px rgba(15,23,42,.08)}
+      .ph-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;font-size:14px;font-weight:700}
+      .ph-tag{font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;background:${accent};color:#fff}
+      .ph-prev{font-size:13px;color:${sub};line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+      .ph-msg-box{background:${panel};border:1px solid ${border};border-radius:14px;padding:14px;font-size:13.5px;line-height:1.65}
+      .ph-mini{width:100%;height:132px;border-radius:12px;background:#eef5f0;border:1px solid ${border};display:block;margin-top:8px}
+      .ph-cta{width:100%;margin-top:10px;padding:11px 14px;border:none;border-radius:12px;background:${accent};color:#fff;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 6px 16px rgba(244,63,94,.22)}
+      .ph-cta.sec{background:${panel};color:${fg};border:1px solid ${border};margin-top:6px;box-shadow:none}
+      .ph-actions{display:grid;grid-template-columns:1.3fr 1fr;gap:8px}.ph-actions .ph-cta{margin:0}
+      #gta-map{position:fixed;inset:0;z-index:38;background:rgba(244,247,242,0.96);color:${fg};display:none;grid-template-columns:316px 1fr;backdrop-filter:blur(16px)}
+      #gta-map.open{display:grid}
+      .mp-side{display:flex;flex-direction:column;border-right:1px solid ${border};background:${bg};padding:16px 14px 12px;overflow:hidden}
+      .mp-title{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:18.5px;font-weight:800;letter-spacing:.01em}
+      .mp-seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:12px;background:rgba(15,23,42,0.06);margin-bottom:9px}
+      .mp-seg button{border:none;background:transparent;color:${sub};padding:7px 8px;border-radius:9px;font-size:13.5px;font-weight:700;cursor:pointer;transition:background .15s ease,color .15s ease,box-shadow .15s ease}
+      .mp-seg button.active{background:#fff;color:${accent};box-shadow:0 2px 8px rgba(15,23,42,0.10)}
+      .mp-search{width:100%;padding:10px 13px;border-radius:11px;border:1px solid ${border};background:${panel};color:${fg};font-size:14px;outline:none;margin-bottom:9px}
+      .mp-search:focus{border-color:${accent}}
+      .mp-cats{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:9px}
+      .mp-cat{border:1px solid ${border};background:#fff;color:${sub};padding:5px 12px;border-radius:999px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;flex-shrink:0}
+      .mp-cat.active{background:${accent};border-color:${accent};color:#fff}
+      .mp-list{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:0 3px 4px 0;scrollbar-width:thin;scrollbar-color:rgba(15,23,42,.20) transparent}
+      .mp-list::-webkit-scrollbar{width:5px}.mp-list::-webkit-scrollbar-track{background:transparent}.mp-list::-webkit-scrollbar-thumb{background:rgba(15,23,42,.20);border-radius:99px}
+      .mp-loc{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid ${border};background:#fff;color:${fg};padding:10px 12px;border-radius:12px;cursor:pointer;text-align:left;transition:border-color .15s ease,background .15s ease;flex-shrink:0}
+      .mp-loc:hover,.mp-loc.active{border-color:${accent};background:${isCozy ? "#ecfdf5" : "#fff5f7"}}
+      .mp-loc b{font-size:14.5px;font-weight:700;line-height:1.3;display:block}.mp-loc small{font-size:12.5px;color:${sub};display:block;margin-top:2px}
+      .mp-dist{font-size:13.5px;font-weight:700;font-variant-numeric:tabular-nums;color:${accent2};white-space:nowrap}.mp-row-r{display:flex;align-items:center;gap:7px;flex-shrink:0}
+      .mp-tp-btn{border:none;background:${accent};color:#fff;font-size:13px;font-weight:700;min-height:30px;padding:5px 13px;border-radius:999px;cursor:pointer}
+      .mp-tp-btn.sec{background:rgba(15,23,42,0.06);color:${fg}}
+      .mp-tp-btn:focus-visible,.mp-zoom-ctl button:focus-visible,.mp-loc:focus-visible,#mp-canvas:focus-visible{outline:2px solid ${accent};outline-offset:2px}
+      .mp-canvas-wrap{position:relative;display:flex;flex-direction:column;overflow:hidden;background:${isCozy ? "#e9f2e4" : "#edf3e8"}}#mp-canvas{width:100%;height:100%;display:block;touch-action:none}
+      .mp-bar{position:absolute;top:12px;right:12px;display:flex;align-items:center;gap:8px;background:rgba(255,255,255,0.94);border:1px solid rgba(15,23,42,0.08);padding:6px 13px;border-radius:999px;font-size:13.5px;font-weight:600;font-variant-numeric:tabular-nums;color:#1e293b;box-shadow:0 4px 16px rgba(15,23,42,.08);backdrop-filter:blur(12px)}
+      .mp-zoom-ctl{position:absolute;right:14px;bottom:14px;display:flex;flex-direction:column;background:rgba(255,255,255,0.92);border:1px solid rgba(15,23,42,0.08);border-radius:12px;overflow:hidden;box-shadow:0 6px 18px rgba(15,23,42,.10);backdrop-filter:blur(12px);z-index:4}
+      .mp-zoom-ctl button{border:none;border-bottom:1px solid rgba(15,23,42,0.07);background:transparent;color:#1e293b;min-width:38px;height:36px;padding:0 6px;font-size:17px;font-weight:600;cursor:pointer}.mp-zoom-ctl button:last-child{border-bottom:none}.mp-zoom-ctl button:hover{background:rgba(15,23,42,0.05)}.mp-zoom-ctl button[data-z="reset"]{font-size:11.5px;font-weight:700}
+      #nbu-tp-pop{position:fixed;top:64px;right:18px;z-index:34;width:308px;max-height:min(480px,calc(100vh - 88px));display:none;flex-direction:column;border-radius:20px;background:${bg};color:${fg};border:1.5px solid rgba(255,255,255,0.95);box-shadow:0 20px 50px rgba(15,23,42,.18);backdrop-filter:blur(18px);overflow:hidden}#nbu-tp-pop.open{display:flex}
+      .tp-head{display:flex;justify-content:space-between;align-items:center;padding:13px 14px 4px;font-size:16px;font-weight:800;flex-shrink:0}
+      #nbu-tp-pop .mp-search{flex-shrink:0}#nbu-tp-pop .mp-cats{flex-shrink:0;flex-wrap:wrap;overflow:visible;gap:6px;padding:0 12px 8px;margin:0}
+      .tp-list{flex:1;min-height:0;overflow-y:auto;padding:2px 12px 12px;display:flex;flex-direction:column;gap:6px;scrollbar-width:thin;scrollbar-color:rgba(15,23,42,.18) transparent}
+      .tp-item{display:flex;justify-content:space-between;align-items:center;border:1px solid ${border};background:${panel};color:${fg};padding:10px 12px;border-radius:11px;cursor:pointer;font-size:14px;font-weight:600;flex-shrink:0}.tp-item:hover{border-color:${accent};background:${isCozy ? "#ecfdf5" : "#fff5f7"}}.tp-item small{color:${accent};font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+      @media(max-width:860px){#gta-map.open{grid-template-columns:1fr;grid-template-rows:minmax(254px,38%) 1fr}.mp-side{border-right:none;border-bottom:1px solid ${border};padding:10px 12px 8px}.mp-title{margin-bottom:6px;font-size:17px}.mp-search{padding:8px 11px;margin-bottom:6px;font-size:13.5px}.mp-cats{margin-bottom:6px}.mp-loc{padding:7px 11px}.mp-loc small{display:inline;margin-left:6px}.mp-loc b{display:inline}#gta-phone{right:10px;left:10px;width:auto;height:72dvh}}
+    `;
+    const st = document.createElement("style");
+    st.id = "nbu-pm-style";
+    st.textContent = css;
+    document.head.appendChild(st);
+  }
+
+  function buildDOM() {
+    if (document.getElementById("gta-phone")) return;
+    const banner = document.createElement("div"); banner.id = "zone-banner"; banner.innerHTML = "<i></i><span id='zone-banner-txt'></span>"; document.body.appendChild(banner);
+    const nav = document.createElement("div"); nav.id = "nav-banner";
+    nav.innerHTML = `<div class="nav-ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div><div class="nav-main"><div class="nav-t" id="nav-t"></div><div class="nav-s" id="nav-s"></div></div><button type="button" class="nav-x" id="nav-clear" aria-label="取消导航">✕</button>`;
+    document.body.appendChild(nav); nav.querySelector("#nav-clear").onclick = () => clearNav();
+    const ph = document.createElement("aside"); ph.id = "gta-phone"; ph.setAttribute("aria-label", "随身手机");
+    ph.innerHTML = `<div class="ph-top"><span id="ph-clock">10:25</span><span>5G</span></div><div class="ph-head"><span id="ph-title">消息</span><button type="button" class="ph-close" id="ph-x" aria-label="关闭手机">✕</button></div><div class="ph-body" id="ph-body"></div>`;
+    document.body.appendChild(ph); ph.querySelector("#ph-x").onclick = () => togglePhone(false);
+
+    const mp = document.createElement("section");
+    mp.id = "gta-map";
+    mp.setAttribute("aria-label", "校园大地图");
+    mp.innerHTML = `
+      <div class="mp-side">
+        <div class="mp-title"><span>校园地图</span><button type="button" class="ph-close" id="mp-x" aria-label="关闭地图">✕</button></div>
+        <div class="mp-seg" id="mp-seg"><button type="button" data-grp="bldg" class="active">教学 · 地标建筑</button><button type="button" data-grp="dorm">学生宿舍楼</button></div>
+        <input type="search" class="mp-search" id="mp-search" placeholder="搜索建筑、校区或几号宿舍楼..." />
+        <div class="mp-cats" id="mp-cats"></div>
+        <div class="mp-list" id="mp-list"></div>
+      </div>
+      <div class="mp-canvas-wrap">
+        <canvas id="mp-canvas"></canvas>
+        <div class="mp-bar"><span id="mp-status">滚轮缩放 · 拖动平移 · 双击直达</span><button type="button" class="mp-tp-btn" id="mp-tp-quick" hidden>直接传送</button><button type="button" class="mp-tp-btn sec" id="mp-cancel" hidden>取消</button></div>
+      </div>`;
+    document.body.appendChild(mp);
+    mp.querySelector("#mp-x").onclick = () => toggleMap(false);
+    mp.querySelectorAll("#mp-seg [data-grp]").forEach((btn) => {
+      btn.onclick = () => { mapGroup = btn.dataset.grp; activeCat = "全部"; renderMapList(); renderMapCanvas(); };
+    });
+    mp.querySelector("#mp-search").oninput = () => { renderMapList(); renderMapCanvas(); };
+    mp.querySelector("#mp-tp-quick").onclick = () => { if (activeTarget != null) teleportToZone(activeTarget); };
+    mp.querySelector("#mp-cancel").onclick = clearNav;
+    const cv = mp.querySelector("#mp-canvas");
+    mapZoomCtl = window.NBUCampusMapDraw?.bindMapZoomPan?.(cv, mp.querySelector(".mp-canvas-wrap"), mapView, renderMapCanvas) || null;
+    cv.onclick = onMapCanvasClick;
+    cv.ondblclick = onMapCanvasDblClick;
+    quickTp = window.NBUCampusMapDraw?.mountQuickTeleport?.(teleportToZone) || null;
+
+    const mm = document.getElementById("minimap-wrap");
+    if (mm) { mm.style.cursor = "pointer"; mm.title = "打开校园地图 (M)"; mm.onclick = () => toggleMap(true); }
+  }
+
+  function showZoneBanner(name) {
+    const el = document.getElementById("zone-banner"), txt = document.getElementById("zone-banner-txt");
+    if (!el || !txt || !name) return;
+    txt.textContent = name;
+    el.classList.add("show");
+    clearTimeout(zoneToastTimer);
+    zoneToastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  function setNav(zoneIdx) {
+    const zones = getZones(), z = zones[zoneIdx];
+    if (!z) return;
+    activeTarget = zoneIdx;
+    syncNavKey();
+    updateNavBanner();
+    renderMapList();
+    showZoneBanner(z.name);
+  }
+
+  function clearNav() {
+    clearTimeout(arrivalTimer); arrivalTimer = null;
+    activeTarget = null;
+    syncNavKey();
+    const el = document.getElementById("nav-banner");
+    if (el) el.classList.remove("show");
+    renderMapList();
+  }
+
+  function updateNavBanner() {
+    const el = document.getElementById("nav-banner");
+    if (!el || activeTarget == null) return;
+    if (nextWaypoint()) { el.classList.remove("show"); return; }
+    const targetIdx = activeTarget, z = getZones()[targetIdx];
+    if (!z) return;
+    const d = distToZone(z);
+    if (d <= 18) {
+      el.querySelector("#nav-t").textContent = "已到达 · " + z.name;
+      el.querySelector("#nav-s").textContent = "导航完成";
+      el.classList.add("show");
+      if (!arrivalTimer) arrivalTimer = setTimeout(() => { arrivalTimer = null; if (activeTarget === targetIdx) clearNav(); }, 2500);
+      return;
+    }
+    clearTimeout(arrivalTimer); arrivalTimer = null;
+    const sec = Math.max(5, Math.round(d / (window.NBUVehicles?.isDriving?.() ? 14 : 4.5)));
+    el.querySelector("#nav-t").textContent = "前往 " + z.name;
+    el.querySelector("#nav-s").textContent = `${d} 米 · 约 ${sec} 秒`;
+    el.classList.add("show");
+  }
+
+  function drawMiniPreview(canvas, targetIdx) {
+    const isN = document.body.classList.contains("night-mode");
+    const ctx = canvas.getContext("2d"), w = canvas.width = canvas.clientWidth * 2 || 480, h = canvas.height = canvas.clientHeight * 2 || 240;
+    ctx.fillStyle = isN ? "#0f172a" : "#edf3e8"; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = isN ? "#123854" : "#bee2f7"; ctx.fillRect(0, h * 0.78, w, h * 0.22);
+    ctx.strokeStyle = isN ? "#334155" : "#ffffff"; ctx.lineWidth = 12;
+    ctx.beginPath(); ctx.moveTo(0, h * 0.62); ctx.lineTo(w, h * 0.62); ctx.moveTo(w * 0.26, 0); ctx.lineTo(w * 0.26, h); ctx.moveTo(w * 0.72, 0); ctx.lineTo(w * 0.72, h); ctx.stroke();
+    ctx.fillStyle = isN ? "#1e293b" : "#f5d7b4"; ctx.strokeStyle = isN ? "#475569" : "#d8a978"; ctx.lineWidth = 2;
+    [[w * 0.34, h * 0.16, w * 0.30, h * 0.36], [w * 0.05, h * 0.14, w * 0.14, h * 0.38], [w * 0.78, h * 0.18, w * 0.16, h * 0.34]].forEach(([bx, by, bw, bh]) => { ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 10); ctx.fill(); ctx.stroke(); });
+    const z = getZones()[targetIdx], sx = w * 0.26, sy = h * 0.62, ex = w * 0.72, ey = h * 0.28;
+    ctx.strokeStyle = isCozy ? "#10b981" : "#f43f5e"; ctx.lineWidth = 8; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, sy); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.fillStyle = "#fff"; ctx.strokeStyle = isCozy ? "#059669" : "#0284c7"; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(sx, sy, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = isCozy ? "#059669" : "#f43f5e"; ctx.beginPath(); ctx.arc(ex, ey, 11, 0, Math.PI * 2); ctx.fill();
+    if (z) {
+      const lbl = z.name; ctx.font = "700 22px 'PingFang SC','Microsoft YaHei',sans-serif"; const tw = ctx.measureText(lbl).width + 24, lx = Math.min(w - tw - 12, Math.max(12, ex - tw / 2));
+      ctx.fillStyle = isCozy ? "#059669" : "#0f172a"; ctx.beginPath(); ctx.roundRect(lx, ey - 46, tw, 34, 10); ctx.fill();
+      ctx.fillStyle = "#fff"; ctx.fillText(lbl, lx + 12, ey - 22);
+    }
+  }
+
+  function renderPhone() {
+    const body = document.getElementById("ph-body"), title = document.getElementById("ph-title");
+    if (!body || !title) return;
+    if (!activeMsg) {
+      title.textContent = "消息";
+      const fmtBest = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+      body.innerHTML = MESSAGES.map(m => {
+        const best = m.raceId ? window.NBUViceRaces?.getBest?.(m.raceId) : null;
+        const tag = best != null ? `✓ ${fmtBest(best)}` : m.tag;
+        return `<button type="button" class="ph-item" data-mid="${m.id}"><div class="ph-row"><span>${m.from}</span><span class="ph-tag">${tag}</span></div><div class="ph-prev">${m.preview}</div></button>`;
+      }).join("");
+      body.querySelectorAll("[data-mid]").forEach(btn => { btn.onclick = () => { activeMsg = MESSAGES.find(x => x.id === btn.dataset.mid); renderPhone(); }; });
+      return;
+    }
+    const z = getZones()[activeMsg.zone], d = z ? distToZone(z) : 0, race = theme === "vice" && activeMsg.raceId;
+    title.textContent = activeMsg.from;
+    body.innerHTML = `<div class="ph-msg-box">${activeMsg.body}</div><canvas class="ph-mini" id="ph-mini-cv"></canvas><div style="font-size:12.5px;opacity:.82;margin-top:4px">${z ? z.name : ""} · 直线约 ${d} 米</div>${race ? `<div class="ph-actions"><button type="button" class="ph-cta" id="ph-race">${activeMsg.raceId.startsWith("gig_") ? "接下跑腿任务" : "开始竞速挑战"}</button><button type="button" class="ph-cta sec" id="ph-nav">导航前往</button></div>` : '<button type="button" class="ph-cta" id="ph-nav">开始导航</button>'}<button type="button" class="ph-cta sec" id="ph-back">返回消息</button>`;
+    drawMiniPreview(body.querySelector("#ph-mini-cv"), activeMsg.zone);
+    if (race) body.querySelector("#ph-race").onclick = () => { window.NBUViceRaces?.start?.(activeMsg.raceId); togglePhone(false); syncNavKey(); };
+    body.querySelector("#ph-nav").onclick = () => { setNav(activeMsg.zone); togglePhone(false); };
+    body.querySelector("#ph-back").onclick = () => { activeMsg = null; renderPhone(); };
+  }
+
+  function togglePhone(force) {
+    const el = document.getElementById("gta-phone"); if (!el) return;
+    phoneOpen = typeof force === "boolean" ? force : !phoneOpen;
+    if (phoneOpen) { if (mapOpen) toggleMap(false); quickTp?.toggle?.(false); }
+    window._nbuPhoneOpen = phoneOpen; el.classList.toggle("open", phoneOpen);
+    if (phoneOpen) { renderPhone(); closePhoneModal?.(); closePhoneModal = window.NBUKernel?.modal?.push?.({ id: "gta_phone", blocking: true, onEscape: () => togglePhone(false) }) || null; }
+    else { closePhoneModal?.(); closePhoneModal = null; }
+  }
+
+  function filteredZones() {
+    const q = (document.getElementById("mp-search")?.value || "").trim().toLowerCase();
+    return getZones().map((z, i) => {
+      const reg = REG_MAP[z.region] || "本部主区", dGrp = z.isDorm ? dormGroupOf(z.name) : reg;
+      const cat = z.isDorm ? `${dGrp} · ${reg}` : reg;
+      return { z, i, reg, dGrp, cat, isDorm: !!z.isDorm, d: distToZone(z) };
+    }).filter(o => {
+      if (mapGroup === "dorm" ? !o.isDorm : o.isDorm) return false;
+      if (activeCat !== "全部" && (mapGroup === "dorm" ? o.dGrp !== activeCat : o.reg !== activeCat)) return false;
+      if (q) return o.z.name.toLowerCase().includes(q) || o.cat.toLowerCase().includes(q) || (o.z.name === "西区学生公寓" && "西区公寓4号楼西区4号".includes(q));
+      return true;
+    });
+  }
+
+  function renderMapList() {
+    const catsEl = document.getElementById("mp-cats"), listEl = document.getElementById("mp-list");
+    if (!catsEl || !listEl) return;
+    document.querySelectorAll("#mp-seg [data-grp]").forEach((b) => b.classList.toggle("active", b.dataset.grp === mapGroup));
+    const cats = mapGroup === "dorm" ? DORM_CATS : BLDG_CATS;
+    catsEl.innerHTML = cats.map(c => `<button type="button" class="mp-cat${c === activeCat ? " active" : ""}" data-cat="${c}">${c}</button>`).join("");
+    catsEl.querySelectorAll("[data-cat]").forEach(b => { b.onclick = () => { activeCat = b.dataset.cat; renderMapList(); renderMapCanvas(); }; });
+    const zones = filteredZones().sort((a, b) => a.d - b.d);
+    listEl.innerHTML = zones.map(o => `
+      <div class="mp-loc${activeTarget === o.i ? " active" : ""}" data-zi="${o.i}" role="button" tabindex="0">
+        <div><b>${o.z.name === "西区学生公寓" ? "西区公寓4号楼" : o.z.name}</b><small>${o.cat}</small></div>
+        <div class="mp-row-r"><span class="mp-dist">${o.d}m</span><button type="button" class="mp-tp-btn" data-tp="${o.i}">传送</button></div>
+      </div>`).join("");
+    listEl.querySelectorAll("[data-zi]").forEach(b => { b.onclick = () => setNav(Number(b.dataset.zi)); b.ondblclick = () => teleportToZone(Number(b.dataset.zi)); });
+    listEl.querySelectorAll("[data-tp]").forEach(b => { b.onclick = (e) => { e.stopPropagation(); teleportToZone(Number(b.dataset.tp)); }; });
+  }
+
+  let mapNodes = [], mapView = { zoom: 1, panX: 0, panY: 0 }, mapZoomCtl = null, quickTp = null;
+  function teleportToZone(idx) {
+    if (idx == null || !window.goZone) return;
+    if (window.NBUViceRaces?.isActive?.() && !window.confirm("当前正在竞速挑战中，传送将退出比赛，确定继续？")) return;
+    window.NBUViceRaces?.stop?.();
+    window.goZone(idx);
+    window.NBUPlayfeelPolish?.flashTeleport?.();
+    if (mapOpen) toggleMap(false);
+    const z = getZones()[idx];
+    if (z) showZoneBanner("已传送 · " + z.name);
+  }
+  function getNavPath(tx, tz) {
+    const p = getPlayerXZ();
+    return window.NBURoadNav?.findPath?.(p.x, p.z, tx, tz) ?? [p, { x: tx, z: p.z }, { x: tx, z: tz }];
+  }
+
+  function nextWaypoint() {
+    return window.NBUViceRaces?.isActive?.() && window.NBUViceRaces.getNextWaypoint?.();
+  }
+
+  function syncNavKey() {
+    const wp = nextWaypoint();
+    let key = wp ? `race:${wp.x},${wp.z}` : activeTarget != null ? "z:" + activeTarget : "";
+    if (key && window.NBURoadNav?.isReady?.() === false) key += ":pending";
+    if (key === window._nbuNavKey) return;
+    window._nbuNavKey = key;
+    if (mapOpen) renderMapCanvas();
+  }
+
+  function drawNavRoute(ctx, toXY, wp, mini = false) {
+    const zone = activeTarget != null && getZones()[activeTarget];
+    if (!wp && !zone) return;
+    const t = wp || zoneXZ(zone), path = getNavPath(t.x, t.z);
+    ctx.save();
+    ctx.strokeStyle = ctx.shadowColor = wp ? "#ffd34e" : isCozy ? "#10b981" : "#ff2a85";
+    ctx.shadowBlur = mini ? 6 : 14;
+    ctx.lineWidth = mini ? 2.6 : 4.5; ctx.lineCap = ctx.lineJoin = "round";
+    ctx.beginPath();
+    path.forEach(({ x, z }, i) => i ? ctx.lineTo(...toXY(x, z)) : ctx.moveTo(...toXY(x, z)));
+    ctx.stroke();
+    if (mini || wp) {
+      ctx.fillStyle = wp ? "#ffd34e" : isCozy ? "#059669" : "#ffbe3b";
+      ctx.beginPath(); ctx.arc(...toXY(t.x, t.z), mini ? 4.2 : 9, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function baseWorldToCanvas(x, z, w, h) {
+    const b = window.NBUCampusRegistry?.getBounds?.();
+    const x0 = b?.minimap_x?.[0] ?? -1120, x1 = b?.minimap_x?.[1] ?? 720;
+    const z0 = b?.minimap_z?.[0] ?? -1340, z1 = b?.minimap_z?.[1] ?? 320;
+    const pad = 20, vw = Math.max(1, w - pad * 2), vh = Math.max(1, h - pad * 2);
+    const dx = x1 - x0 || 1, dz = z1 - z0 || 1, sc = Math.min(vw / dx, vh / dz);
+    const ox = pad + (vw - dx * sc) * 0.5, oy = pad + (vh - dz * sc) * 0.5;
+    return { cx: ox + (x - x0) * sc, cy: oy + (z - z0) * sc };
+  }
+  function worldToCanvas(x, z, w, h) {
+    const p0 = baseWorldToCanvas(x, z, w, h);
+    return { cx: w * 0.5 + (p0.cx - w * 0.5) * mapView.zoom + mapView.panX, cy: h * 0.5 + (p0.cy - h * 0.5) * mapView.zoom + mapView.panY };
+  }
+
+  function renderMapCanvas() {
+    const cv = document.getElementById("mp-canvas");
+    if (!cv || !mapOpen) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = cv.clientWidth || 720, h = cv.clientHeight || 560, tw = Math.round(w * dpr), th = Math.round(h * dpr);
+    if (cv.width !== tw || cv.height !== th) { cv.width = tw; cv.height = th; }
+    const ctx = cv.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+
+    // 1. 1:1 Official NBU Vector Campus Map (GPU-synced zoom & pan!)
+    const pad = 20;
+    if (!window.NBUCampusMapDraw?.drawBaseMap?.(ctx, w, h, pad, isCozy, baseWorldToCanvas, mapView)) {
+      ctx.fillStyle = isCozy ? "#d4eab8" : "#d9ecc2"; ctx.fillRect(0, 0, w, h);
+      const ortho = window._nbuCaptureOrthoMap?.();
+      if (ortho) { ctx.save(); ctx.translate(w * 0.5 + mapView.panX, h * 0.5 + mapView.panY); ctx.scale(mapView.zoom, mapView.zoom); ctx.translate(-w * 0.5, -h * 0.5); ctx.drawImage(ortho, pad, pad, w - pad * 2, h - pad * 2); ctx.restore(); }
+    }
+    const allZones = getZones(), visible = filteredZones();
+    const p = getPlayerXZ(), pp = worldToCanvas(p.x, p.z, w, h);
+    mapNodes = [];
+
+    // 2. Active glowing navigation route
+    const wp = nextWaypoint(), target = allZones[activeTarget], st = document.getElementById("mp-status");
+    drawNavRoute(ctx, (x, z) => {
+      const { cx, cy } = worldToCanvas(x, z, w, h);
+      return [cx, cy];
+    }, wp);
+    const brand = isCozy ? "奶蛙宁大" : "风华宁大", tpBtn = document.getElementById("mp-tp-quick"), cxBtn = document.getElementById("mp-cancel");
+    if (st) st.textContent = wp ? `下一检查点 · ${wp.name}` : target
+      ? `${target.name} · ${distToZone(target)}m` : `${brand} · 滚轮缩放 · 双击直达`;
+    if (tpBtn) tpBtn.hidden = !target;
+    if (cxBtn) cxBtn.hidden = !target;
+
+    // 3. Strictly separated Building vs Dorm map view (zero cross-clutter!)
+    const MAJOR_RX = /南门|真诚图书馆|包玉书|林杏琴|校史馆|安中|体育场|甬江餐厅|地铁站|北门/;
+    const REG_COL = { "本部主区": isCozy ? "#059669" : "#e11d48", "西校区": "#0284c7", "北校区": "#7c3aed", "东校区": "#d97706" };
+    const hasSearch = !!(document.getElementById("mp-search")?.value || "").trim();
+    const placed = (window._nbuMapRoadBoxes || []).slice();
+    const pts = visible.map((o) => ({ ...o, xz: zoneXZ(o.z), pt: worldToCanvas(zoneXZ(o.z).x, zoneXZ(o.z).z, w, h) }))
+      .filter((o) => o.pt.cx >= 4 && o.pt.cx <= w - 4 && o.pt.cy >= 4 && o.pt.cy <= h - 4);
+    pts.sort((a, b) => (b.i === activeTarget ? 1 : 0) - (a.i === activeTarget ? 1 : 0));
+    pts.forEach(({ z, i, reg, isDorm, xz, pt }) => {
+      mapNodes.push({ i, cx: pt.cx, cy: pt.cy });
+      const isSel = wp ? xz.x === wp.x && xz.z === wp.z : activeTarget === i;
+      if (isSel) { ctx.fillStyle = isCozy ? "rgba(16,185,129,0.22)" : "rgba(244,63,94,0.22)"; ctx.beginPath(); ctx.arc(pt.cx, pt.cy, 14, 0, Math.PI * 2); ctx.fill(); }
+      ctx.fillStyle = isSel ? (isCozy ? "#059669" : "#f43f5e") : (isDorm ? "#0d9488" : (REG_COL[reg] || "#0ea5e9"));
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = isSel ? 2.4 : 1.7;
+      ctx.beginPath(); ctx.arc(pt.cx, pt.cy, isSel ? 6.2 : (isDorm ? 4.2 : 4.2), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    });
+    const hits = (rx, ry, rw, rh, selfI) =>
+      placed.some((b) => rx < b.x + b.w + 4 && rx + rw + 4 > b.x && ry < b.y + (b.h || 18) + 2 && ry + rh + 2 > b.y) ||
+      pts.some((o) => o.i !== selfI && o.pt.cx > rx - 4 && o.pt.cx < rx + rw + 4 && o.pt.cy > ry - 4 && o.pt.cy < ry + rh + 4);
+    pts.forEach(({ z, i, isDorm, xz, pt }) => {
+      const isSel = wp ? xz.x === wp.x && xz.z === wp.z : activeTarget === i, isMaj = MAJOR_RX.test(z.name);
+      if (!isSel && !hasSearch && mapGroup !== "dorm" && mapView.zoom < 1.35 && !isMaj) return;
+      const lbl = (isDorm && !isSel && mapView.zoom < 2.2) ? (z.name === "西区学生公寓" ? "西区4号" : z.name.replace(/公寓|研究生/g, "").replace("号楼", "号")) : z.name;
+      ctx.font = (isSel ? "700 14px" : isMaj ? "700 13.5px" : "600 12.5px") + " 'PingFang SC','Microsoft YaHei',sans-serif";
+      const tw = ctx.measureText(lbl).width + (isSel ? 20 : 8), th = isSel ? 26 : 20;
+      const cands = [
+        [pt.cx + 10, pt.cy - th * 0.5], [pt.cx - tw - 10, pt.cy - th * 0.5],
+        [pt.cx - tw * 0.5, pt.cy - th - 8], [pt.cx - tw * 0.5, pt.cy + 9]
+      ];
+      let best = null;
+      for (let k = 0; k < cands.length; k++) {
+        const lx = Math.max(10, Math.min(w - tw - 10, cands[k][0])), ly = Math.max(48, Math.min(h - th - 12, cands[k][1]));
+        if (isSel || !hits(lx, ly, tw, th, i)) { best = [lx, ly]; break; }
+      }
+      if (!best) return;
+      const [lx, ly] = best;
+      placed.push({ x: lx, y: ly, w: tw, h: th });
+      const node = mapNodes.find((n) => n.i === i);
+      if (node) { node.lx = lx; node.ly = ly; node.lw = tw; node.lh = th; }
+      if (isSel) {
+        ctx.save(); ctx.shadowColor = "rgba(15,23,42,0.20)"; ctx.shadowBlur = 9; ctx.shadowOffsetY = 2;
+        ctx.fillStyle = isCozy ? "#059669" : "#f43f5e";
+        ctx.beginPath(); ctx.roundRect(lx, ly, tw, th, 13); ctx.fill(); ctx.restore();
+        ctx.fillStyle = "#ffffff"; ctx.fillText(lbl, lx + 10, ly + 17.5);
+      } else {
+        const isN = document.body.classList.contains("night-mode");
+        ctx.lineWidth = 4.0; ctx.lineJoin = "round"; ctx.strokeStyle = isN ? "rgba(15,23,42,0.92)" : "rgba(255,255,255,0.96)";
+        ctx.strokeText(lbl, lx + 3, ly + 15);
+        ctx.fillStyle = isN ? (isDorm ? "#5eead4" : "#f1f5f9") : (isDorm ? "#0f766e" : (isMaj ? "#0f172a" : "#334155"));
+        ctx.fillText(lbl, lx + 3, ly + 15);
+      }
+    });
+
+    // 4. Player beacon
+    ctx.fillStyle = isCozy ? "rgba(16,185,129,0.28)" : "rgba(34,211,238,0.3)";
+    ctx.beginPath(); ctx.arc(pp.cx, pp.cy, 15, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.strokeStyle = isCozy ? "#059669" : "#22d3ee"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(pp.cx, pp.cy, 6.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  }
+
+  function pickMapNode(e) {
+    const r = e.currentTarget.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    for (let k = mapNodes.length - 1; k >= 0; k--) {
+      const n = mapNodes[k];
+      if (n.lw && x >= n.lx - 3 && x <= n.lx + n.lw + 3 && y >= n.ly - 3 && y <= n.ly + n.lh + 3) return n.i;
+    }
+    let best = null, bestD = 28;
+    for (const n of mapNodes) { const d = Math.hypot(n.cx - x, n.cy - y); if (d < bestD) { bestD = d; best = n.i; } }
+    return best;
+  }
+  function onMapCanvasClick(e) { if (mapZoomCtl?.didDrag?.()) return; const best = pickMapNode(e); if (best != null) setNav(best); }
+  function onMapCanvasDblClick(e) { const best = pickMapNode(e); if (best != null) teleportToZone(best); }
+
+  function toggleMap(force) {
+    const el = document.getElementById("gta-map"); if (!el) return;
+    mapOpen = typeof force === "boolean" ? force : !mapOpen;
+    if (mapOpen) { if (phoneOpen) togglePhone(false); quickTp?.toggle?.(false); }
+    el.classList.toggle("open", mapOpen);
+    if (mapOpen) { renderMapList(); requestAnimationFrame(renderMapCanvas); closeMapModal?.(); closeMapModal = window.NBUKernel?.modal?.push?.({ id: "gta_map", blocking: true, onEscape: () => toggleMap(false) }) || null; }
+    else { closeMapModal?.(); closeMapModal = null; }
+  }
+
+  function startTick(scope) {
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      const now = new Date(), ck = document.getElementById("ph-clock");
+      if (ck) ck.textContent = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+      if (activeTarget != null) updateNavBanner();
+      syncNavKey();
+      const zones = getZones();
+      if (zones.length && window._nbuWalkMode) {
+        let near = -1, minD = 55;
+        zones.slice(0, 64).forEach((z, i) => { const d = distToZone(z); if (d < minD) { minD = d; near = i; } });
+        if (near !== -1 && near !== lastZoneIdx) { lastZoneIdx = near; showZoneBanner(zones[near].name); }
+      }
+    }, 900);
+    scope?.defer?.(() => clearInterval(id));
+  }
+
+  function init() {
+    phoneScope = window.NBUKernel?.scope?.("phone_map") || null; injectStyles(); buildDOM(); startTick(phoneScope);
+    phoneScope?.defer?.(() => { clearTimeout(zoneToastTimer); clearTimeout(arrivalTimer); });
+    const onResize = () => { if (mapOpen) renderMapCanvas(); };
+    if (phoneScope?.listen) phoneScope.listen(window, "resize", onResize); else { window.addEventListener("resize", onResize); phoneScope?.defer?.(() => window.removeEventListener("resize", onResize)); }
+    window._nbuNavOverlay = (ctx, toXY) => drawNavRoute(ctx, toXY, nextWaypoint(), true);
+    const b1 = window.NBUKernel?.input?.bind?.({ id: "gta_phone_key", code: "KeyP", priority: 650, run: () => { togglePhone(); return true; } });
+    const b2 = window.NBUKernel?.input?.bind?.({ id: "gta_map_key", code: "KeyM", priority: 650, run: () => { toggleMap(); return true; } });
+    const b3 = window.NBUKernel?.input?.bind?.({ id: "gta_map_loc_act", codes: ["Enter", "Space"], priority: 910, allowInModal: true, run: (e) => { const el = e.target?.closest?.("[data-zi]"); if (!el || e.target?.closest?.("button")) return false; setNav(Number(el.dataset.zi)); return true; } });
+    if (b1) phoneScope?.defer?.(b1); if (b2) phoneScope?.defer?.(b2); if (b3) phoneScope?.defer?.(b3);
+  }
+  window.NBUGTAPhoneMap = { togglePhone, toggleMap, isPhoneOpen: () => phoneOpen, isMapOpen: () => mapOpen, toggleTeleport: (f) => quickTp?.toggle?.(f), teleportToZone, setNav, clearNav, showZoneBanner, dispose: () => phoneScope?.dispose?.() };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
+})();
+;
+/* === nbu_playfeel_polish.js === */
+/* nbu_playfeel_polish.js — 100% 符合 L0-L4 架构（零猴子补丁、零裸 keydown、全 Scope 托管）的游玩微反馈与 FTUE 增强 */
+(function () {
+  "use strict";
+  if (window.NBUPlayfeelPolish) return;
+
+  const isCozy = () => document.documentElement.dataset.theme === "cozy";
+  const reducedMotion = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  const WEATHER_ICONS = [
+    '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
+    '<path d="M12 10V2M4.93 10.93l1.41 1.41M2 18h2M20 18h2M19.07 10.93l1.41 1.41M22 22H2M8 6l4-4 4 4M16 18a4 4 0 0 0-8 0"/>',
+    '<path d="M20 16.58A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25"/><path d="M8 19v2M12 17v2M16 19v2"/>',
+    '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'
+  ];
+  const MUTE_SVG_ON = '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>';
+  const MUTE_SVG_OFF = '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>';
+
+  let scope = null, toastTimer = null, hintTimer = null, fpvTipShown = false;
+  let lastSkidMs = 0, lastUiMs = 0, lastCrashMs = 0, lastNitroMs = 0;
+  let busBound = false, domBound = false, hintMounted = false, introShown = false;
+
+  function showToast(text, ms, onClick) { window.NBUKernel?.toast?.(text, ms || 3400, onClick); }
+
+  function synthTone(freq0, freq1, dur, gainPeak, type) {
+    try {
+      const fx = window.NBUAudioFX;
+      if (fx?.isMuted?.() || typeof fx?.playTone !== "function") return;
+      fx.playTone(freq0, freq1, dur, type || "sine", gainPeak || 0.055);
+    } catch (_) {}
+  }
+  function playUiClick(pitch) {
+    const now = performance.now();
+    if (now - lastUiMs < 45) return;
+    lastUiMs = now;
+    synthTone(pitch || 540, (pitch || 540) * 1.28, 0.055, 0.032, "triangle");
+  }
+  function playWhoosh() { synthTone(260, 720, 0.16, 0.05, "sine"); }
+  function playThud() { synthTone(135, 48, 0.14, 0.08, "triangle"); }
+  function playSkid() {
+    const now = performance.now();
+    if (now - lastSkidMs < 320) return;
+    lastSkidMs = now;
+    synthTone(980, 720, 0.14, 0.032, "sawtooth");
+  }
+
+  function syncMuteUI() {
+    const btn = document.getElementById("btn-mute");
+    if (!btn) return;
+    const muted = !!window.NBUAudioFX?.isMuted?.();
+    btn.classList.toggle("muted-on", muted);
+    btn.setAttribute("aria-pressed", String(muted));
+    btn.title = muted ? "声音已静音（点击开启）" : "声音已开启（点击静音）";
+    const svg = btn.querySelector("svg");
+    if (svg) svg.innerHTML = muted ? MUTE_SVG_OFF : MUTE_SVG_ON;
+  }
+
+  function syncWeatherIcon(idx) {
+    const btn = document.getElementById("btn-weather");
+    const svg = btn?.querySelector("svg");
+    if (svg && WEATHER_ICONS[idx]) svg.innerHTML = WEATHER_ICONS[idx];
+    if (btn) btn.setAttribute("aria-pressed", String(idx > 0));
+    document.documentElement.dataset.weather = ["day", "dusk", "rain", "night"][idx] || "day";
+  }
+
+  function flashTeleport() {
+    playWhoosh();
+    if (reducedMotion()) return;
+    let el = document.getElementById("nbu-tp-flash");
+    if (!el) { el = document.createElement("div"); el.id = "nbu-tp-flash"; document.body.appendChild(el); }
+    el.classList.add("show");
+    (scope?.timeout || setTimeout)(() => el.classList.remove("show"), 190);
+  }
+
+  function mountWalkHint() {
+    if (hintMounted) return;
+    const el = document.getElementById("walk-hint");
+    if (!el || !document.documentElement.dataset.theme) return;
+    hintMounted = true;
+    el.hidden = false;
+    el.className = "nbu-ftue-hint";
+    el.innerHTML = isCozy()
+      ? '<span><kbd>WASD</kbd> 漫步</span><span>拖屏看景</span><span><kbd>E</kbd> 互动/进馆</span><span><kbd>P</kbd> 手机</span><span><kbd>M</kbd> 地图</span><span><kbd>V</kbd> 第一人称</span><button type="button" class="wh-close" aria-label="收起提示">✕</button>'
+      : '<span><kbd>WASD</kbd> 移动</span><span>拖屏视角</span><span><kbd>E</kbd>/<kbd>F</kbd> 上车互动</span><span><kbd>P</kbd> 手机接单</span><span><kbd>M</kbd> 地图</span><span><kbd>V</kbd> 第一人称</span><span><kbd>Tab</kbd> 武器</span><button type="button" class="wh-close" aria-label="收起提示">✕</button>';
+    el.querySelector(".wh-close").onclick = () => el.classList.add("dismissed");
+    const fadeOnce = () => { if (!hintTimer) hintTimer = (scope?.timeout || setTimeout)(() => el.classList.add("faded"), 5500); };
+    let unbindMove = null;
+    unbindMove = window.NBUKernel?.input?.bind?.({
+      id: "polish_ftue_move", codes: ["KeyW", "KeyA", "KeyS", "KeyD"],
+      modes: ["walk"], priority: 50, preventDefault: false,
+      run: () => { fadeOnce(); unbindMove?.(); unbindMove = null; return false; }
+    }) || null;
+    if (unbindMove) scope?.defer?.(() => unbindMove?.());
+  }
+
+  function syncRepLabel() {
+    const rep = document.getElementById("rep");
+    const lbl = rep?.parentElement?.querySelector("span");
+    const p = window.NBUWantedProgression?.getProfile?.();
+    if (lbl && p) lbl.textContent = `声望 Lv.${p.level || 1}`;
+  }
+
+  function bindBusAndDom() {
+    syncMuteUI();
+    if (!busBound && window.NBURageCore?.on) {
+      busBound = true;
+      const sub = (topic, fn) => { const u = window.NBURageCore.on(topic, fn); scope?.defer?.(u); };
+      sub("audio:mute", (ev) => { syncMuteUI(); if (!ev?.muted) playUiClick(660); });
+      sub("weather:change", (ev) => { if (Number.isInteger(ev?.index)) syncWeatherIcon(ev.index); });
+      sub("fpv:change", (ev) => {
+        if (ev?.active && !fpvTipShown) {
+          fpvTipShown = true;
+          showToast("第一人称 · 拖拽环视 · 按 L 锁鼠 · 再按 V 返回", 3200);
+        }
+      });
+      sub("vehicle:drift", () => playSkid());
+      sub("vehicle:nitro", () => {
+        const now = performance.now();
+        if (now - lastNitroMs < 450) return;
+        lastNitroMs = now;
+        playWhoosh(); synthTone(115, 295, 0.22, 0.065, "sawtooth");
+        window.NBUCombatFeel?.addTrauma?.(0.14);
+        window.NBUCombatFeel?.punchFov?.(3.2);
+      });
+      sub("vehicle:crash", (ev) => {
+        const now = performance.now();
+        if (now - lastCrashMs < 260) return;
+        lastCrashMs = now;
+        const inten = Math.min(1, Math.max(0.22, ((ev?.spd || 4) - 2.5) / 14));
+        if (window.NBUAudioFX?.playImpact) window.NBUAudioFX.playImpact("concrete", inten * 0.72, ev?.pos, ev?.pos);
+        else playThud();
+        window.NBUCombatFeel?.addTrauma?.(0.14 + inten * 0.28);
+        window.NBUCombatFeel?.punchFov?.(-1.2 * inten);
+      });
+      sub("vehicle:mount", (ev) => {
+        if (ev?.type === "bike") {
+          synthTone(ev.mount ? 420 : 560, ev.mount ? 680 : 310, 0.08, 0.04, "triangle");
+          window.NBUCombatFeel?.addTrauma?.(0.05);
+        } else if (ev?.type === "scooter") {
+          synthTone(ev.mount ? 880 : 980, ev.mount ? 1175 : 620, 0.09, 0.04, "sine");
+          window.NBUCombatFeel?.addTrauma?.(0.06);
+        }
+      });
+      sub("xp:gain", (ev) => {
+        syncRepLabel();
+        if (ev?.amount >= 40 && ev?.reason) showToast(`+${ev.amount} 声望 · ${ev.reason}`, 2600);
+      });
+      sub("player:levelup", (ev) => {
+        syncRepLabel();
+        showToast(`声望晋升 Lv.${ev?.level || 2} · ${ev?.title || "校园红人"}`, 3600);
+      });
+    }
+
+    if (!domBound) {
+      domBound = true;
+      const onClick = (e) => {
+        if (e.target?.closest?.(".mode-btn, .ph-item, .ph-cta, .mp-cat, .tp-item, .btn-play, .sub-btn, .dlg-btn, .na-exp")) playUiClick(580);
+      };
+      if (scope?.listen) scope.listen(document, "click", onClick, { passive: true });
+      else document.addEventListener("click", onClick, { passive: true });
+    }
+  }
+
+  function onLoadingHidden() {
+    mountWalkHint();
+    syncRepLabel();
+    const dlg = document.getElementById("gta-splash");
+    if (introShown || (dlg && dlg.open)) return;
+    introShown = true;
+    const sched = scope?.timeout ? (fn, ms) => scope.timeout(fn, ms) : setTimeout;
+    if (!isCozy()) {
+      sched(() => window.NBUGTAPhoneMap?.showZoneBanner?.("宁大南门 · 跑车已就位"), 280);
+      sched(() => showToast("新消息 · 阿杰：跑车停在南门右侧，点此或按 P 打开手机接单！", 5200, () => window.NBUGTAPhoneMap?.togglePhone?.(true)), 1550);
+    } else {
+      sched(() => window.NBUGTAPhoneMap?.showZoneBanner?.("宁大南门 · 奶蛙校园"), 280);
+    }
+  }
+
+  function init() {
+    scope = window.NBUKernel?.scope?.("playfeel_polish") || null;
+    scope?.defer?.(() => clearTimeout(toastTimer));
+    bindBusAndDom();
+    const listen = scope?.listen ? (t, ev, fn, o) => scope.listen(t, ev, fn, o) : (t, ev, fn, o) => t.addEventListener(ev, fn, o);
+    listen(window, "nbu:ready", () => { bindBusAndDom(); syncRepLabel(); }, { once: true });
+    listen(window, "nbu:loading-hidden", onLoadingHidden, { once: true });
+    const dlg = document.getElementById("gta-splash");
+    if (dlg) {
+      listen(dlg, "close", () => {
+        const ld = document.getElementById("loading");
+        if (!ld || ld.style.display === "none") onLoadingHidden();
+      }, { once: true });
+    }
+  }
+
+  window.NBUPlayfeelPolish = {
+    syncMuteUI, syncWeatherIcon, playUiClick, playWhoosh, playThud, showToast, flashTeleport,
+    dispose: () => scope?.dispose?.()
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
 })();
