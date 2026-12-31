@@ -7504,7 +7504,7 @@
 
   function isClearFlora(x, z) {
     const reg = window.NBUCampusRegistry;
-    if ((reg && reg.isTreeBlocked && reg.isTreeBlocked(x, z)) || (x >= -18 && x <= 98 && z >= -782 && z <= -600) || (x >= -12.5 && x <= 12.5 && z >= -48 && z <= 108)) return false;
+    if ((reg && reg.isTreeBlocked && reg.isTreeBlocked(x, z)) || window.NBURoadNav?.isOnExtraRoad?.(x, z) || (x >= -18 && x <= 98 && z >= -782 && z <= -600) || (x >= -12.5 && x <= 12.5 && z >= -48 && z <= 108)) return false;
     return true;
   }
 
@@ -7547,8 +7547,8 @@
     const addTaken = (x, z) => { const k = tKey(x, z); let a = tGrid.get(k); if (!a) tGrid.set(k, a = []); a.push(x, z); };
     const tooClose = (x, z, d2) => { const gx0 = Math.floor(x / 16), gz0 = Math.floor(z / 16); for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) { const a = tGrid.get((gx0 + dx + 2048) * 4096 + (gz0 + dz + 2048)); if (!a) continue; for (let i = 0; i < a.length; i += 2) { const ex = a[i] - x, ez = a[i + 1] - z; if (ex * ex + ez * ez < d2) return true; } } return false; };
     const heroSak = [[-17, 94], [17, 94], [-18, 82], [18, 82], [-18, 70], [18, 70], [-18, 58], [18, 58], [-17, 46], [17, 46], [-17, 34], [17, 34], [-17, 22], [17, 22], [-17, 10], [17, 10], [-17, -4], [17, -4], [-17, -18], [17, -18], [-125, -515], [-105, -530], [-85, -545], [-65, -560], [-140, -545], [-115, -560], [-95, -575], [-75, -590]];
-    const sakPts = heroSak.concat([[-48, 86], [-38, 78], [-54, 70], [48, 86], [38, 78], [54, 70], [-42, 72], [42, 72], [42, 48], [-46, -16], [-64, -82], [-124, -118], [-152, -124], [-180, -138], [-204, -142], [-222, -152], [-172, -168], [-212, -178], [-286, -448], [-220, -448], [-265, -468], [-240, -468], [-420, -470], [-450, -560], [-398, -592], [-332, -592], [-180, -640], [102, -646], [102, -734], [-120, -760], [122, -334], [212, -280], [270, -340], [310, -450], [283, -757], [-707, -377], [-790, -470], [-890, -560], [-841, -698], [-930, -600], [440, -210], [488, -279], [390, 52], [518, 60], [580, -140]]).filter(okPt);
-    const ginPts = [[-24, 88], [24, 88], [-24, 64], [24, 64], [-24, 40], [24, 40], [-24, 16], [24, 16], [-24, -10], [24, -10], [-56, 82], [56, 82], [-34, 62], [34, 62], [-40, 53], [58, 0], [-52, -46], [84, -12], [-272, -444], [-234, -444], [-280, -462], [-225, -462], [-305, -449], [-195, -449], [-148, -414], [-436, -610], [-320, -280], [-40, -590], [12, -592], [70, -592], [104, -674], [104, -706], [-252, -751], [51, -428], [124, -454], [190, -380], [260, -240], [216, -142], [312, -260], [-740, -340], [-834, -420], [-840, -580], [-920, -680], [-780, -720], [410, -150], [540, -160], [432, -316], [510, 120], [374, -98]].filter(okPt), sakCap = Math.round(520 * mobM), ginCap = Math.round(460 * mobM);
+    const sakPts = heroSak.concat([[-48, 86], [-38, 78], [-54, 70], [48, 86], [38, 78], [54, 70], [-42, 72], [42, 72], [42, 48], [-46, -16], [-64, -82], [-124, -118], [-152, -124], [-180, -138], [-204, -142], [-222, -152], [-172, -168], [-212, -178], [-286, -448], [-220, -448], [-265, -468], [-240, -468], [-420, -470], [-450, -560], [-398, -592], [-332, -592], [-180, -640], [107.5, -646], [107.5, -734], [-120, -760], [122, -334], [212, -280], [270, -340], [310, -450], [283, -757], [-707, -377], [-790, -470], [-890, -560], [-841, -698], [-930, -600], [440, -210], [488, -279], [390, 52], [518, 60], [580, -140]]).filter(okPt);
+    const ginPts = [[-24, 88], [24, 88], [-24, 64], [24, 64], [-24, 40], [24, 40], [-24, 16], [24, 16], [-24, -10], [24, -10], [-56, 82], [56, 82], [-34, 62], [34, 62], [-40, 53], [58, 0], [-52, -46], [84, -12], [-272, -444], [-234, -444], [-280, -462], [-225, -462], [-305, -449], [-195, -449], [-148, -414], [-436, -610], [-320, -280], [-40, -590], [12, -592], [70, -592], [107.5, -674], [107.5, -706], [-252, -751], [51, -428], [124, -454], [190, -380], [260, -240], [216, -142], [312, -260], [-740, -340], [-834, -420], [-840, -580], [-920, -680], [-780, -720], [410, -150], [540, -160], [432, -316], [510, 120], [374, -98]].filter(okPt), sakCap = Math.round(520 * mobM), ginCap = Math.round(460 * mobM);
     sakPts.concat(ginPts).forEach(([x, z]) => addTaken(x, z));
     for (let i = 0; i < segs.length && (sakPts.length < sakCap || ginPts.length < ginCap); i++) {
       const s = segs[i], dx = s[2] - s[0], dz = s[3] - s[1], L = Math.hypot(dx, dz); if (L < 9) continue;
@@ -7898,7 +7898,7 @@
     {
       id: "spring", label: "春", title: "春 · 白鹭落樱",
       desc: "白鹭林樱花盛放，香樟吐露新绿，微风飘落樱瓣",
-      tints: { sakura: 0xffe0ea, ginkgo: 0xa6c47e, camphor: 0xb8cfa8, willow: 0xb4cc92, olive: 0xb4cc9c, forest: 0xa8c690 },
+      tints: { sakura: 0xfad6e2, ginkgo: 0x90ac6e, camphor: 0x9ab48c, willow: 0x96b07c, olive: 0x96b084, forest: 0x8ea87a },
       particle: { color: 0xffb7cc, count: 420, size: 0.34, fall: 1.55, sway: 1.35, op: 0.92 }
     },
     {
@@ -9757,6 +9757,7 @@
 
   function update(playerPos, inside) {
     if (!initialized || !promptBtn) return;
+    if (root) root.visible = !inside;
     const now = performance.now();
     if (pulsing) {
       if (pulseUntil > now) {
@@ -9789,32 +9790,53 @@
     } else promptBtn.style.display = "none";
   }
 
+  function buildForkedTrunkGeo(top, bot, h) {
+    const parts = [new THREE.CylinderGeometry(top, bot * 1.2, h * 0.78, 6, 1, true).translate(0, h * 0.39, 0)];
+    for (let i = 0; i < 3; i++) {
+      const bh = h * (0.42 + (i % 2) * 0.08);
+      parts.push(new THREE.CylinderGeometry(top * 0.46, top * 0.86, bh, 5, 1, true).translate(0, bh * 0.5, 0).rotateZ(0.46).rotateY(i * 2.12 + 0.4).translate(0, h * 0.65, 0));
+    }
+    let vT = 0, iT = 0, vo = 0, io = 0; parts.forEach((p) => { vT += p.attributes.position.count; iT += p.index.count; });
+    const pos = new Float32Array(vT * 3), nrm = new Float32Array(vT * 3), uv = new Float32Array(vT * 2), idx = new Uint16Array(iT);
+    parts.forEach((p) => { pos.set(p.attributes.position.array, vo * 3); nrm.set(p.attributes.normal.array, vo * 3); uv.set(p.attributes.uv.array, vo * 2); for (let k = 0; k < p.index.count; k++) idx[io + k] = p.index.getX(k) + vo; vo += p.attributes.position.count; io += p.index.count; p.dispose(); });
+    const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.BufferAttribute(nrm, 3)); g.setAttribute("uv", new THREE.BufferAttribute(uv, 2)); g.setIndex(new THREE.BufferAttribute(idx, 1)); g.computeBoundingSphere(); return g;
+  }
+
   function loadBaseTreeBackfill(parent) {
     if (!window._nbuCampusFastLoaded) return;
     fetch("data/campus_base_trees.json?v=r186")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!data || !Array.isArray(data.trees) || !parent.parent) return;
-        const reg = window.NBUCampusRegistry, step = window._nbuIsMobile ? 3 : 2, pts = [];
+        const reg = window.NBUCampusRegistry, aux = window.NBUEngineAux, SH = window.NBUWebShaders;
+        const step = window._nbuIsMobile ? 3 : 2, pts = [];
         for (let i = 0; i < data.trees.length; i += step) {
           const [x, origY, z, sc] = data.trees[i];
-          if (reg?.isTreeBlocked?.(x, z)) continue;
+          if (reg?.isTreeBlocked?.(x, z) || window.NBURoadNav?.isOnExtraRoad?.(x, z)) continue;
+          if (aux?.surfaceAt && (aux.surfaceAt(x, z) & 1)) continue;
           const inBounds = x >= -1120 && x <= 720 && z >= -1340 && z <= 320;
           const y = inBounds ? gY(x, z, Number.isFinite(origY) ? origY : 0.12) : (Number.isFinite(origY) ? origY : 0.12);
           pts.push([x, y, z, sc || 1]);
         }
         if (!pts.length) return;
-        const trunkGeo = new THREE.CylinderGeometry(0.16, 0.28, 3.2, 5); trunkGeo.translate(0, 1.6, 0);
-        const crownGeo = new THREE.IcosahedronGeometry(2.15, 0); crownGeo.scale(1.0, 0.85, 1.0); crownGeo.translate(0, 4.4, 0);
-        const trunkMat = new THREE.MeshStandardMaterial({ color: srgb(0x4b382a), roughness: 0.94 });
-        const crownMat = new THREE.MeshStandardMaterial({ color: srgb(0x4d7e3c), roughness: 0.88 });
+        const useCards = !window._nbuIsMobile && !!aux?.buildBotanicalCrownGeo && !!aux?.makeBotanicalSprigTex;
+        const trunkGeo = buildForkedTrunkGeo(0.18, 0.34, 3.6);
+        const lobes = [[0, 4.75, 0, 2.38, 2.02, 2.32], [-1.22, 4.18, 0.56, 1.72, 1.48, 1.68], [1.26, 4.28, -0.52, 1.82, 1.56, 1.76], [0.42, 4.02, 1.18, 1.68, 1.38, 1.62]];
+        const crownGeo = useCards ? aux.buildBotanicalCrownGeo(lobes, 3.7) : new THREE.SphereGeometry(2.15, 7, 5).scale(1.05, 0.86, 1.05).translate(0, 4.45, 0);
+        const trunkMat = new THREE.MeshStandardMaterial({ color: srgb(0x473527), roughness: 0.94 });
+        SH?.injectWorldWeathering?.(trunkMat, "bark");
+        const crownMat = useCards
+          ? new THREE.MeshStandardMaterial({ color: 0xffffff, map: aux.makeBotanicalSprigTex(["#1a3319", "#244421", "#31572b", "#406b36", "#4f7a41", "#203b1d"], 202699), vertexColors: true, alphaTest: 0.36, side: THREE.DoubleSide, roughness: 0.90, metalness: 0.0, envMapIntensity: 0.26 })
+          : new THREE.MeshStandardMaterial({ color: srgb(0x3a6130), roughness: 0.92, metalness: 0.0, envMapIntensity: 0.22 });
+        SH?.injectWorldWeathering?.(crownMat, "leaf");
         window.NBUSeasons?.register?.("camphor", crownMat);
         const tr = new THREE.InstancedMesh(trunkGeo, trunkMat, pts.length), cr = new THREE.InstancedMesh(crownGeo, crownMat, pts.length);
-        const pal = [0x4c7c38, 0x5c8c44, 0x3e6c32, 0x649448].map((h) => srgb(h)), bb = new THREE.Box3(), v = new THREE.Vector3();
+        const pal = [0x8ea47a, 0x7e966e, 0x9ab086, 0x728b65, 0x889e76, 0xa2ae7c, 0x799068, 0x96a87e].map((h) => srgb(h)), bb = new THREE.Box3(), v = new THREE.Vector3();
         for (let i = 0; i < pts.length; i++) {
-          const [x, y, z, sc] = pts[i]; _dum.position.set(x, y - 0.12, z); _dum.rotation.set(0, (i * 1.618) % 6.283, 0); _dum.scale.setScalar(0.85 * sc); _dum.updateMatrix();
+          const [x, y, z, sc] = pts[i], s = 0.86 * sc;
+          _dum.position.set(x, y - 0.14, z); _dum.rotation.set(0, (i * 1.618) % 6.283, 0); _dum.scale.set(s, s * (0.92 + (i % 4) * 0.06), s * (0.94 + (i % 3) * 0.05)); _dum.updateMatrix();
           tr.setMatrixAt(i, _dum.matrix); cr.setMatrixAt(i, _dum.matrix); cr.setColorAt(i, pal[i % pal.length]);
-          bb.expandByPoint(v.set(x - 4, y, z - 4)); bb.expandByPoint(v.set(x + 4, y + 9, z + 4));
+          bb.expandByPoint(v.set(x - 4.5, y, z - 4.5)); bb.expandByPoint(v.set(x + 4.5, y + 9.5, z + 4.5));
         }
         const bs = bb.getBoundingSphere(new THREE.Sphere());
         [tr, cr].forEach((m, k) => { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; m.boundingBox = bb.clone(); m.boundingSphere = bs.clone(); m.castShadow = false; m.receiveShadow = k === 1; m.frustumCulled = true; m.matrixAutoUpdate = false; m.name = k === 0 ? "BaseTree_Backfill_Trunks" : "BaseTree_Backfill_Crowns"; parent.add(m); });
@@ -9846,7 +9868,24 @@
     nightState.evScreenMats.forEach((m) => { m.emissiveIntensity = curNight ? 1.65 : 0.55; });
   }
 
-  window.NBUCampusShops = { init, setNight, update, triggerInteract, getSpots: () => interactSpots };
+  function dispose() {
+    if (!root) return;
+    root.traverse((o) => {
+      if (o.isMesh) {
+        o.geometry?.dispose?.();
+        (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => {
+          if (!m) return;
+          if (m.emissiveMap && m.emissiveMap !== m.map) m.emissiveMap.dispose?.();
+          m.map?.dispose?.();
+          m.dispose?.();
+        });
+      }
+    });
+    promptBtn?.remove?.(); promptBtn = null;
+    root.parent?.remove(root); root = null; initialized = false;
+  }
+
+  window.NBUCampusShops = { init, setNight, update, triggerInteract, getSpots: () => interactSpots, dispose };
 })();
 ;
 /* === nbu_mobile_controls.js === */
@@ -12647,8 +12686,12 @@
     }
     addInstanced(parent, new THREE.BoxGeometry(2.30, 0.64, 1.05), stoneMat, boxT, true);
     addInstanced(parent, new THREE.BoxGeometry(2.42, 0.08, 1.15), stoneMat, trimT, true);
-    addInstanced(parent, new THREE.DodecahedronGeometry(0.46, 1), shrubMat, bushT, true);
-    addInstanced(parent, new THREE.DodecahedronGeometry(0.16, 0), bloomMat, flowerT, false);
+    const aux = window.NBUEngineAux, useCards = !window._nbuIsMobile && !!aux?.buildBotanicalCrownGeo && !!aux?.makeBotanicalSprigTex;
+    const shGeo = useCards ? aux.buildBotanicalCrownGeo([[0, 0, 0, 0.56, 0.36, 0.52]], 6.4) : new THREE.SphereGeometry(0.45, 7, 5);
+    const shMat = useCards ? new THREE.MeshStandardMaterial({ color: 0xffffff, map: aux.makeBotanicalSprigTex(["#1e3a1c", "#2d5228", "#3e6834"], 202655), vertexColors: true, alphaTest: 0.36, side: THREE.DoubleSide, roughness: 0.90 }) : shrubMat;
+    if (useCards) { window.NBUWebShaders?.injectWorldWeathering?.(shMat, "leaf"); window.NBUSeasons?.register?.("camphor", shMat); shrubMat?.dispose?.(); }
+    addInstanced(parent, shGeo, shMat, bushT, false);
+    addInstanced(parent, new THREE.DodecahedronGeometry(0.14, 0), bloomMat, flowerT, false);
   }
 
   function buildBikeRackRow(parent, darkSteelMat) {
@@ -13600,24 +13643,30 @@
     const ctx = c.getContext("2d"); let s = (seed >>> 0) || 1337;
     const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
     ctx.clearRect(0, 0, sz, sz);
-    ctx.strokeStyle = "#3b2c1e"; ctx.lineCap = "round";
-    for (let b = 0; b < 9; b++) {
-      const a = (b / 9) * Math.PI * 2 + (rnd() - 0.5) * 0.42, r = sz * (0.24 + rnd() * 0.16);
-      ctx.lineWidth = 3.6 - (b % 2);
-      ctx.beginPath(); ctx.moveTo(sz * 0.5, sz * 0.52);
-      ctx.quadraticCurveTo(sz * 0.5 + Math.cos(a + 0.2) * r * 0.52, sz * 0.5 + Math.sin(a + 0.2) * r * 0.52, sz * 0.5 + Math.cos(a) * r, sz * 0.5 + Math.sin(a) * r);
+    // 7 organic radiating branchlet clusters with feathery outer notches & natural sky gaps (zero round pancake silhouette)
+    const hubs = [];
+    for (let b = 0; b < 7; b++) {
+      const a = (b / 7) * Math.PI * 2 + (rnd() - 0.5) * 0.48, r = sz * (0.21 + rnd() * 0.14);
+      const hx = sz * 0.5 + Math.cos(a) * r, hy = sz * 0.5 + Math.sin(a) * r;
+      hubs.push([hx, hy, sz * (0.14 + rnd() * 0.06), a]);
+      ctx.strokeStyle = "#332518"; ctx.lineCap = "round"; ctx.lineWidth = 3.2 - (b % 2) * 0.7;
+      ctx.beginPath(); ctx.moveTo(sz * 0.5, sz * 0.54);
+      ctx.quadraticCurveTo(sz * 0.5 + Math.cos(a + 0.18) * r * 0.55, sz * 0.5 + Math.sin(a + 0.18) * r * 0.55, hx, hy);
       ctx.stroke();
     }
-    for (let i = 0; i < 980; i++) {
-      const layer = i / 980, ang = rnd() * Math.PI * 2, rad = Math.pow(rnd(), 0.56) * sz * (layer < 0.35 ? 0.35 : 0.468);
-      const x = sz * 0.5 + Math.cos(ang) * rad, y = sz * 0.5 + Math.sin(ang) * rad;
-      const rx = 12 + rnd() * 15, ry = rx * (0.44 + rnd() * 0.24), rot = ang + (rnd() - 0.5) * 1.15;
-      const ci = layer < 0.28 ? 0 : (layer < 0.72 ? Math.min(cols.length - 1, Math.floor(rnd() * cols.length)) : Math.min(cols.length - 1, Math.max(1, Math.floor(rnd() * cols.length))));
+    hubs.push([sz * 0.5, sz * 0.5, sz * 0.18, 0]);
+    for (let i = 0; i < 860; i++) {
+      const layer = i / 860, h = hubs[Math.floor(rnd() * hubs.length)];
+      const ang = rnd() * Math.PI * 2, rad = Math.pow(rnd(), 0.62) * h[2] * (layer < 0.35 ? 0.78 : 1.12);
+      const x = h[0] + Math.cos(ang) * rad, y = h[1] + Math.sin(ang) * rad;
+      if (Math.hypot(x - sz * 0.5, y - sz * 0.5) > sz * 0.475) continue;
+      const rx = 10 + rnd() * 14, ry = rx * (0.40 + rnd() * 0.22), rot = ang + (rnd() - 0.5) * 1.1;
+      const ci = layer < 0.30 ? 0 : (layer < 0.74 ? Math.min(cols.length - 1, Math.floor(rnd() * (cols.length - 1))) : Math.min(cols.length - 1, Math.max(1, Math.floor(rnd() * cols.length))));
       ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
-      if (layer > 0.34 && (i & 1) === 0) { ctx.fillStyle = "rgba(18,28,16,0.34)"; ctx.beginPath(); ctx.moveTo(-rx + 2, 2); ctx.quadraticCurveTo(2, -ry * 1.12 + 2, rx + 2, 2); ctx.quadraticCurveTo(2, ry * 1.12 + 2, -rx + 2, 2); ctx.fill(); }
+      if (layer < 0.42 || (i & 1) === 0) { ctx.fillStyle = "rgba(12,22,10,0.42)"; ctx.beginPath(); ctx.moveTo(-rx + 2, 2.5); ctx.quadraticCurveTo(2, -ry * 1.1 + 2.5, rx + 2, 2.5); ctx.quadraticCurveTo(2, ry * 1.1 + 2.5, -rx + 2, 2.5); ctx.fill(); }
       ctx.fillStyle = cols[ci];
-      ctx.beginPath(); ctx.moveTo(-rx, 0); ctx.quadraticCurveTo(0, -ry * 1.18, rx, 0); ctx.quadraticCurveTo(0, ry * 1.18, -rx, 0); ctx.fill();
-      if ((i & 3) === 0) { ctx.strokeStyle = "rgba(16,24,14,0.22)"; ctx.lineWidth = 1.0; ctx.beginPath(); ctx.moveTo(-rx * 0.68, 0); ctx.lineTo(rx * 0.68, 0); ctx.stroke(); }
+      ctx.beginPath(); ctx.moveTo(-rx, 0); ctx.quadraticCurveTo(0, -ry * 1.15, rx, 0); ctx.quadraticCurveTo(0, ry * 1.15, -rx, 0); ctx.fill();
+      if ((i & 3) === 0) { ctx.strokeStyle = "rgba(14,22,12,0.26)"; ctx.lineWidth = 0.9; ctx.beginPath(); ctx.moveTo(-rx * 0.65, 0); ctx.lineTo(rx * 0.65, 0); ctx.stroke(); }
       ctx.restore();
     }
     const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = 8; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; return t;
@@ -14337,7 +14386,43 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
 
   const MERGE = 3.5, CELL = 40, SNAP = 220, MAJOR = 0.82;
   const index = new Map();
-  let loaded = false, generation = 0, last = null;
+  let loaded = false, generation = 0, last = null, cachedSegs = null, cachedInfra = null;
+  let roadsBuilt = false, roadGroup = null, navGroup = null, navLine = null, navRing = null, lastRouteSig = '', unsubMode = null;
+
+  // Real North Stadium perimeter & Sports Hall access loop (all strictly clear of buildings & r=49m track)
+  const STADIUM_LOOP_SEGS = [
+    [102.2, -557.7, 100.5, -596.0, 3.6, 0],
+    [100.5, -596.0, 100.5, -778.55, 3.6, 0],
+    [100.5, -778.55, 45.0, -778.55, 2.1, 0],
+    [45.0, -778.55, -10.0, -778.55, 2.1, 0],
+    [100.5, -596.0, 5.5, -537.5, 3.6, 0],
+    [5.5, -537.5, -35.5, -596.0, 3.4, 0],
+    [-35.5, -596.0, -35.5, -770.0, 3.2, 0]
+  ];
+  // Iconic Central Lawn cobalt-blue + terracotta-red running/cycling promenade (drone west_campus_lawn/frame_0060)
+  const LAWN_TRACK_PTS = [
+    [-129.0, -114.9], [-196.6, -185.4], [-207.3, -198.0],
+    [-154.3, -248.7], [-151.3, -251.7], [-107.8, -294.6], [-63.9, -338.2]
+  ];
+
+  function segDistSq(px, pz, x0, z0, x1, z1) {
+    const dx = x1 - x0, dz = z1 - z0, l2 = dx * dx + dz * dz;
+    const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((px - x0) * dx + (pz - z0) * dz) / l2)) : 0;
+    const qx = x0 + t * dx, qz = z0 + t * dz;
+    return (px - qx) * (px - qx) + (pz - qz) * (pz - qz);
+  }
+
+  function isOnExtraRoad(x, z, pad = 2.0) {
+    for (let i = 0; i < STADIUM_LOOP_SEGS.length; i++) {
+      const s = STADIUM_LOOP_SEGS[i], r = s[4] * 0.75 + pad;
+      if (segDistSq(x, z, s[0], s[1], s[2], s[3]) < r * r) return true;
+    }
+    for (let i = 1; i < LAWN_TRACK_PTS.length; i++) {
+      const a = LAWN_TRACK_PTS[i - 1], b = LAWN_TRACK_PTS[i], r = 3.2 + pad;
+      if (segDistSq(x, z, a[0], a[1], b[0], b[1]) < r * r) return true;
+    }
+    return false;
+  }
 
   function insert(grid, size, point) {
     const key = Math.floor(point.x / size) + ',' + Math.floor(point.z / size);
@@ -14348,8 +14433,7 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
 
   function nearest(grid, size, x, z, radius) {
     let best = null, limit = radius * radius;
-    const right = Math.floor((x + radius) / size);
-    const bottom = Math.floor((z + radius) / size);
+    const right = Math.floor((x + radius) / size), bottom = Math.floor((z + radius) / size);
     for (let i = Math.floor((x - radius) / size); i <= right; i++) {
       for (let j = Math.floor((z - radius) / size); j <= bottom; j++) {
         const bucket = grid.get(i + ',' + j);
@@ -14363,7 +14447,58 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
     return best;
   }
 
+  const inBaoYushuWall = (x, z) => x >= -352 && x <= -160 && z >= -210 && z <= -76;
+
+  function splitIntersections(rawSegs) {
+    const work = [], segGrid = new Map(), mSq = MERGE * MERGE;
+    for (const s of rawSegs) {
+      if (!Array.isArray(s)) continue;
+      const [x, z, u, v, w, maj] = s;
+      if (![x, z, u, v].every(Number.isFinite) || Math.hypot(u - x, v - z) < 0.5) continue;
+      if (inBaoYushuWall((x + u) * 0.5, (z + v) * 0.5)) continue;
+      const idx = work.length;
+      work.push([x, z, u, v, w || 3.6, maj ? 1 : 0]);
+      const x0 = Math.floor((Math.min(x, u) - MERGE) / CELL), x1 = Math.floor((Math.max(x, u) + MERGE) / CELL);
+      const z0 = Math.floor((Math.min(z, v) - MERGE) / CELL), z1 = Math.floor((Math.max(z, v) + MERGE) / CELL);
+      for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
+        const k = gx + ',' + gz; let b = segGrid.get(k); if (!b) segGrid.set(k, b = []); b.push(idx);
+      }
+    }
+    const splits = Array.from({ length: work.length }, () => []);
+    for (let i = 0; i < work.length; i++) {
+      const s = work[i];
+      for (let e = 0; e < 2; e++) {
+        const px = e ? s[2] : s[0], pz = e ? s[3] : s[1];
+        const b = segGrid.get(Math.floor(px / CELL) + ',' + Math.floor(pz / CELL));
+        if (!b) continue;
+        for (let k = 0; k < b.length; k++) {
+          const j = b[k]; if (i === j) continue;
+          const o = work[j], dx = o[2] - o[0], dz = o[3] - o[1], l2 = dx * dx + dz * dz;
+          if (l2 < 1.0) continue;
+          const t = ((px - o[0]) * dx + (pz - o[1]) * dz) / l2;
+          if (t > 0.04 && t < 0.96) {
+            const qx = o[0] + t * dx, qz = o[1] + t * dz;
+            if ((px - qx) ** 2 + (pz - qz) ** 2 < mSq) splits[j].push([t, qx, qz]);
+          }
+        }
+      }
+    }
+    const out = [];
+    for (let i = 0; i < work.length; i++) {
+      const s = work[i], sp = splits[i];
+      if (!sp.length) { out.push(s); continue; }
+      sp.sort((a, b) => a[0] - b[0]);
+      let cx = s[0], cz = s[1];
+      for (const [, nx, nz] of sp) {
+        if (Math.hypot(nx - cx, nz - cz) >= 0.8) { out.push([cx, cz, nx, nz, s[4], s[5]]); cx = nx; cz = nz; }
+      }
+      if (Math.hypot(s[2] - cx, s[3] - cz) >= 0.8) out.push([cx, cz, s[2], s[3], s[4], s[5]]);
+    }
+    return out;
+  }
+
   function build(segments) {
+    const cleanSegs = splitIntersections(segments.concat(STADIUM_LOOP_SEGS));
     const fine = new Map(), nodes = [];
     function vertex(x, z) {
       const hit = nearest(fine, MERGE, x, z, MERGE);
@@ -14373,34 +14508,25 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
       nodes.push(p);
       return p;
     }
-    for (const seg of segments) {
-      if (!Array.isArray(seg)) continue;
-      const [x, z, u, v, , major] = seg;
-      if (![x, z, u, v].every(Number.isFinite) || Math.hypot(u - x, v - z) < 0.5) continue;
+    for (const [x, z, u, v, , major] of cleanSegs) {
       const a = vertex(x, z), b = vertex(u, v);
       if (a === b) continue;
       const cost = Math.hypot(b.x - a.x, b.z - a.z) * (major ? MAJOR : 1);
       a.edges.push({ to: b, cost });
       b.edges.push({ to: a, cost });
     }
-    // Prune isolated road islands: keep only the largest connected component
     let bestComp = -1, bestSize = 0, compId = 0;
     for (const start of nodes) {
       if (start.comp !== -1 || !start.edges.length) continue;
-      const q = [start];
-      start.comp = compId;
+      const q = [start]; start.comp = compId;
       for (let i = 0; i < q.length; i++) {
-        for (const e of q[i].edges) {
-          if (e.to.comp === -1) { e.to.comp = compId; q.push(e.to); }
-        }
+        for (const e of q[i].edges) if (e.to.comp === -1) { e.to.comp = compId; q.push(e.to); }
       }
       if (q.length > bestSize) { bestSize = q.length; bestComp = compId; }
       compId++;
     }
     index.clear();
-    for (const n of nodes) {
-      if (n.comp === bestComp) insert(index, CELL, n);
-    }
+    for (const n of nodes) if (n.comp === bestComp) insert(index, CELL, n);
     return index.size > 0;
   }
 
@@ -14409,8 +14535,7 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
     while (i > 0) {
       const parent = (i - 1) >> 1;
       if (heap[parent].f <= entry.f) break;
-      heap[i] = heap[parent];
-      i = parent;
+      heap[i] = heap[parent]; i = parent;
     }
     heap[i] = entry;
   }
@@ -14423,8 +14548,7 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
         let child = 2 * i + 1;
         if (child + 1 < heap.length && heap[child + 1].f < heap[child].f) child++;
         if (heap[child].f >= tail.f) break;
-        heap[i] = heap[child];
-        i = child;
+        heap[i] = heap[child]; i = child;
       }
       heap[i] = tail;
     }
@@ -14475,16 +14599,13 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
     if (!last || key !== last.key ||
         Math.hypot(sx - last.a.x, sz - last.a.z) > SNAP ||
         Math.hypot(tx - last.b.x, tz - last.b.z) > SNAP) {
-      const a = nearest(index, CELL, sx, sz, SNAP);
-      const b = nearest(index, CELL, tx, tz, SNAP);
+      const a = nearest(index, CELL, sx, sz, SNAP), b = nearest(index, CELL, tx, tz, SNAP);
       if (!a || !b) return fallback();
       last = { key, a, b, route: search(a, b) };
     }
     if (!last.route) return fallback();
     const r = last.route;
-    // Direct short-circuit when start & target snap to the same node or direct neighbor without backtracking
     if (r.length <= 2) return [{ x: sx, z: sz }, { x: tx, z: tz }];
-    // Trim hairpin backtracking at off-road start/end snaps
     let lo = 0, hi = r.length - 1;
     if (hi > lo && ((r[lo + 1].x - r[lo].x) * (sx - r[lo].x) + (r[lo + 1].z - r[lo].z) * (sz - r[lo].z)) > 0) lo++;
     if (hi > lo && ((r[hi - 1].x - r[hi].x) * (tx - r[hi].x) + (r[hi - 1].z - r[hi].z) * (tz - r[hi].z)) > 0) hi--;
@@ -14500,24 +14621,258 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
     return total;
   }
 
+  // ---- 1:1 Real-OSM 3D Campus Road & Walkway Network + Mitered Central Lawn Blue/Red Promenade ----
+  function ptInWater(x, z, waters) {
+    for (let i = 0; i < waters.length; i++) {
+      const w = waters[i], b = w.bbox, pts = w.pts;
+      if (!b || !pts || x < b[0] || x > b[1] || z < b[2] || z > b[3]) continue;
+      let ins = false;
+      for (let k = 0, j = pts.length - 1; k < pts.length; j = k++) {
+        const xi = pts[k][0], zi = pts[k][1], xj = pts[j][0], zj = pts[j][1];
+        if (((zi > z) !== (zj > z)) && (x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-12) + xi)) ins = !ins;
+      }
+      if (ins) return true;
+    }
+    return false;
+  }
+
+  function inStadiumOval(x, z, cx, cz, r, sy) {
+    const dz = Math.max(0, Math.abs(z - cz) - sy * 0.5);
+    return Math.hypot(x - cx, dz) < r;
+  }
+
+  function pushQuad(pos, nrm, uv, x0, z0, x1, z1, y0, y1, hw, uvS) {
+    const dx = x1 - x0, dz = z1 - z0, L = Math.hypot(dx, dz);
+    if (L < 0.25) return;
+    const nx = (-dz / L) * hw, nz = (dx / L) * hw;
+    const ax = x0 + nx, az = z0 + nz, bx = x0 - nx, bz = z0 - nz;
+    const cx = x1 - nx, cz = z1 - nz, ex = x1 + nx, ez = z1 + nz;
+    const uL = L / uvS, vW = (hw * 2) / uvS;
+    pos.push(ax, y0, az, cx, y1, cz, bx, y0, bz, ax, y0, az, ex, y1, ez, cx, y1, cz);
+    for (let k = 0; k < 6; k++) nrm.push(0, 1, 0);
+    uv.push(0, 0, uL, vW, 0, vW, 0, 0, uL, 0, uL, vW);
+  }
+
+  function pushCap(pos, nrm, uv, cx, cz, y, r, uvS, segs) {
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
+      const x1 = cx + Math.cos(a0) * r, z1 = cz + Math.sin(a0) * r;
+      const x2 = cx + Math.cos(a1) * r, z2 = cz + Math.sin(a1) * r;
+      pos.push(cx, y, cz, x2, y, z2, x1, y, z1);
+      nrm.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+      uv.push(0, 0, (x2 - cx) / uvS, (z2 - cz) / uvS, (x1 - cx) / uvS, (z1 - cz) / uvS);
+    }
+  }
+
+  function pushMiterRibbon(pos, nrm, uv, pts, y, offL, offR, uvS) {
+    const norms = [];
+    for (let i = 1; i < pts.length; i++) {
+      const dx = pts[i][0] - pts[i - 1][0], dz = pts[i][1] - pts[i - 1][1], L = Math.hypot(dx, dz) || 1;
+      norms.push([-dz / L, dx / L]);
+    }
+    const left = [], right = [];
+    for (let i = 0; i < pts.length; i++) {
+      const [px, pz] = pts[i];
+      let nx, nz, m = 1;
+      if (i === 0) { [nx, nz] = norms[0]; }
+      else if (i === pts.length - 1) { [nx, nz] = norms[norms.length - 1]; }
+      else {
+        const a = norms[i - 1], b = norms[i], sx = a[0] + b[0], sz = a[1] + b[1], sl = Math.hypot(sx, sz) || 1;
+        nx = sx / sl; nz = sz / sl; m = 1 / Math.max(0.55, a[0] * nx + a[1] * nz);
+      }
+      left.push([px + nx * offL * m, pz + nz * offL * m]);
+      right.push([px + nx * offR * m, pz + nz * offR * m]);
+    }
+    let u = 0, vW = Math.abs(offL - offR) / uvS;
+    for (let i = 1; i < pts.length; i++) {
+      const L = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]), u1 = u + L / uvS;
+      const a = left[i - 1], b = right[i - 1], c = right[i], e = left[i];
+      pos.push(a[0], y, a[1], c[0], y, c[1], b[0], y, b[1], a[0], y, a[1], e[0], y, e[1], c[0], y, c[1]);
+      for (let k = 0; k < 6; k++) nrm.push(0, 1, 0);
+      uv.push(u, 0, u1, vW, u, vW, u, 0, u1, 0, u1, vW);
+      u = u1;
+    }
+  }
+
+  function makeMesh(pos, nrm, uv, mat, name) {
+    if (!pos.length) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.computeBoundingBox(); g.computeBoundingSphere();
+    const m = new THREE.Mesh(g, mat);
+    m.name = name; m.receiveShadow = true; m.castShadow = false; m.matrixAutoUpdate = false;
+    return m;
+  }
+
+  function spanBlocked(x0, z0, x1, z1, hw, waters, col, gY) {
+    const dx = x1 - x0, dz = z1 - z0, L = Math.hypot(dx, dz) || 1, nx = (-dz / L) * hw * 0.72, nz = (dx / L) * hw * 0.72;
+    for (let s = 0; s <= 4; s++) {
+      const t = s * 0.25, px = x0 + dx * t, pz = z0 + dz * t;
+      if (inBaoYushuWall(px, pz) || ptInWater(px, pz, waters)) return true;
+      if (inStadiumOval(px, pz, 40, -690, 49.2 + hw * 0.5, 74) || inStadiumOval(px, pz, -1055, -670, 44.5 + hw * 0.5, 72)) return true;
+      if (s === 2 && gY(px, pz) > 0.14) return true;
+      if (col?.hitsSolid) {
+        if (col.hitsSolid(px - 0.15, pz - 0.15, px + 0.15, pz + 0.15, 0.15, 1.2, col.LAYER.BUILDING)) return true;
+        if (s === 2 && (col.hitsSolid(px + nx - 0.1, pz + nz - 0.1, px + nx + 0.1, pz + nz + 0.1, 0.1, 1.2, col.LAYER.BUILDING) ||
+                        col.hitsSolid(px - nx - 0.1, pz - nz - 0.1, px - nx + 0.1, pz - nz + 0.1, 0.1, 1.2, col.LAYER.BUILDING))) return true;
+      }
+    }
+    return false;
+  }
+
+  function buildOsmRoadNetwork3D() {
+    const scene = window._nbuScene;
+    if (roadsBuilt || !scene || typeof THREE === 'undefined' || !Array.isArray(cachedSegs)) return;
+    roadsBuilt = true;
+    const SH = window.NBUWebShaders, col = window.NBUCollision, waters = cachedInfra?.water_polys || [];
+    const gY = (x, z) => (typeof window._nbuGroundY === 'function' ? window._nbuGroundY(x, z, 0) : 0);
+    const srgb = (h) => new THREE.Color(h).convertSRGBToLinear();
+    roadGroup = new THREE.Group(); roadGroup.name = 'NBU_OSM_Roads_3D';
+
+    const shP = [], shN = [], shU = [], asP = [], asN = [], asU = [], jointMap = new Map();
+    const allSegs = cachedSegs.concat(STADIUM_LOOP_SEGS), capSegs = window._nbuIsMobile ? 6 : 8;
+
+    const addJ = (jx, jz, hw, shExtra) => {
+      const jk = Math.round(jx * 0.5) + ',' + Math.round(jz * 0.5), prev = jointMap.get(jk);
+      if (!prev || hw > prev[2]) jointMap.set(jk, [jx, jz, hw, shExtra]);
+    };
+    for (let i = 0; i < allSegs.length; i++) {
+      const [sx0, sz0, sx1, sz1, rawW, maj] = allSegs[i];
+      const L = Math.hypot(sx1 - sx0, sz1 - sz0);
+      if (L < 0.5) continue;
+      const hw = rawW <= 2.3 ? 1.55 : Math.max(1.85, Math.min(4.8, (rawW || 3.6) * (maj ? 0.88 : 0.72)));
+      const shExtra = rawW <= 2.3 ? 0.42 : 0.82;
+      const steps = Math.max(1, Math.ceil(L / 10)), dy = (i % 13) * 0.0011;
+      let runEnd = null;
+      for (let k = 0; k < steps; k++) {
+        const t0 = k / steps, t1 = (k + 1) / steps;
+        const x0 = sx0 + (sx1 - sx0) * t0, z0 = sz0 + (sz1 - sz0) * t0, x1 = sx0 + (sx1 - sx0) * t1, z1 = sz0 + (sz1 - sz0) * t1;
+        const mx = (x0 + x1) * 0.5, mz = (z0 + z1) * 0.5;
+        if (mx < -1120 || mx > 720 || mz < -1340 || mz > 218 || spanBlocked(x0, z0, x1, z1, hw, waters, col, gY)) {
+          if (runEnd) { addJ(runEnd[0], runEnd[1], hw, shExtra); runEnd = null; }
+          continue;
+        }
+        if (!runEnd) addJ(x0, z0, hw, shExtra);
+        pushQuad(shP, shN, shU, x0, z0, x1, z1, 0.022 + dy, 0.022 + dy, hw + shExtra, 3.6);
+        pushQuad(asP, asN, asU, x0, z0, x1, z1, 0.036 + dy, 0.036 + dy, hw, 5.5);
+        runEnd = [x1, z1];
+      }
+      if (runEnd) addJ(runEnd[0], runEnd[1], hw, shExtra);
+    }
+    jointMap.forEach(([jx, jz, hw, shExtra]) => {
+      pushCap(shP, shN, shU, jx, jz, 0.020, hw + shExtra - 0.03, 3.6, capSegs);
+      pushCap(asP, asN, asU, jx, jz, 0.034, hw, 5.5, capSegs);
+    });
+
+    const mkMat = (name, colHex, rough, mapArr, weather, polyOff) => {
+      const m = new THREE.MeshStandardMaterial({
+        name, color: srgb(colHex), roughness: rough, metalness: 0.0, envMapIntensity: 0.20,
+        polygonOffset: !!polyOff, polygonOffsetFactor: polyOff ? -1 : 0, polygonOffsetUnits: polyOff ? -1 : 0
+      });
+      if (mapArr && mapArr[0]) { m.map = mapArr[0]; if (mapArr[1]) { m.normalMap = mapArr[1]; m.normalScale = new THREE.Vector2(0.45, 0.45); } if (mapArr[2]) m.roughnessMap = mapArr[2]; }
+      SH?.injectWorldWeathering?.(m, weather);
+      return m;
+    };
+    const maps = SH?.MAPS || {};
+    const mSh = makeMesh(shP, shN, shU, mkMat('osm_road_shoulder', 0xb6b0a6, 0.86, maps.pave, 'pave', false), 'OSM_Road_Shoulders_3D');
+    const mAs = makeMesh(asP, asN, asU, mkMat('osm_road_asphalt', 0x4b4e54, 0.84, maps.asph, 'asphalt', true), 'OSM_Road_Asphalt_3D');
+    if (mSh) roadGroup.add(mSh);
+    if (mAs) roadGroup.add(mAs);
+
+    // Mitered Central Lawn cobalt-blue + terracotta-red running/cycling promenade (seamless corners, zero overlap)
+    const blP = [], blN = [], blU = [], rdP = [], rdN = [], rdU = [];
+    pushMiterRibbon(blP, blN, blU, LAWN_TRACK_PTS, 0.054, 2.65, 0.05, 4.0);
+    pushMiterRibbon(rdP, rdN, rdU, LAWN_TRACK_PTS, 0.053, -0.05, -2.15, 4.0);
+    const mBl = makeMesh(blP, blN, blU, mkMat('lawn_blue_track', 0x2074bd, 0.84, maps.conc, 'track', true), 'Central_Lawn_BlueTrack_3D');
+    const mRd = makeMesh(rdP, rdN, rdU, mkMat('lawn_red_track', 0xb63f38, 0.86, maps.conc, 'track', true), 'Central_Lawn_RedTrack_3D');
+    if (mBl) roadGroup.add(mBl);
+    if (mRd) roadGroup.add(mRd);
+    roadGroup.matrixAutoUpdate = false;
+    roadGroup.visible = !window.isInsideBuilding?.();
+    scene.add(roadGroup);
+    if (!unsubMode && window.NBUKernel?.mode?.subscribe) {
+      unsubMode = window.NBUKernel.mode.subscribe(({ current }) => {
+        const ind = current === 'interior';
+        if (roadGroup) roadGroup.visible = !ind;
+        if (navGroup) navGroup.visible = !ind && !!lastRouteSig;
+      });
+    }
+  }
+
+  // ---- Live 3D On-Ground GPS Navigation Guide Ribbon ----
+  function set3DRoute(pts, isRace) {
+    const scene = window._nbuScene;
+    if (!scene || typeof THREE === 'undefined') return;
+    if (!pts || pts.length < 2 || window.isInsideBuilding?.()) {
+      if (navGroup) navGroup.visible = false;
+      lastRouteSig = '';
+      return;
+    }
+    const mid = pts[pts.length >> 1];
+    const sig = (isRace ? 'R:' : 'N:') + pts.length + ':' + Math.round(pts[0].x) + ',' + Math.round(pts[0].z) + ':' + Math.round(mid.x) + ',' + Math.round(mid.z) + ':' + Math.round(pts[pts.length - 1].x) + ',' + Math.round(pts[pts.length - 1].z);
+    if (sig === lastRouteSig && navGroup) { navGroup.visible = !window.isInsideBuilding?.(); return; }
+    lastRouteSig = sig;
+    if (!navGroup) { navGroup = new THREE.Group(); navGroup.name = 'NBU_3D_Nav_Guide'; scene.add(navGroup); }
+    navGroup.visible = !window.isInsideBuilding?.();
+    const gY = (x, z) => (typeof window._nbuGroundY === 'function' ? window._nbuGroundY(x, z, 0.05) : 0.05);
+    const pos = [], nrm = [], uv = [];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      pushQuad(pos, nrm, uv, a.x, a.z, b.x, b.z, Math.max(gY(a.x, a.z), 0.04) + 0.16, Math.max(gY(b.x, b.z), 0.04) + 0.16, 0.65, 2.0);
+    }
+    const isCozy = document.documentElement.dataset.theme === 'cozy';
+    const colHex = isRace ? 0xf59e0b : (isCozy ? 0x10b981 : 0xf43f5e);
+    if (navLine) { navLine.geometry.dispose(); navLine.material.color.setHex(colHex); }
+    else {
+      navLine = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: colHex, transparent: true, opacity: 0.78, depthWrite: false, side: THREE.DoubleSide }));
+      navLine.renderOrder = 12; navGroup.add(navLine);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    navLine.geometry = g;
+    const end = pts[pts.length - 1], ey = Math.max(gY(end.x, end.z), 0.05) + 0.25;
+    if (!navRing) {
+      navRing = new THREE.Mesh(new THREE.RingGeometry(1.4, 2.3, 28).rotateX(-Math.PI * 0.5), new THREE.MeshBasicMaterial({ color: colHex, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide }));
+      navRing.renderOrder = 13; navGroup.add(navRing);
+    } else navRing.material.color.setHex(colHex);
+    navRing.position.set(end.x, ey, end.z);
+  }
+
+  function dispose() {
+    unsubMode?.(); unsubMode = null;
+    for (const grp of [roadGroup, navGroup]) {
+      if (!grp) continue;
+      grp.traverse((o) => { if (o.isMesh) { o.geometry?.dispose?.(); o.material?.dispose?.(); } });
+      grp.parent?.remove(grp);
+    }
+    roadGroup = navGroup = navLine = navRing = null; roadsBuilt = false; lastRouteSig = '';
+  }
+
   const ready = (async () => {
     try {
-      let segs = null;
+      let segs = null, infra = null;
       if (window.NBUCampusRegistry?.ready) {
         const res = await window.NBUCampusRegistry.ready;
-        segs = res?.infra?.road_segs;
+        infra = res?.infra || null; segs = infra?.road_segs;
       }
       if (!Array.isArray(segs)) {
-        const response = await fetch('data/nbu_osm_infra.json?v=r98');
+        const response = await fetch('data/nbu_osm_infra.json?v=r186');
         if (!response.ok) return false;
-        segs = (await response.json()).road_segs;
+        infra = await response.json(); segs = infra.road_segs;
       }
+      cachedInfra = infra; cachedSegs = segs;
       loaded = Array.isArray(segs) && build(segs);
+      if (loaded) {
+        if (window._nbuLookdevRefs?.getCampusRoot?.()) buildOsmRoadNetwork3D();
+        else window.addEventListener('nbu:ready', buildOsmRoadNetwork3D, { once: true });
+      }
       return loaded;
     } catch { return false; }
   })();
 
-  window.NBURoadNav = { ready, isReady: () => loaded, findPath, pathLength };
+  window.NBURoadNav = { ready, isReady: () => loaded, findPath, pathLength, set3DRoute, buildOsmRoadNetwork3D, isOnExtraRoad, dispose };
 })();
 ;
 /* === nbu_vice_races.js === */
@@ -15482,6 +15837,7 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
   function clearNav() {
     clearTimeout(arrivalTimer); arrivalTimer = null;
     activeTarget = null;
+    window.NBURoadNav?.set3DRoute?.(null);
     syncNavKey();
     const el = document.getElementById("nav-banner");
     if (el) el.classList.remove("show");
@@ -15627,8 +15983,9 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
 
   function drawNavRoute(ctx, toXY, wp, mini = false) {
     const zone = activeTarget != null && getZones()[activeTarget];
-    if (!wp && !zone) return;
+    if (!wp && !zone) { window.NBURoadNav?.set3DRoute?.(null); return; }
     const t = wp || zoneXZ(zone), path = getNavPath(t.x, t.z);
+    if (mini) window.NBURoadNav?.set3DRoute?.(path, !!wp);
     ctx.save();
     ctx.strokeStyle = ctx.shadowColor = wp ? "#ffd34e" : isCozy ? "#10b981" : "#ff2a85";
     ctx.shadowBlur = mini ? 6 : 14;
