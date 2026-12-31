@@ -1,0 +1,234 @@
+[
+  {
+    "id": "zhencheng_library",
+    "label": "真诚图书馆",
+    "file": "zhencheng_library.glb",
+    "pos": [
+      19.79,
+      0,
+      -76
+    ],
+    "ry": 0.00034906585039886593,
+    "scale": 1
+  },
+  {
+    "id": "baoyushu_science",
+    "label": "包玉书科学楼",
+    "file": "baoyushu_science.glb",
+    "pos": [
+      -255,
+      0,
+      -70
+    ],
+    "ry": 0,
+    "scale": 1
+  },
+  {
+    "id": "longsai_north",
+    "label": "龙赛理科楼",
+    "file": "longsai_north.glb",
+    "pos": [
+      -375.28,
+      0,
+      -176.51
+    ],
+    "ry": -0.008726646259971648,
+    "scale": 1
+  },
+  {
+    "id": "longsai_south",
+    "label": "龙赛理科楼南楼",
+    "file": "longsai_south.glb",
+    "pos": [
+      -421.46,
+      0,
+      -128.72
+    ],
+    "ry": 0.005235987755982988,
+    "scale": 1
+  },
+  {
+    "id": "xiushan_eng",
+    "label": "绣山工程楼",
+    "file": "xiushan_eng.glb",
+    "pos": [
+      -328.4,
+      0,
+      -384.79
+    ],
+    "ry": -0.010471975511965976,
+    "scale": 1
+  },
+  {
+    "id": "nbu_museum",
+    "label": "宁大文博馆",
+    "file": "nbu_museum.glb",
+    "pos": [
+      -101.01,
+      0,
+      -451.99
+    ],
+    "ry": -0.0005235987755982988,
+    "scale": 1
+  },
+  {
+    "id": "anzhong_hall",
+    "label": "安中大楼",
+    "file": "anzhong_hall.glb",
+    "pos": [
+      93.6,
+      0,
+      -467.68
+    ],
+    "ry": -0.007155849933176751,
+    "scale": 1
+  },
+  {
+    "id": "baoyugang_complex",
+    "label": "宁大校史馆·钟楼",
+    "file": "baoyugang_complex.glb",
+    "pos": [
+      -253.59,
+      0,
+      -523
+    ],
+    "ry": -0.0019198621771937625,
+    "scale": 1
+  },
+  {
+    "id": "linxingqin_hall",
+    "label": "林杏琴会堂",
+    "file": "linxingqin_hall.glb",
+    "pos": [
+      -366.55,
+      0,
+      -629.17
+    ],
+    "ry": 0.020594885173533087,
+    "scale": 1
+  },
+  {
+    "id": "first_canteen",
+    "label": "第一餐厅",
+    "file": "first_canteen.glb",
+    "pos": [
+      140.87,
+      0,
+      -394.11
+    ],
+    "ry": 0.003665191429188092,
+    "scale": 1
+  },
+  {
+    "id": "zongrui_maritime",
+    "label": "宗瑞航海楼",
+    "file": "zongrui_maritime.glb",
+    "pos": [
+      -465.81,
+      0,
+      -222.73
+    ],
+    "ry": 0.012217304763960306,
+    "scale": 1
+  },
+  {
+    "id": "siyu_civil",
+    "label": "思禹建工楼",
+    "file": "siyu_civil.glb",
+    "pos": [
+      -474.49,
+      0,
+      -356.19
+    ],
+    "ry": 0.0029670597283903604,
+    "scale": 1
+  },
+  {
+    "id": "caoguangbiao_info",
+    "label": "曹光彪信息楼",
+    "file": "caoguangbiao_info.glb",
+    "pos": [
+      -373.59,
+      0,
+      -257.53
+    ],
+    "ry": 0.01064650843716541,
+    "scale": 1
+  },
+  {
+    "id": "huangqingmiao",
+    "label": "黄庆苗楼",
+    "file": "huangqingmiao.glb",
+    "pos": [
+      -49.5,
+      0,
+      17.5
+    ],
+    "ry": 0.0024434609527920616,
+    "scale": [
+      0.6,
+      0.84,
+      0.64
+    ]
+  },
+  {
+    "id": "medical_complex",
+    "label": "医学部综合大楼",
+    "file": "medical_complex.glb",
+    "pos": [
+      -795.45,
+      0,
+      -955.79
+    ],
+    "ry": -0.008552113334772215,
+    "scale": 1
+  },
+  {
+    "id": "yifu_teaching",
+    "label": "逸夫教学楼",
+    "file": "yifu_teaching.glb",
+    "pos": [
+      -973.88,
+      0,
+      -528.32
+    ],
+    "ry": 0.11885692206081383,
+    "scale": 1
+  },
+  {
+    "id": "yifu_arts",
+    "label": "逸夫艺术楼",
+    "file": "yifu_arts.glb",
+    "pos": [
+      -952.84,
+      0,
+      -451.6
+    ],
+    "ry": 0.12409290981679684,
+    "scale": 1
+  },
+  {
+    "id": "zhouyiqing_gym",
+    "label": "周亦卿综合体育馆",
+    "file": "zhouyiqing_gym.glb",
+    "pos": [
+      447.14,
+      0,
+      108.23
+    ],
+    "ry": 0.010297442586766544,
+    "scale": 1
+  },
+  {
+    "id": "yongjiang_canteen",
+    "label": "甬江餐厅",
+    "file": "yongjiang_canteen.glb",
+    "pos": [
+      522.01,
+      0,
+      -225.43
+    ],
+    "ry": 0.017627825445142728,
+    "scale": 1
+  }
+]
