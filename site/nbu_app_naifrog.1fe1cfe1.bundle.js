@@ -12890,14 +12890,14 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
     const pos = [], nrm = [], uv = [];
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1], b = pts[i];
-      pushQuad(pos, nrm, uv, a.x, a.z, b.x, b.z, Math.max(gY(a.x, a.z), 0.04) + 0.16, Math.max(gY(b.x, b.z), 0.04) + 0.16, 0.65, 2.0);
+      pushQuad(pos, nrm, uv, a.x, a.z, b.x, b.z, Math.max(gY(a.x, a.z), 0.04) + 0.06, Math.max(gY(b.x, b.z), 0.04) + 0.06, 0.34, 2.0);
     }
     const isCozy = document.documentElement.dataset.theme === 'cozy';
     const colHex = isRace ? 0xf59e0b : (isCozy ? 0x10b981 : 0xf43f5e);
     if (navLine) { navLine.geometry.dispose(); navLine.material.color.setHex(colHex); }
     else {
-      navLine = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: colHex, transparent: true, opacity: 0.78, depthWrite: false, side: THREE.DoubleSide }));
-      navLine.renderOrder = 12; navGroup.add(navLine);
+      navLine = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: colHex, transparent: true, opacity: 0.62, depthWrite: false, depthTest: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.FrontSide }));
+      navLine.renderOrder = 4; navGroup.add(navLine);
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));

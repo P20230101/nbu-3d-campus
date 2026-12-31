@@ -4981,22 +4981,22 @@
   function ensureFX(scene) {
     if (fxReady || !scene) return;
     fxReady = true; fxRoot = new THREE.Group(); fxRoot.name = "NBU_Vehicle_FX"; scene.add(fxRoot);
-    const sGeo = new THREE.DodecahedronGeometry(0.24, 0);
+    const sGeo = new THREE.SphereGeometry(0.14, 7, 5);
     for (let i = 0; i < 36; i++) {
-      const m = new THREE.Mesh(sGeo, new THREE.MeshBasicMaterial({ color: 0xf1f5f9, transparent: true, opacity: 0.52, depthWrite: false }));
-      m.visible = false; fxRoot.add(m); smokePool.push({ m, active: false, t: 0, dur: 0.7, vx: 0, vy: 1.2, vz: 0 });
+      const m = new THREE.Mesh(sGeo, new THREE.MeshBasicMaterial({ color: 0xf1f5f9, transparent: true, opacity: 0.34, depthWrite: false }));
+      m.visible = false; fxRoot.add(m); smokePool.push({ m, active: false, t: 0, dur: 0.46, vx: 0, vy: 0.65, vz: 0 });
     }
-    const fGeo = new THREE.ConeGeometry(0.18, 0.95, 8); fGeo.rotateZ(Math.PI * 0.5);
-    const fMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false });
+    const fGeo = new THREE.ConeGeometry(0.095, 0.56, 8); fGeo.rotateZ(Math.PI * 0.5);
+    const fMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.84, blending: THREE.AdditiveBlending, depthWrite: false });
     flameL = new THREE.Mesh(fGeo, fMat); flameR = new THREE.Mesh(fGeo, fMat);
     flameL.visible = flameR.visible = false; fxRoot.add(flameL, flameR);
   }
   function spawnTireSmoke(x, y, z, col = 0xf1f5f9) {
     if (!fxReady && window._nbuScene) ensureFX(window._nbuScene);
     const s = smokePool.find((p) => !p.active) || smokePool[0]; if (!s) return;
-    s.active = true; s.t = 0; s.dur = 0.58 + Math.random() * 0.25;
-    s.vx = (Math.random() - 0.5) * 1.4; s.vy = 0.8 + Math.random() * 1.1; s.vz = (Math.random() - 0.5) * 1.4;
-    s.m.position.set(x, y + 0.14, z); s.m.scale.setScalar(0.75); s.m.material.color.setHex(col); s.m.material.opacity = 0.56; s.m.visible = true;
+    s.active = true; s.t = 0; s.dur = 0.38 + Math.random() * 0.18;
+    s.vx = (Math.random() - 0.5) * 0.9; s.vy = 0.45 + Math.random() * 0.65; s.vz = (Math.random() - 0.5) * 0.9;
+    s.m.position.set(x, y + 0.12, z); s.m.scale.setScalar(0.55); s.m.material.color.setHex(col); s.m.material.opacity = 0.34; s.m.visible = true;
   }
   function syncCollisionOBBs() {
     const col = window.NBUCollision, list = window._nbuDriveCars;
@@ -5184,7 +5184,7 @@
       s.t += dt / s.dur;
       if (s.t >= 1) { s.active = false; s.m.visible = false; continue; }
       s.m.position.x += s.vx * dt; s.m.position.y += s.vy * dt; s.m.position.z += s.vz * dt;
-      s.m.scale.setScalar(0.75 + s.t * 2.1); s.m.material.opacity = (1 - s.t) * 0.52;
+      s.m.scale.setScalar(0.55 + s.t * 0.95); s.m.material.opacity = (1 - s.t) * 0.34;
     }
     if (!activeVeh) return false;
     if (!fxReady && window._nbuScene) ensureFX(window._nbuScene);
@@ -5220,9 +5220,10 @@
       if (!isOpen) spawnTireSmoke(h.position.x - fx * rearD - rx * sideD, h.position.y, h.position.z - fz * rearD - rz * sideD, 0xf1f5f9);
       if (driftEmitCd <= 0) { driftEmitCd = 0.85; window.NBURageCore?.emit?.("vehicle:drift", { pos: h.position.clone() }); }
     }
-    if (nitroOn && !isOpen && (smokeAcc += dt) > 0.05) {
+    if (nitroOn && !isOpen && (smokeAcc += dt) > 0.065) {
       smokeAcc = 0;
-      spawnTireSmoke(h.position.x - fx * (isScooter ? 0.8 : 2.1), h.position.y + 0.25, h.position.z - fz * (isScooter ? 0.8 : 2.1), 0x38bdf8);
+      const nb = activeVeh.isShuttle ? 3.25 : 2.75;
+      spawnTireSmoke(h.position.x - fx * nb, h.position.y + 0.24, h.position.z - fz * nb, 0x38bdf8);
     }
     const bnd = window.NBUCampusRegistry?.getBounds?.() || { walk_x: [-1120, 720], walk_z: [-1340, 320] };
     const nx = Math.max(bnd.walk_x[0], Math.min(bnd.walk_x[1], h.position.x + (fx * vehSpd + rx * latVel) * dt));
@@ -5267,10 +5268,10 @@
       const showFlame = nitroOn && !isBike;
       flameL.visible = showFlame; flameR.visible = showFlame && !isScooter;
       if (showFlame) {
-        const back = isScooter ? 1.15 : 2.45, flk = 0.8 + Math.random() * 0.55;
-        flameL.position.set(h.position.x - fx * back + rx * (isScooter ? 0 : 0.45), h.position.y + 0.35, h.position.z - fz * back + rz * (isScooter ? 0 : 0.45));
-        flameL.rotation.y = vehYaw + driftAng; flameL.scale.set(flk, flk * 0.8, flk);
-        if (flameR.visible) { flameR.position.set(h.position.x - fx * back - rx * 0.45, h.position.y + 0.35, h.position.z - fz * back - rz * 0.45); flameR.rotation.y = vehYaw + driftAng; flameR.scale.set(flk, flk * 0.8, flk); }
+        const back = isScooter ? 1.15 : (activeVeh.isShuttle ? 3.15 : 2.58), flk = 0.78 + Math.random() * 0.42;
+        flameL.position.set(h.position.x - fx * back + rx * (isScooter ? 0 : 0.42), h.position.y + 0.33, h.position.z - fz * back + rz * (isScooter ? 0 : 0.42));
+        flameL.rotation.y = vehYaw + driftAng; flameL.scale.set(flk, flk * 0.75, flk);
+        if (flameR.visible) { flameR.position.set(h.position.x - fx * back - rx * 0.42, h.position.y + 0.33, h.position.z - fz * back - rz * 0.42); flameR.rotation.y = vehYaw + driftAng; flameR.scale.set(flk, flk * 0.75, flk); }
       }
     }
     if (isOpen) {
@@ -5542,7 +5543,7 @@
     const sideDot = (playerPos.x - holder.position.x) * baseLeftX + (playerPos.z - holder.position.z) * baseLeftZ;
     const sgn = sideDot >= 0 ? 1 : -1;
     const leftX = baseLeftX * sgn, leftZ = baseLeftZ * sgn;
-    const doorOff = isShuttle ? 1.62 : 1.48;
+    const doorOff = isShuttle ? 1.88 : 1.78;
     const seatFwd = isShuttle ? 1.0 : -0.1;
     let dx = holder.position.x + fx * seatFwd + leftX * doorOff;
     let dz = holder.position.z + fz * seatFwd + leftZ * doorOff;
@@ -5583,6 +5584,11 @@
     window._nbuDriveCars.push(vehObj);
     window.NBUVehicles?.syncCollisionOBBs?.();
     window.NBUVehicles?.enterCar?.(vehObj);
+    if (window.NBUVehicles?.isDriving?.()) {
+      const pm = window._nbuPlayerMesh || j.playerMesh;
+      if (pm) pm.visible = false;
+      syncPlayerInCarDriver(0);
+    }
     window.NBURageCore?.emit?.("crime:event", {
       heat: 35, reason: "carjack",
       pos: { x: j.holder.position.x, y: j.holder.position.y, z: j.holder.position.z }
@@ -5672,6 +5678,8 @@
   function abortCarjack() {
     const j = activeJack; if (!j) return;
     activeJack = null; window._nbuCarjackPose = null;
+    const pm = window._nbuPlayerMesh || j.playerMesh;
+    if (pm && window._nbuWalkMode && !window.NBUFPV?.isActive?.() && !window.NBUVehicles?.isDriving?.()) pm.visible = true;
     if (j.target?.entry) j.target.entry.hijacked = false;
     if (j.ejectedDone && j.holder) { j.holder.userData._carDriverRemoved = false; j.holder.userData._carDriverAttached = false; attachDriverToCar(j.holder, j.isShuttle); }
   }
@@ -5693,7 +5701,7 @@
     const j = activeJack;
     if (window.isInsideBuilding?.() || window.NBUVehicles?.isDriving?.() || (playerPos && Math.hypot(playerPos.x - j.doorX, playerPos.z - j.doorZ) > 9.5)) { abortCarjack(); return false; }
     j.t += step;
-    const pm = j.playerMesh || playerMesh;
+    const pm = playerMesh || window._nbuPlayerMesh || j.playerMesh;
     if (j.t < 0.25) {
       // Phase 1: Step around fender to driver-side door & reach in
       const k = Math.min(1, j.t / 0.25), e = k * (2 - k), arc = Math.sin(k * Math.PI) * 0.45;
@@ -5712,20 +5720,21 @@
         j.holder.userData._carDriverRemoved = true;
         if (drv && drv.stu) drv.stu.removeFromParent();
         j.holder.userData.carDriver = null;
-        spawnEjectedDriver(j.holder, j.doorX, j.doorZ, j.outX, j.outZ, oIdx);
+        const yaw = j.holder.rotation.y, fx = Math.cos(yaw), fz = -Math.sin(yaw);
+        spawnEjectedDriver(j.holder, j.doorX + j.outX * 0.65 + fx * 0.48, j.doorZ + j.outZ * 0.65 + fz * 0.48, j.outX, j.outZ, oIdx);
         window.NBUCombatFeel?.addTrauma?.(0.20);
         window.NBUAudioFX?.playFootstep?.(true);
       }
       if (pm) pm.userData.curYaw = j.faceYaw;
       window._nbuCarjackPose = { active: true, phase: "yank", t: k };
     } else if (j.t < 0.90) {
-      // Phase 3: Step smoothly into driver cabin
+      // Phase 3: Step cleanly to door threshold & transition into cabin (zero door-mesh clipping)
       const k = Math.min(1, (j.t - 0.68) / 0.22);
-      const cx = j.doorX + (j.holder.position.x - j.doorX) * k * 0.65;
-      const cz = j.doorZ + (j.holder.position.z - j.doorZ) * k * 0.65;
+      const cx = j.doorX + (j.holder.position.x - j.doorX) * k * 0.16;
+      const cz = j.doorZ + (j.holder.position.z - j.doorZ) * k * 0.16;
       const cy = groundY(cx, cz, j.holder.position.y);
       if (playerPos) playerPos.set(cx, cy, cz);
-      if (pm) { pm.position.set(cx, cy, cz); pm.userData.curYaw = j.faceYaw; }
+      if (pm) { pm.position.set(cx, cy, cz); pm.userData.curYaw = j.faceYaw; if (k >= 0.62) pm.visible = false; }
       window._nbuCarjackPose = { active: true, phase: "enter", t: k };
     } else {
       finishCarjack(playerPos);
@@ -6305,15 +6314,15 @@
 
     const fireGeo = new THREE.IcosahedronGeometry(1.0, 2);
     for (let i = 0; i < MAX_FIRE; i++) {
-      const m = new THREE.Mesh(fireGeo, new THREE.MeshBasicMaterial({ color: 0xff6b1a, transparent: true, opacity: 0.92, depthWrite: false }));
-      m.visible = false; root.add(m); fireballs.push({ m, active: false, t: 0, dur: 0.85, maxR: 11 });
+      const m = new THREE.Mesh(fireGeo, new THREE.MeshBasicMaterial({ color: 0xff7b1a, transparent: true, opacity: 0.78, blending: THREE.AdditiveBlending, depthWrite: false }));
+      m.visible = false; root.add(m); fireballs.push({ m, active: false, t: 0, dur: 0.72, maxR: 6.2 });
     }
     const shockGeo = new THREE.RingGeometry(0.72, 1.0, 28);
     for (let i = 0; i < MAX_SHOCK; i++) {
-      const m = new THREE.Mesh(shockGeo, new THREE.MeshBasicMaterial({ color: 0xffd166, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false }));
-      m.rotation.x = -Math.PI * 0.5; m.visible = false; root.add(m); shocks.push({ m, active: false, t: 0, dur: 0.65, maxR: 26 });
+      const m = new THREE.Mesh(shockGeo, new THREE.MeshBasicMaterial({ color: 0xffb733, side: THREE.DoubleSide, transparent: true, opacity: 0.76, blending: THREE.AdditiveBlending, depthWrite: false }));
+      m.rotation.x = -Math.PI * 0.5; m.visible = false; root.add(m); shocks.push({ m, active: false, t: 0, dur: 0.62, maxR: 18 });
     }
-    smokeInst = initInst(new THREE.DodecahedronGeometry(0.85, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.52, depthWrite: false }), MAX_SMOKE, 0x334155);
+    smokeInst = initInst(new THREE.DodecahedronGeometry(0.72, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.38, depthWrite: false }), MAX_SMOKE, 0x1e293b);
     for (let i = 0; i < MAX_SMOKE; i++) smokes.push({ active: false, t: 0, dur: 2.2, x: 0, y: 0, z: 0, vx: 0, vy: 4, vz: 0, s0: 0.8, s1: 5.5 });
     rubInst = initInst(new THREE.DodecahedronGeometry(0.65, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.08 }), MAX_RUBBLE, 0x94a3b8);
     for (let i = 0; i < MAX_RUBBLE; i++) {
@@ -6375,10 +6384,10 @@
     const gy = (typeof window._nbuGroundY === "function") ? window._nbuGroundY(pos.x, pos.z, 0.1) : 0.1;
     const sc = Math.max(0.4, Math.min(1.5, scale || 1.0));
     const fb = fireballs.find((f) => !f.active) || fireballs[0];
-    if (fb) { if (!fb.active) activeFx++; fb.active = true; fb.t = 0; fb.dur = 0.85 * sc; fb.maxR = 11.2 * sc; fb.m.position.copy(pos); fb.m.scale.setScalar(0.8); fb.m.material.color.setHex(0xfff1a8); fb.m.material.opacity = 0.95; fb.m.visible = true; }
+    if (fb) { if (!fb.active) activeFx++; fb.active = true; fb.t = 0; fb.dur = 0.72 * sc; fb.maxR = 6.2 * sc; fb.m.position.copy(pos); fb.m.scale.setScalar(0.65); fb.m.material.color.setHex(0xffc94d); fb.m.material.opacity = 0.80; fb.m.visible = true; }
     const sh = shocks.find((s) => !s.active) || shocks[0];
-    if (sh) { if (!sh.active) activeFx++; sh.active = true; sh.t = 0; sh.dur = 0.68; sh.maxR = 26 * sc; sh.m.position.set(pos.x, Math.max(gy + 0.35, pos.y * 0.4), pos.z); sh.m.scale.setScalar(1); sh.m.material.opacity = 0.85; sh.m.visible = true; }
-    for (let i = 0, n = Math.round(10 * sc); i < n; i++) spawnSmoke(pos.x + (Math.random() - 0.5) * 4, pos.y + Math.random() * 3, pos.z + (Math.random() - 0.5) * 4, 1.2 * sc, (6.5 + Math.random() * 4) * sc, 2.0 + Math.random() * 1.2, sc >= 0.85);
+    if (sh) { if (!sh.active) activeFx++; sh.active = true; sh.t = 0; sh.dur = 0.62; sh.maxR = 18 * sc; sh.m.position.set(pos.x, Math.max(gy + 0.35, pos.y * 0.4), pos.z); sh.m.scale.setScalar(1); sh.m.material.opacity = 0.76; sh.m.visible = true; }
+    for (let i = 0, n = Math.round(9 * sc); i < n; i++) spawnSmoke(pos.x + (Math.random() - 0.5) * 3.2, pos.y + Math.random() * 2.4, pos.z + (Math.random() - 0.5) * 3.2, 0.9 * sc, (3.8 + Math.random() * 2.5) * sc, 1.8 + Math.random() * 1.0, sc >= 0.85);
     for (let i = 0, spawned = 0, maxRub = Math.round(24 * sc); i < rubbles.length && spawned < maxRub; i++) {
       const r = rubbles[i]; if (r.active) continue;
       const ang = Math.random() * Math.PI * 2, spd = (6 + Math.random() * 14) * sc, bsc = (0.5 + Math.random() * 1.2) * sc;
@@ -6399,16 +6408,18 @@
     if (!rpgGrp) return;
     if (rpgShowTimer > 0) rpgShowTimer = Math.max(0, rpgShowTimer - dt);
     const aw = window.NBUWeaponWheel?.getActiveWeapon?.();
-    const show = !!window._nbuWalkMode && !window.isInsideBuilding?.() && !window.NBUVehicles?.isDriving?.() && !!window._nbuPlayerPos && aw?.id === "tactical_rpg" && (activeMode || rpgShowTimer > 0);
+    const pm = window._nbuPlayerMesh, ikHeld = !!(pm?.visible && pm?.userData?.ik?._wMesh?.visible);
+    const show = !ikHeld && !!window._nbuWalkMode && !window.isInsideBuilding?.() && !window.NBUVehicles?.isDriving?.() && !!window._nbuPlayerPos && aw?.id === "tactical_rpg" && (activeMode || rpgShowTimer > 0);
     rpgGrp.visible = show; if (!show) return;
     const p = window._nbuPlayerPos, yaw = window._nbuWalkYaw || 0;
     _vFwd.set(-Math.sin(yaw), 0, -Math.cos(yaw)); _vRight.set(Math.cos(yaw), 0, -Math.sin(yaw));
     rpgRecoil = Math.max(0, rpgRecoil - dt * 1.6);
     if (flashTimer > 0) { flashTimer -= dt; if (rpgFlash) { rpgFlash.visible = flashTimer > 0; rpgFlash.scale.setScalar(0.9 + Math.random() * 0.6); } }
     if (reloadTimer > 0) { reloadTimer -= dt; if (rpgWarhead) rpgWarhead.visible = reloadTimer <= 0; }
-    const bob = Math.sin(performance.now() * 0.005) * 0.025;
-    rpgGrp.position.set(p.x + _vRight.x * 0.46 + _vFwd.x * (0.14 - rpgRecoil), p.y + 1.06 + bob, p.z + _vRight.z * 0.46 + _vFwd.z * (0.14 - rpgRecoil));
-    rpgGrp.lookAt(_vA.copy(rpgGrp.position).addScaledVector(_vFwd, 10).addScaledVector(_up, 0.35));
+    const bob = Math.sin(performance.now() * 0.005) * 0.018;
+    rpgGrp.scale.setScalar(0.76);
+    rpgGrp.position.set(p.x + _vRight.x * 0.28 + _vFwd.x * (0.20 - rpgRecoil), p.y + 1.48 + bob, p.z + _vRight.z * 0.28 + _vFwd.z * (0.20 - rpgRecoil));
+    rpgGrp.lookAt(_vA.copy(rpgGrp.position).addScaledVector(_vFwd, 12).addScaledVector(_up, 0.25));
   }
 
   function fireActiveWeapon(cx, cy, sceneOpt, cameraOpt) {
@@ -6426,13 +6437,13 @@
     for (let i = 0; i < fireballs.length; i++) {
       const f = fireballs[i]; if (!f.active) continue;
       f.t += dt / f.dur; if (f.t >= 1) { f.active = false; f.m.visible = false; activeFx--; continue; }
-      const e = 1 - Math.pow(1 - f.t, 3); f.m.scale.setScalar(0.8 + e * f.maxR);
-      f.m.material.opacity = (1 - f.t) * 0.92; f.m.material.color.setHex(f.t < 0.25 ? 0xfff3b0 : (f.t < 0.6 ? 0xff6b1a : 0x991b1b));
+      const e = 1 - Math.pow(1 - f.t, 3); f.m.scale.setScalar(0.65 + e * f.maxR);
+      f.m.material.opacity = (1 - f.t) * 0.78; f.m.material.color.setHex(f.t < 0.25 ? 0xffd166 : (f.t < 0.6 ? 0xff6b1a : 0xc22b0b));
     }
     for (let i = 0; i < shocks.length; i++) {
       const s = shocks[i]; if (!s.active) continue;
       s.t += dt / s.dur; if (s.t >= 1) { s.active = false; s.m.visible = false; activeFx--; continue; }
-      s.m.scale.setScalar(1 + (1 - Math.pow(1 - s.t, 2)) * s.maxR); s.m.material.opacity = (1 - s.t) * 0.85;
+      s.m.scale.setScalar(1 + (1 - Math.pow(1 - s.t, 2)) * s.maxR); s.m.material.opacity = (1 - s.t) * 0.76;
     }
     let sDirty = false, rDirty = false;
     for (let i = 0; i < smokes.length; i++) {
@@ -14820,14 +14831,14 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
     const pos = [], nrm = [], uv = [];
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1], b = pts[i];
-      pushQuad(pos, nrm, uv, a.x, a.z, b.x, b.z, Math.max(gY(a.x, a.z), 0.04) + 0.16, Math.max(gY(b.x, b.z), 0.04) + 0.16, 0.65, 2.0);
+      pushQuad(pos, nrm, uv, a.x, a.z, b.x, b.z, Math.max(gY(a.x, a.z), 0.04) + 0.06, Math.max(gY(b.x, b.z), 0.04) + 0.06, 0.34, 2.0);
     }
     const isCozy = document.documentElement.dataset.theme === 'cozy';
     const colHex = isRace ? 0xf59e0b : (isCozy ? 0x10b981 : 0xf43f5e);
     if (navLine) { navLine.geometry.dispose(); navLine.material.color.setHex(colHex); }
     else {
-      navLine = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: colHex, transparent: true, opacity: 0.78, depthWrite: false, side: THREE.DoubleSide }));
-      navLine.renderOrder = 12; navGroup.add(navLine);
+      navLine = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: colHex, transparent: true, opacity: 0.62, depthWrite: false, depthTest: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.FrontSide }));
+      navLine.renderOrder = 4; navGroup.add(navLine);
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
