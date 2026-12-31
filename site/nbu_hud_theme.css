@@ -4,12 +4,12 @@
 html[data-theme] * { box-sizing: border-box; margin: 0; padding: 0; }
 html[data-theme], html[data-theme] body { overscroll-behavior: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; overflow: hidden; }
 #canvas-wrap, #canvas-wrap canvas, #nbu-touch-ctl { touch-action: none; -webkit-user-select: none; user-select: none; }
-html[data-theme] #canvas-wrap { position: fixed; inset: 0; z-index: 1; }
+html[data-theme] #canvas-wrap { position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; inset: 0; z-index: 1; }
 html[data-theme] button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
 html[data-theme] button:focus-visible { outline: 2px solid var(--accent, var(--pink, #047857)); outline-offset: 2px; }
 html[data-theme] [hidden] { display: none !important; }
 html[data-theme] #gta-splash { width: 100%; height: 100%; max-width: none; max-height: none; border: none; border-radius: 0; padding: max(28px, env(safe-area-inset-top)) max(28px, 8vw) max(28px, env(safe-area-inset-bottom)); color: var(--fg, var(--ink)); }
-html[data-theme] #gta-splash[open] { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; justify-content: center; }
+html[data-theme] #gta-splash[open] { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 60; display: flex; flex-direction: column; justify-content: center; }
 html[data-theme] #gta-splash::backdrop { background: transparent; }
 html[data-theme] body:has(#gta-splash[open]) > :is(#hud-top, #minimap-wrap, #zone-dock) { visibility: hidden; }
 html[data-theme] #gta-splash section { width: min(100%, 420px); margin: auto; }
@@ -18,18 +18,18 @@ html[data-theme] .btn-play:hover { filter: brightness(1.05); transform: translat
 html[data-theme] .sub-actions { display: flex; gap: 10px; margin-top: 12px; }
 html[data-theme] .sub-btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,0.9); font-size: 13.5px; font-weight: 700; text-decoration: none; transition: border-color .18s ease, background .18s ease, transform .18s ease; }
 html[data-theme] #hud-top { position: fixed; top: max(14px, env(safe-area-inset-top)); left: 16px; right: 16px; z-index: 25; display: flex; justify-content: space-between; align-items: center; pointer-events: none; gap: 8px; }
-html[data-theme] .hud-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; padding: 5px 7px; border-radius: 14px; background: var(--bg); border: 1px solid var(--border); backdrop-filter: blur(16px); box-shadow: var(--shadow); }
+html[data-theme] .hud-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; padding: 5px 7px; border-radius: 14px; background: var(--bg); border: 1px solid var(--border); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: var(--shadow); }
 html[data-theme] .mode-btn { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; padding: 7px 10px; border-radius: 10px; font-size: 13px; font-weight: 600; white-space: nowrap; transition: background .16s ease, color .16s ease; }
 html[data-theme] .mode-btn.active { background: var(--accent, var(--pink, #047857)); color: #fff; }
 html[data-theme] .mode-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
-html[data-theme] #minimap-wrap { position: fixed; bottom: max(16px, env(safe-area-inset-bottom)); left: 16px; z-index: 12; background: var(--bg); border: 1.5px solid var(--border); border-radius: 14px; padding: 6px; box-shadow: var(--shadow); backdrop-filter: blur(14px); }
+html[data-theme] #minimap-wrap { position: fixed; bottom: max(16px, env(safe-area-inset-bottom)); left: 16px; z-index: 12; background: var(--bg); border: 1.5px solid var(--border); border-radius: 14px; padding: 6px; box-shadow: var(--shadow); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
 html[data-theme] .mm-badge { position: absolute; top: 10px; right: 10px; font-size: 11px; font-weight: 800; color: #fff; border-radius: 5px; padding: 2px 6px; pointer-events: none; }
 html[data-theme] #minimap { display: block; width: 224px; height: 162px; border-radius: 10px; }
-html[data-theme] #loading { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+html[data-theme] #loading { position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
 html[data-theme] body:has(#gta-splash[open]) #loading { opacity: 0; pointer-events: none; }
 html[data-theme] .bar-bg { width: 220px; height: 5px; border-radius: 99px; overflow: hidden; background: rgba(15,23,42,.10); }
 html[data-theme] .bar-fg { width: 12%; height: 100%; transition: width .2s; }
-html[data-theme] #npc-prompt { position: fixed; bottom: 34px; left: 50%; transform: translateX(-50%); z-index: 22; display: none; padding: 9px 20px; border-radius: 999px; font-size: 13px; font-weight: 800; box-shadow: var(--shadow); }
+html[data-theme] #npc-prompt { position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 22; display: none; padding: 9px 20px; border-radius: 999px; font-size: 13px; font-weight: 800; box-shadow: var(--shadow); }
 html[data-theme] #npc-dialog { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); z-index: 26; display: none; align-items: center; gap: 14px; width: min(520px, 92vw); border-radius: 18px; padding: 15px 16px; box-shadow: var(--shadow); }
 html[data-theme] #stamp-toast { position: fixed; bottom: 86px; left: 50%; transform: translateX(-50%); z-index: 39; padding: 10px 18px; border-radius: 999px; font-size: 13.5px; font-weight: 700; box-shadow: var(--shadow); pointer-events: none; }
 html[data-theme] body:has(#npc-dialog[style*="flex"]) #minimap-wrap { opacity: 0; pointer-events: none; transition: opacity .18s ease; }
@@ -87,7 +87,7 @@ body.night-mode #btn-mute.muted-on { background: rgba(248, 113, 113, 0.24); colo
   z-index: 16; display: inline-flex; align-items: center; gap: 10px; max-width: min(92vw, 760px);
   padding: 7px 14px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap;
   background: var(--bg, rgba(255,252,248,0.9)); color: var(--fg, #0f172a);
-  border: 1px solid rgba(255,255,255,0.82); backdrop-filter: blur(14px);
+  border: 1px solid rgba(255,255,255,0.82); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
   box-shadow: 0 8px 24px rgba(15,23,42,0.12); pointer-events: auto;
   transition: opacity .45s ease, transform .45s ease;
 }
@@ -176,7 +176,7 @@ html[data-theme="cozy"] #nbu-nr-prompt { background: rgba(6, 95, 70, 0.94) !impo
 
 /* 8. 传送瞬间柔和过渡遮罩 */
 #nbu-tp-flash {
-  position: fixed; inset: 0; z-index: 45; pointer-events: none; opacity: 0;
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 45; pointer-events: none; opacity: 0;
   background: radial-gradient(circle at center, rgba(255,255,255,0.42), rgba(255,255,255,0.16));
   transition: opacity .16s ease;
 }
@@ -288,9 +288,9 @@ body.night-mode .mp-zoom-ctl button {
 body.night-mode #vice-race-hud span:first-child { color: #f8fafc !important; }
 body.night-mode .mp-canvas-wrap { background: #0b1324 !important; }
 
-/* 10. 拍照模式 & 纯净模式（H 键）统一隐藏所有新浮层 */
-body.nbu-photo-mode :is(#gta-phone, #gta-map, #nbu-tp-pop, #nav-banner, #zone-banner, #vice-race-hud, #walk-hint, #stamp-toast),
-body.nbu-clean-hud :is(#gta-phone, #gta-map, #nbu-tp-pop, #nav-banner, #zone-banner, #vice-race-hud, #walk-hint, #stamp-toast) {
+/* 10. 拍照模式 & 纯净模式（H 键）统一隐藏所有新浮层（无 :is() 兼容微信 X5） */
+body.nbu-photo-mode #gta-phone, body.nbu-photo-mode #gta-map, body.nbu-photo-mode #nbu-tp-pop, body.nbu-photo-mode #nav-banner, body.nbu-photo-mode #zone-banner, body.nbu-photo-mode #vice-race-hud, body.nbu-photo-mode #walk-hint, body.nbu-photo-mode #stamp-toast, body.nbu-photo-mode #nbu-shop-prompt,
+body.nbu-clean-hud #gta-phone, body.nbu-clean-hud #gta-map, body.nbu-clean-hud #nbu-tp-pop, body.nbu-clean-hud #nav-banner, body.nbu-clean-hud #zone-banner, body.nbu-clean-hud #vice-race-hud, body.nbu-clean-hud #walk-hint, body.nbu-clean-hud #stamp-toast, body.nbu-clean-hud #nbu-shop-prompt {
   opacity: 0 !important; pointer-events: none !important; visibility: hidden !important;
 }
 
@@ -316,8 +316,8 @@ body.nbu-clean-hud :is(#gta-phone, #gta-map, #nbu-tp-pop, #nav-banner, #zone-ban
   #walk-hint.nbu-ftue-hint { display: none !important; }
   #drive-hud { right: 10px !important; left: 10px !important; bottom: max(12px, env(safe-area-inset-bottom)) !important; justify-content: space-between; }
   #drive-hint { display: none !important; }
-  #nbu-tp-pop { top: calc(max(8px, env(safe-area-inset-top)) + 52px) !important; right: 8px !important; left: 8px !important; width: auto !important; max-height: 68dvh !important; }
-  #gta-phone { right: 8px !important; left: 8px !important; width: auto !important; bottom: max(10px, env(safe-area-inset-bottom)) !important; max-height: 76dvh !important; }
+  #nbu-tp-pop { top: calc(max(8px, env(safe-area-inset-top)) + 52px) !important; right: 8px !important; left: 8px !important; width: auto !important; max-height: 68vh !important; max-height: 68dvh !important; }
+  #gta-phone { right: 8px !important; left: 8px !important; width: auto !important; bottom: max(10px, env(safe-area-inset-bottom)) !important; max-height: 76vh !important; max-height: 76dvh !important; }
 }
 @media (max-width: 520px) {
   html[data-theme] #hud-top { justify-content: center; }

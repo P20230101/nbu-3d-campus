@@ -2,23 +2,24 @@
 <html lang="zh-CN" data-theme="vice">
 <head>
 <meta charset="UTF-8" />
+<link rel="icon" type="image/png" href="assets/nai_official/founder.png" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="theme-color" content="#d91b4c" />
-<link rel="manifest" href="manifest.webmanifest?v=r185" />
-<link rel="stylesheet" href="nbu_hud_theme.css?v=r185" />
+<link rel="manifest" href="manifest.webmanifest?v=r186" />
+<link rel="stylesheet" href="nbu_hud_theme.css?v=r186" />
 <meta name="description" content="宁波大学 3D 沉浸式数字校园 — 南门校名碑、真诚图书馆、包玉刚钟楼、林杏琴会堂、潘天寿艺术院、奶蛙家族全校漫游与驾驶体验" />
 <meta property="og:type" content="website" />
 <meta property="og:title" content="宁波大学 3D 校园 · 沉浸式实景漫游" />
 <meta property="og:description" content="手机/电脑免安装直达宁大 1:1 3D 校园：逛图书馆三层中庭、驾驶校园跑车、无人机航拍全校、偶遇奶蛙家族！" />
-<meta property="og:image" content="https://p20230101.github.io/nbu-3d-campus/assets/share_cover.jpg" />
+<meta property="og:image" content="assets/share_cover.jpg" />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:image" content="https://p20230101.github.io/nbu-3d-campus/assets/share_cover.jpg" />
+<meta name="twitter:image" content="assets/share_cover.jpg" />
 <title>风华宁大</title>
 <style>
   :root { --accent: #d91b4c; --pink: #d91b4c; --gold: #b45309; --cyan: #0284c7; --bg: rgba(255,252,248,0.90); --panel: #fff; --border: rgba(15,23,42,0.11); --fg: #0f172a; --sub: #475569; --shadow: 0 10px 30px rgba(15,23,42,0.12); }
   html, body { background: #eef4f8; color: var(--fg); }
   #gta-splash { background: linear-gradient(102deg, rgba(255,251,246,0.94) 0%, rgba(255,247,237,0.80) 44%, rgba(255,237,213,0.22) 100%), url('assets/share_cover.jpg') center/cover no-repeat; }
-  #gta-splash section { padding: 32px 30px; border-radius: 24px; background: rgba(255,253,250,0.88); border: 1px solid rgba(255,255,255,0.92); backdrop-filter: blur(18px); box-shadow: 0 24px 64px rgba(15,23,42,0.14); }
+  #gta-splash section { padding: 32px 30px; border-radius: 24px; background: rgba(255,253,250,0.88); border: 1px solid rgba(255,255,255,0.92); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); box-shadow: 0 24px 64px rgba(15,23,42,0.14); }
   .eyebrow { display: inline-flex; align-items: center; gap: 10px; font: 700 11.5px/1 "Segoe UI", Arial, sans-serif; letter-spacing: .18em; color: var(--gold); }
   .eyebrow i { width: 26px; height: 8px; transform: skew(-20deg); background: linear-gradient(110deg, var(--pink) 50%, var(--cyan) 50%); display: inline-block; border-radius: 2px; }
   #gta-splash h1 { font: 800 clamp(38px, 5.4vw, 58px)/1.08 "PingFang SC", "Microsoft YaHei", sans-serif; margin: 14px 0 10px; letter-spacing: .03em; color: #0f172a; }
@@ -31,7 +32,7 @@
   .meters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px; }
   .meter-col { display: flex; flex-direction: column; gap: 2px; } .meter-col span { font-size: 12px; font-weight: 700; color: #334155; line-height: 1.1; }
   .meters progress { width: 100%; height: 5px; border-radius: 3px; accent-color: #10b981; } #nitro { accent-color: #0284c7; } #rep { accent-color: #f59e0b; }
-  #drive-hud { position: fixed; bottom: max(20px, env(safe-area-inset-bottom)); right: 20px; z-index: 23; display: none; align-items: baseline; gap: 10px; padding: 10px 18px; border-radius: 14px; background: var(--bg); border: 1px solid rgba(255,255,255,0.9); box-shadow: var(--shadow); backdrop-filter: blur(14px); }
+  #drive-hud { position: fixed; bottom: max(20px, env(safe-area-inset-bottom)); right: 20px; z-index: 23; display: none; align-items: baseline; gap: 10px; padding: 10px 18px; border-radius: 14px; background: var(--bg); border: 1px solid rgba(255,255,255,0.9); box-shadow: var(--shadow); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
   #drive-spd { font: 800 32px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; color: var(--cyan); }
   #missile-hud { position: fixed; top: 68px; left: 50%; transform: translateX(-50%); z-index: 23; display: none; align-items: center; gap: 10px; padding: 7px 14px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); box-shadow: var(--shadow); font-size: 12px; font-weight: 700; }
   .pill-ctl { border: 1px solid var(--border); background: #fff; color: #0f172a; padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 700; } .pill-ctl.active { background: var(--pink); color: #fff; border-color: transparent; }
@@ -47,10 +48,12 @@
   #stamp-toast { background: var(--bg); border: 1px solid rgba(244,63,94,0.28); color: #0f172a; }
   #nbu-wanted-strip { background: var(--bg) !important; border-color: rgba(244,63,94,.45) !important; color: #d97706 !important; box-shadow: var(--shadow) !important; }
   #nbu-weapon-pill { background: var(--bg) !important; border-color: var(--border) !important; color: #0f172a !important; }
+  #interior-hud { position: fixed; top: 68px; left: 50%; transform: translateX(-50%); z-index: 24; display: none; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); box-shadow: var(--shadow); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+  #int-title { font-size: 12.5px; font-weight: 800; color: var(--pink); } #int-floors { display: flex; gap: 4px; }
+  @media (max-width: 768px) { #btn-quality { display: none !important; } }
 </style>
 </head>
 <body>
-<img src="assets/share_cover.jpg" alt="风华宁大 3D 校园" style="position:fixed;top:-9999px;left:-9999px;width:300px;height:300px;opacity:0;pointer-events:none" aria-hidden="true" />
 <dialog id="gta-splash" tabindex="-1" aria-labelledby="launch-title">
   <section>
     <div class="eyebrow"><i></i> FENGHUA · NINGBO UNIVERSITY</div>
@@ -66,7 +69,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
         重置进度
       </button>
-      <a class="sub-btn" href="naifrog.html?v=r185">
+      <a class="sub-btn" href="naifrog.html?v=r186">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M16 3h5v5"/><path d="M21 3l-7 7"/></svg>
         奶蛙宁大
       </a>
@@ -108,6 +111,12 @@
     <button type="button" id="btn-weather" class="mode-btn" onclick="toggleWeather()" aria-label="切换天气">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg><span id="weather-lbl">日光</span>
     </button>
+    <button type="button" id="btn-quality" class="mode-btn" onclick="toggleQualityFX()" aria-label="切换画质" title="切换流畅/电影画质">
+      <svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span id="quality-lbl">流畅</span>
+    </button>
+    <button type="button" id="btn-photo" class="mode-btn" onclick="window.NBUPhotoShare&&window.NBUPhotoShare.open()" aria-label="明信片拍照" title="拍照打卡">
+      <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg><span>拍照</span>
+    </button>
     <button type="button" id="btn-mute" class="mode-btn" onclick="window.NBUAudioFX&&window.NBUAudioFX.toggleMute()" aria-label="声音">
       <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
     </button>
@@ -140,12 +149,13 @@
   <button type="button" class="pill-ctl" onclick="toggleBlastMode()">退出</button>
 </div>
 <div id="missile-crosshair" aria-hidden="true"></div>
+<div id="interior-hud"><span id="int-title"></span><div id="int-floors"></div><button type="button" class="pill-ctl active" onclick="exitBuilding(window._nbuPlayerPos)">出门</button></div>
 <button type="button" id="npc-prompt" onclick="triggerInteractAction()"></button>
 <div id="npc-dialog"><div><div id="dlg-name"><span id="dlg-title"></span><button type="button" class="pill-ctl" aria-label="关闭对话" onclick="closeDialog()">✕</button></div><div id="dlg-text"></div><div id="dlg-choices"></div></div></div>
 
 <script>if("serviceWorker"in navigator&&/^(localhost|127\.0\.0\.1)$/i.test(location.hostname)){navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>{const u=(r.active||r.waiting||r.installing)?.scriptURL||"";if(u.endsWith("/sw.js"))r.unregister();})).catch(()=>{});}</script>
 <script src="nbu_vendor.3e7de379.bundle.js"></script>
-<script src="nbu_app_gta6.7b296811.bundle.js"></script>
+<script src="nbu_app_gta6.597ba9b0.bundle.js"></script>
 <script>
 (function(){
   let ready = false;
