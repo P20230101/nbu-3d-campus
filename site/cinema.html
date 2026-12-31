@@ -71,7 +71,7 @@
 <body>
 <dialog id="gta-splash" tabindex="-1" aria-labelledby="launch-title">
   <section>
-    <div class="eyebrow"><i></i> <span id="splash-ed-tag">极速流畅版 · 丝滑推荐</span></div>
+    <div class="eyebrow"><i></i> <span id="splash-ed-tag">满血电影版 · 零卡顿直出</span></div>
     <h1 id="launch-title">风华宁大</h1>
     <p class="splash-sub" id="splash-ed-sub">完整 63 栋实景建筑、8 座 3D 室内、瑞幸/罗森/快充桩与 44 奶家族，微信与轻薄本同样流畅。</p>
     <button type="button" class="btn-play" data-start="walk">
@@ -106,7 +106,7 @@
 <div id="hud-top">
   <div class="hud-pill" id="hud-brand-bar">
     <span class="brand">风华宁大</span>
-    <button type="button" id="btn-edition-switch" class="ed-btn" onclick="window.switchCampusEdition&&window.switchCampusEdition('smooth')" aria-label="切换满血电影版" title="切换到独立满血电影版（高阶光影与水面反射）">
+    <button type="button" id="btn-edition-switch" class="ed-btn" onclick="window.switchCampusEdition&&window.switchCampusEdition('smooth')" aria-label="切换极速流畅版" title="切换到极速流畅版（丝滑畅玩）">
       <i class="ed-dot cinema"></i><span id="edition-lbl">满血版 · 切流畅</span>
     </button>
   </div>
@@ -155,8 +155,8 @@
     <span style="font-size:11px;opacity:.7">点击切换</span>
   </button>
   <button type="button" id="btn-drawer-ed" class="mode-btn drawer-wide" onclick="window.switchCampusEdition&&window.switchCampusEdition('smooth')" aria-label="切换极速流畅版">
-    <span class="drawer-lbl"><i class="ed-dot"></i><span id="drawer-ed-lbl">切换极速流畅版 (60fps)</span></span>
-    <span style="font-size:11px;opacity:.7">高阶光影</span>
+    <span class="drawer-lbl"><i class="ed-dot"></i><span id="drawer-ed-lbl">切换极速流畅版</span></span>
+    <span style="font-size:11px;opacity:.7">零卡顿直出</span>
   </button>
   <a id="btn-drawer-recon" class="mode-btn drawer-wide" href="recon.html" style="text-decoration:none" aria-label="进入实景校园">
     <span class="drawer-lbl"><i class="ed-dot" style="background:#0ea5e9"></i><span>实景校园</span></span>
@@ -198,7 +198,7 @@
 <script>if("serviceWorker"in navigator&&/^(localhost|127\.0\.0\.1)$/i.test(location.hostname)){navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>{const u=(r.active||r.waiting||r.installing)?.scriptURL||"";if(u.endsWith("/sw.js"))r.unregister();})).catch(()=>{});}</script>
 <script>window._nbuEdition="cinema";window._nbuUltraFX=true;</script>
 <script src="nbu_vendor.3e7de379.bundle.js"></script>
-<script src="nbu_app_gta6.ac56bada.bundle.js"></script>
+<script src="nbu_app_gta6.80a2f6d9.bundle.js"></script>
 <script>
 (function(){
   let ready = false;
@@ -211,7 +211,7 @@
   (function syncEditionUI() {
     const isCin = window._nbuEdition === "cinema", isDev = /gta6\.html$/i.test(location.pathname), target = isCin ? "smooth" : "cinema";
     const sTag = document.getElementById("splash-ed-tag"), sCta = document.getElementById("splash-cta"), alt = document.getElementById("splash-alt-ed");
-    if (sTag) sTag.textContent = isCin ? "满血电影版 · 高阶光影" : "极速流畅版 · 丝滑推荐";
+    if (sTag) sTag.textContent = isCin ? "满血电影版 · 零卡顿直出" : "满血电影版 · 零卡顿直出";
     if (sCta) sCta.textContent = isCin ? "进入满血电影版" : "进入满血电影版";
     if (alt) {
       alt.href = isDev ? ("gta6.html?tier=" + target + "&nosplash=1") : ((target === "cinema" ? "cinema.html" : "index.html") + "?nosplash=1");
@@ -223,7 +223,7 @@
     if (edBtn) {
       edBtn.onclick = () => window.switchCampusEdition && window.switchCampusEdition(target);
       edBtn.setAttribute("aria-label", isCin ? "切换极速流畅版" : "切换满血电影版");
-      edBtn.title = isCin ? "切换到极速流畅版（丝滑畅玩）" : "切换到独立满血电影版（高阶光影与水面反射）";
+      edBtn.title = isCin ? "切换到极速流畅版（丝滑畅玩）" : "切换到独立满血电影版（零卡顿直出与水面反射）";
       const d = edBtn.querySelector(".ed-dot"); if (d) d.classList.toggle("cinema", isCin);
     }
     if (edLbl) edLbl.textContent = isCin ? "满血版 · 切流畅" : "流畅版 · 切满血";
@@ -231,7 +231,7 @@
       drBtn.onclick = () => window.switchCampusEdition && window.switchCampusEdition(target);
       drBtn.setAttribute("aria-label", isCin ? "切换极速流畅版" : "前往满血电影版");
       const d = drBtn.querySelector(".ed-dot"); if (d) d.classList.toggle("cinema", !isCin);
-      const hint = drBtn.lastElementChild; if (hint) hint.textContent = isCin ? "零卡顿直出" : "高阶光影";
+      const hint = drBtn.lastElementChild; if (hint) hint.textContent = isCin ? "零卡顿直出" : "零卡顿直出";
     }
     if (drLbl) drLbl.textContent = isCin ? "切换极速流畅版" : "前往满血电影版";
     if (qBtn) qBtn.classList.toggle("active", !!window._nbuUltraFX);

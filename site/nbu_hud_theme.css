@@ -1,11 +1,11 @@
 /* nbu_hud_theme.css — 统一双模基础壳层、日/黄昏/烟雨/夜景主题、触控防穿透、响应式防溢出 */
 
-/* 0. 双模公共基础壳层（合并 gta6.html / naifrog.html 重复 CSS，不影响 showcase） */
-html[data-theme] * { box-sizing: border-box; margin: 0; padding: 0; }
-html[data-theme], html[data-theme] body { overscroll-behavior: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; overflow: hidden; }
+/* 0. 双模公共基础壳层（使用 :where() 零权重重置，绝不覆盖地图/手机/弹窗等模块内边距与按钮色） */
+:where(html[data-theme]) * { box-sizing: border-box; margin: 0; padding: 0; }
+:where(html[data-theme]), :where(html[data-theme]) body { overscroll-behavior: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; overflow: hidden; }
 #canvas-wrap, #canvas-wrap canvas, #nbu-touch-ctl { touch-action: none; -webkit-user-select: none; user-select: none; }
 html[data-theme] #canvas-wrap { position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; inset: 0; z-index: 1; }
-html[data-theme] button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
+:where(html[data-theme]) button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
 html[data-theme] #nbu-touch-ctl button, html[data-theme] #nbu-mob-utils button { color: #f8fafc !important; }
 html[data-theme] button:focus-visible { outline: 2px solid var(--accent, var(--pink, #047857)); outline-offset: 2px; }
 html[data-theme] [hidden] { display: none !important; }
@@ -270,11 +270,22 @@ body.night-mode .mp-loc.active {
 html[data-theme="cozy"] body.night-mode .mp-loc.active {
   background: rgba(16, 185, 129, 0.22) !important; border-color: rgba(16, 185, 129, 0.55) !important;
 }
-body.night-mode .ph-prev, body.night-mode .mp-loc small, body.night-mode .tp-item small, body.night-mode .nav-s {
+body.night-mode .ph-prev, body.night-mode .mp-loc small, body.night-mode .tp-item small, body.night-mode .nav-s, body.night-mode .mp-title-sub, body.night-mode .mp-dist, body.night-mode .mp-search-ico, body.night-mode .mp-search-clr, body.night-mode .mp-empty {
   color: #94a3b8 !important;
 }
+body.night-mode .mp-loc b { color: #f8fafc !important; }
+body.night-mode .mp-search-clr:hover { background: rgba(148, 163, 184, 0.20) !important; color: #f8fafc !important; }
 body.night-mode .mp-search, body.night-mode .mp-seg, body.night-mode .mp-seg button, body.night-mode .mp-cat, body.night-mode .ph-close, body.night-mode .ph-cta.sec, body.night-mode .mp-tp-btn.sec {
   background: rgba(30, 41, 59, 0.92) !important; color: #e2e8f0 !important; border-color: rgba(148, 163, 184, 0.24) !important;
+}
+body.night-mode .mp-loc .mp-tp-btn {
+  background: rgba(148, 163, 184, 0.14) !important; color: #e2e8f0 !important; border-color: rgba(148, 163, 184, 0.24) !important;
+}
+body.night-mode .mp-loc:hover .mp-tp-btn, body.night-mode .mp-loc.active .mp-tp-btn, body.night-mode #mp-tp-quick {
+  background: #f43f5e !important; color: #fff !important; border-color: transparent !important;
+}
+html[data-theme="cozy"] body.night-mode .mp-loc:hover .mp-tp-btn, html[data-theme="cozy"] body.night-mode .mp-loc.active .mp-tp-btn, html[data-theme="cozy"] body.night-mode #mp-tp-quick {
+  background: #10b981 !important;
 }
 body.night-mode .mp-seg button.active, body.night-mode .mp-cat.active {
   background: #f43f5e !important; color: #fff !important; border-color: transparent !important;
@@ -283,8 +294,11 @@ html[data-theme="cozy"] body.night-mode .mp-seg button.active,
 html[data-theme="cozy"] body.night-mode .mp-cat.active {
   background: #10b981 !important;
 }
+body.night-mode .mp-zoom-ctl {
+  background: rgba(15, 23, 42, 0.92) !important; border-color: rgba(148, 163, 184, 0.26) !important;
+}
 body.night-mode .mp-zoom-ctl button {
-  background: rgba(15, 23, 42, 0.9) !important; color: #f1f5f9 !important; border-color: rgba(148, 163, 184, 0.28) !important;
+  background: transparent !important; color: #f1f5f9 !important; border-color: rgba(148, 163, 184, 0.22) !important;
 }
 body.night-mode #vice-race-hud span:first-child { color: #f8fafc !important; }
 body.night-mode .mp-canvas-wrap { background: #0b1324 !important; }
