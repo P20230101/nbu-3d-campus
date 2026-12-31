@@ -61,13 +61,7 @@
 /gta6.html
   Cache-Control: public, max-age=0, must-revalidate
 
-/cinema.html
-  Cache-Control: public, max-age=0, must-revalidate
-
 /naifrog.html
-  Cache-Control: public, max-age=0, must-revalidate
-
-/nbu_gta6_showcase.html
   Cache-Control: public, max-age=0, must-revalidate
 
 /nbu_hud_theme.css

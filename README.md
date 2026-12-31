@@ -10,13 +10,10 @@
 
 <p>
   <a href="https://p20230101.github.io/nbu-3d-campus/">
-    <img src="https://img.shields.io/badge/🚀%20立即在线%203D%20漫游-点开免下载直玩-c8102e?style=for-the-badge" alt="Live Demo">
+    <img src="https://img.shields.io/badge/🚀%20风华宁大-点开免下载直玩-c8102e?style=for-the-badge" alt="风华宁大">
   </a>
   <a href="https://p20230101.github.io/nbu-3d-campus/naifrog.html">
-    <img src="https://img.shields.io/badge/🐸%20奶蛙家族彩蛋版-在线直玩-16a34a?style=for-the-badge" alt="NaiFrog Edition">
-  </a>
-  <a href="https://p20230101.github.io/nbu-3d-campus/nbu_gta6_showcase.html">
-    <img src="https://img.shields.io/badge/🎬%20导演展示版-在线直玩-2563eb?style=for-the-badge" alt="Director Showcase">
+    <img src="https://img.shields.io/badge/🐸%20奶蛙宁大-伙伴伴游直玩-16a34a?style=for-the-badge" alt="奶蛙宁大">
   </a>
 </p>
 
@@ -57,9 +54,8 @@
 ## 🚀 三种打开方式（从 0 门槛到断网本地版）
 
 ### 方式 1：点开链接直接玩（最推荐，零下载）
-- **风华宁大主站**：https://p20230101.github.io/nbu-3d-campus/
-- **奶蛙家族彩蛋版**：https://p20230101.github.io/nbu-3d-campus/naifrog.html
-- **导演展示版**：https://p20230101.github.io/nbu-3d-campus/nbu_gta6_showcase.html
+- **风华宁大**：https://p20230101.github.io/nbu-3d-campus/
+- **奶蛙宁大**：https://p20230101.github.io/nbu-3d-campus/naifrog.html
 
 ### 方式 2：手机装成离线 App（断网也能逛）
 1. 用手机浏览器（Safari / Chrome / Edge）打开上方链接并等待 3D 场景加载完毕；

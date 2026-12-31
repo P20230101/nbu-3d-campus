@@ -16,7 +16,6 @@ def main() -> int:
     required = [
         SITE / "index.html",
         SITE / "naifrog.html",
-        SITE / "nbu_gta6_showcase.html",
         SITE / "nbu_campus_web.glb",
         SITE / "manifest.webmanifest",
         SITE / "sw.js",

@@ -10,13 +10,10 @@
 
 <p>
   <a href="https://p20230101.github.io/nbu-3d-campus/">
-    <img src="https://img.shields.io/badge/🚀%20Play%20Live%20in%20Browser-No%20Download-c8102e?style=for-the-badge" alt="Live Demo">
+    <img src="https://img.shields.io/badge/🚀%20Fenghua%20NBU-Play%20Live-c8102e?style=for-the-badge" alt="Fenghua NBU">
   </a>
   <a href="https://p20230101.github.io/nbu-3d-campus/naifrog.html">
-    <img src="https://img.shields.io/badge/🐸%20NaiFrog%20Edition-Play%20Online-16a34a?style=for-the-badge" alt="NaiFrog Edition">
-  </a>
-  <a href="https://p20230101.github.io/nbu-3d-campus/nbu_gta6_showcase.html">
-    <img src="https://img.shields.io/badge/🎬%20Director%20Showcase-Play%20Online-2563eb?style=for-the-badge" alt="Director Showcase">
+    <img src="https://img.shields.io/badge/🐸%20NaiFrog%20NBU-Play%20Online-16a34a?style=for-the-badge" alt="NaiFrog NBU">
   </a>
 </p>
 
@@ -50,9 +47,8 @@ Explore a full 1:1 real-time Three.js / WebGL open-world campus directly in your
 ## 🚀 Play Online or Run Offline Locally
 
 1. **Instant Online Play (GitHub Pages)**:
-   - Main Campus: https://p20230101.github.io/nbu-3d-campus/
-   - NaiFrog Edition: https://p20230101.github.io/nbu-3d-campus/naifrog.html
-   - Director Showcase: https://p20230101.github.io/nbu-3d-campus/nbu_gta6_showcase.html
+   - Fenghua NBU (Main Campus): https://p20230101.github.io/nbu-3d-campus/
+   - NaiFrog NBU (Companion Edition): https://p20230101.github.io/nbu-3d-campus/naifrog.html
 2. **Offline Local Playback** *(do not open `site/index.html` via `file://` due to browser CORS rules)*:
    - Download `nbu-3d-campus-v1.0.0-offline.zip` from [Releases](https://github.com/P20230101/nbu-3d-campus/releases/latest) (or clone this repo).
    - Run **`start_campus.bat`** (Windows) or **`./start_campus.sh`** (macOS / Linux) — uses zero external dependencies (Python 3 stdlib only).
