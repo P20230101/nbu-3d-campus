@@ -25,7 +25,7 @@
   #gta-splash h1 { font: 800 clamp(34px, 5vw, 50px)/1.12 "PingFang SC", "Microsoft YaHei", sans-serif; margin: 12px 0 8px; letter-spacing: .02em; color: #0f172a; }
   .splash-sub { font-size: 14px; line-height: 1.6; color: var(--sub); margin-bottom: 18px; }
   .btn-play { min-height: 46px; padding: 13px 20px; border-radius: 10px; box-shadow: 0 8px 22px rgba(217,27,76,0.26); }
-  html[data-theme] .sub-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+  html[data-theme] .sub-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
   html[data-theme] .sub-btn { color: #1e293b; border-radius: 8px; padding: 10px 8px; font-size: 12.5px; white-space: nowrap; } html[data-theme] .sub-btn:hover { border-color: var(--pink); background: #fff; transform: translateY(-1px); }
   .drawer-lbl { display: inline-flex; align-items: center; gap: 6px; }
   .brand { font: 800 14px/1 "PingFang SC", "Microsoft YaHei", sans-serif; letter-spacing: .04em; color: #0f172a; padding: 0 6px; }
@@ -64,22 +64,27 @@
   #nbu-weapon-pill { background: var(--bg) !important; border-color: var(--border) !important; color: #0f172a !important; }
   #interior-hud { position: fixed; top: 68px; left: 50%; transform: translateX(-50%); z-index: 24; display: none; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); box-shadow: var(--shadow); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
   #int-title { font-size: 12.5px; font-weight: 800; color: var(--pink); } #int-floors { display: flex; gap: 4px; }
-  @media (max-width: 768px) { #btn-quality, #btn-drawer-ed, #splash-alt-ed { display: none !important; } html[data-theme] .sub-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 768px) { #btn-quality, #btn-drawer-ed, #splash-alt-ed { display: none !important; } html[data-theme] .sub-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   @media (max-width: 480px) { html[data-theme] #gta-splash { padding: max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom)); } #gta-splash section { padding: 22px 18px; } html[data-theme] .sub-btn { padding: 10px 6px; font-size: 12.5px; gap: 5px; } }
 </style>
 </head>
 <body>
+<img src="assets/share_cover.jpg" alt="风华宁大 3D 校园" style="position:fixed;top:-9999px;left:-9999px;width:300px;height:300px;opacity:0;pointer-events:none" aria-hidden="true" />
 <dialog id="gta-splash" tabindex="-1" aria-labelledby="launch-title">
   <section>
-    <div class="eyebrow"><i></i> <span id="splash-ed-tag">极速流畅版 · 60fps 推荐</span></div>
+    <div class="eyebrow"><i></i> <span id="splash-ed-tag">极速流畅版 · 丝滑推荐</span></div>
     <h1 id="launch-title">风华宁大</h1>
     <p class="splash-sub" id="splash-ed-sub">完整 63 栋实景建筑、8 座 3D 室内、瑞幸/罗森/快充桩与 44 奶家族，微信与轻薄本同样流畅。</p>
     <button type="button" class="btn-play" data-start="walk">
       <span id="splash-cta">进入极速流畅版</span>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
     </button>
-    <div class="splash-progress loading"><i></i><span id="splash-load-pct">正在加载 1:1 实景校园...</span></div>
+    <div class="splash-progress loading"><i></i><span id="splash-load-pct">正在加载风华宁大校园...</span></div>
     <div class="sub-actions">
+      <a class="sub-btn" id="splash-recon" href="recon.html">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M2 12h20M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+        实景校园
+      </a>
       <a class="sub-btn" id="splash-alt-ed" href="cinema.html?nosplash=1">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
         满血电影版
@@ -102,7 +107,7 @@
 <div id="hud-top">
   <div class="hud-pill" id="hud-brand-bar">
     <span class="brand">风华宁大</span>
-    <button type="button" id="btn-edition-switch" class="ed-btn" onclick="window.switchCampusEdition&&window.switchCampusEdition('cinema')" aria-label="切换满血电影版" title="切换到独立满血电影版（GTAO+水面反射）">
+    <button type="button" id="btn-edition-switch" class="ed-btn" onclick="window.switchCampusEdition&&window.switchCampusEdition('cinema')" aria-label="切换满血电影版" title="切换到独立满血电影版（高阶光影与水面反射）">
       <i class="ed-dot"></i><span id="edition-lbl">流畅版 · 切满血</span>
     </button>
   </div>
@@ -152,11 +157,11 @@
   </button>
   <button type="button" id="btn-drawer-ed" class="mode-btn drawer-wide" onclick="window.switchCampusEdition&&window.switchCampusEdition('cinema')" aria-label="前往满血电影版">
     <span class="drawer-lbl"><i class="ed-dot cinema"></i><span id="drawer-ed-lbl">前往满血电影版</span></span>
-    <span style="font-size:11px;opacity:.7">GTAO+反射</span>
+    <span style="font-size:11px;opacity:.7">高阶光影</span>
   </button>
   <a id="btn-drawer-recon" class="mode-btn drawer-wide" href="recon.html" style="text-decoration:none" aria-label="进入实景校园">
     <span class="drawer-lbl"><i class="ed-dot" style="background:#0ea5e9"></i><span>实景校园</span></span>
-    <span style="font-size:11px;opacity:.7">多区环游</span>
+    <span style="font-size:11px;opacity:.7">六大实景</span>
   </a>
 </div>
 <script>window.toggleMoreTools=function(f){var d=document.getElementById("hud-more-drawer"),b=document.getElementById("btn-more-tools");if(!d)return;var open=typeof f==="boolean"?f:d.hidden;d.hidden=!open;if(b){b.setAttribute("aria-expanded",String(open));b.classList.toggle("active",open);}};document.addEventListener("click",function(e){var d=document.getElementById("hud-more-drawer");if(!d||d.hidden)return;if(!d.contains(e.target)&&!(e.target&&e.target.closest&&e.target.closest("#btn-more-tools")))window.toggleMoreTools(false);});["btn-fpv","btn-fpv-lock"].forEach(function(id){var el=document.getElementById(id);if(el)el.addEventListener("click",function(){window.toggleMoreTools(false);});});</script>
@@ -193,7 +198,7 @@
 
 <script>if("serviceWorker"in navigator&&/^(localhost|127\.0\.0\.1)$/i.test(location.hostname)){navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>{const u=(r.active||r.waiting||r.installing)?.scriptURL||"";if(u.endsWith("/sw.js"))r.unregister();})).catch(()=>{});}</script>
 <script src="nbu_vendor.3e7de379.bundle.js"></script>
-<script src="nbu_app_gta6.a0a32d40.bundle.js"></script>
+<script src="nbu_app_gta6.ac56bada.bundle.js"></script>
 <script>
 (function(){
   let ready = false;
@@ -206,7 +211,7 @@
   (function syncEditionUI() {
     const isCin = window._nbuEdition === "cinema", isDev = /gta6\.html$/i.test(location.pathname), target = isCin ? "smooth" : "cinema";
     const sTag = document.getElementById("splash-ed-tag"), sCta = document.getElementById("splash-cta"), alt = document.getElementById("splash-alt-ed");
-    if (sTag) sTag.textContent = isCin ? "满血电影版 · GTAO + 水面反射" : "极速流畅版 · 60fps 推荐";
+    if (sTag) sTag.textContent = isCin ? "满血电影版 · 高阶光影" : "极速流畅版 · 丝滑推荐";
     if (sCta) sCta.textContent = isCin ? "进入满血电影版" : "进入极速流畅版";
     if (alt) {
       alt.href = isDev ? ("gta6.html?tier=" + target + "&nosplash=1") : ((target === "cinema" ? "cinema.html" : "index.html") + "?nosplash=1");
@@ -218,7 +223,7 @@
     if (edBtn) {
       edBtn.onclick = () => window.switchCampusEdition && window.switchCampusEdition(target);
       edBtn.setAttribute("aria-label", isCin ? "切换极速流畅版" : "切换满血电影版");
-      edBtn.title = isCin ? "切换到极速流畅版（60fps 零卡顿）" : "切换到独立满血电影版（GTAO+水面反射）";
+      edBtn.title = isCin ? "切换到极速流畅版（丝滑畅玩）" : "切换到独立满血电影版（高阶光影与水面反射）";
       const d = edBtn.querySelector(".ed-dot"); if (d) d.classList.toggle("cinema", isCin);
     }
     if (edLbl) edLbl.textContent = isCin ? "满血版 · 切流畅" : "流畅版 · 切满血";
@@ -226,9 +231,9 @@
       drBtn.onclick = () => window.switchCampusEdition && window.switchCampusEdition(target);
       drBtn.setAttribute("aria-label", isCin ? "切换极速流畅版" : "前往满血电影版");
       const d = drBtn.querySelector(".ed-dot"); if (d) d.classList.toggle("cinema", !isCin);
-      const hint = drBtn.lastElementChild; if (hint) hint.textContent = isCin ? "零卡顿直出" : "GTAO+反射";
+      const hint = drBtn.lastElementChild; if (hint) hint.textContent = isCin ? "零卡顿直出" : "高阶光影";
     }
-    if (drLbl) drLbl.textContent = isCin ? "切换极速流畅版 (60fps)" : "前往满血电影版";
+    if (drLbl) drLbl.textContent = isCin ? "切换极速流畅版" : "前往满血电影版";
     if (qBtn) qBtn.classList.toggle("active", !!window._nbuUltraFX);
     if (qLbl) qLbl.textContent = window._nbuUltraFX ? "电影画质" : "流畅画质";
   })();

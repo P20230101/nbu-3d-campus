@@ -1,4 +1,4 @@
-﻿[
+[
   {
     "id": "baoyushu",
     "title": "包玉书科学楼",
@@ -16,5 +16,23 @@
     "title": "东区教学群 · 甬江畔",
     "spz_url": "assets/recon/south_axis.spz",
     "meta_url": "assets/recon/south_axis_meta.json"
+  },
+  {
+    "id": "north_stadium",
+    "title": "北区田径场 · 安中大楼",
+    "spz_url": "assets/recon/north_stadium.spz",
+    "meta_url": "assets/recon/north_stadium_meta.json"
+  },
+  {
+    "id": "west_lawn",
+    "title": "中心大草坪 · 西区教学楼",
+    "spz_url": "assets/recon/west_lawn.spz",
+    "meta_url": "assets/recon/west_lawn_meta.json"
+  },
+  {
+    "id": "panorama",
+    "title": "风华东区 · 全校全景",
+    "spz_url": "assets/recon/panorama.spz",
+    "meta_url": "assets/recon/panorama_meta.json"
   }
 ]
