@@ -7,7 +7,7 @@
 <meta property="og:type" content="website" />
 <meta property="og:title" content="宁波大学 3D · 1:1 实时开放世界校园" />
 <meta property="og:description" content="210 栋 1:1 宁大实景建筑 · 44 位真 3D 奶家族 · 可乘地铁 2 号线 · 一键拍照打卡明信片" />
-<meta property="og:image" content="assets/share_cover.jpg" />
+<meta property="og:image" content="https://p20230101.github.io/nbu-3d-campus/assets/share_cover.jpg" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="theme-color" content="#a7202c" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -225,6 +225,7 @@
 </style>
 </head>
 <body>
+<img src="assets/share_cover.jpg" alt="风华宁大 3D 校园" style="position:fixed;top:-9999px;left:-9999px;width:300px;height:300px;opacity:0;pointer-events:none" aria-hidden="true" />
 <dialog id="gta-splash" aria-labelledby="launch-title">
   <section>
     <div class="signature"><i></i> NINGBO UNIVERSITY · VI</div>
@@ -343,20 +344,7 @@
     <button type="button" id="btn-more-zones" class="zbtn zbtn-more" aria-expanded="false" aria-controls="zone-more-menu" onclick="toggleMoreZones(event)"><span id="more-zone-lbl">更多</span><svg viewBox="0 0 24 24"><polyline points="6 15 12 9 18 15"/></svg></button>
   </div>
 </div>
-<div id="gallery">
-  <div class="grid">
-    <div class="card"><img loading="lazy" src="assets/share_cover.jpg" alt="宁大南门校名石" /><div class="card-info">南门校名石与波浪景墙 · 宁波大学 3D</div></div>
-    <div class="card"><img loading="lazy" src="assets/share_cover.jpg" alt="礼仪门与真诚图书馆" /><div class="card-info">礼仪门 · 镜池与真诚图书馆</div></div>
-    <div class="card"><img loading="lazy" src="assets/share_cover.jpg" alt="宁波大学校史馆" /><div class="card-info">宁波大学校史馆（原包玉刚老图书馆 · 10:29 钟楼）</div></div>
-    <div class="card"><img loading="lazy" src="assets/share_cover.jpg" alt="林杏琴会堂" /><div class="card-info">林杏琴会堂 · 庆典舞台</div></div>
-    <div class="card"><img loading="lazy" src="assets/share_cover.jpg" alt="北门大石" /><div class="card-info">北门大石 · 风华路 818 号</div></div>
-    <div class="card"><img loading="lazy" src="assets/share_cover.jpg" alt="潘天寿学院" /><div class="card-info">潘天寿建筑与艺术设计学院</div></div>
-    <div class="card"><img loading="lazy" src="assets/share_cover.jpg" alt="包玉书与宗瑞航海科教群" /><div class="card-info">包玉书 · 龙赛 · 宗瑞航海科教群</div></div>
-    <div class="card"><img loading="lazy" src="assets/share_cover.jpg" alt="东区体育与宿舍群" /><div class="card-info">周亦卿体育馆 · 东区宿舍与体育场</div></div>
-    <div class="card"><img loading="lazy" src="assets/share_cover.jpg" alt="医学部综合大楼" /><div class="card-info">2025 医学部综合大楼与地铁 2 号线</div></div>
-    <div class="card"><img loading="lazy" src="assets/share_cover.jpg" alt="宁波大学全校全景" /><div class="card-info">宁波大学全校 63 栋高清全景</div></div>
-  </div>
-</div>
+<div id="gallery"><div class="grid" id="gallery-grid"></div></div>
 <div id="fpv-dot" hidden aria-hidden="true"></div>
 <div id="walk-hint">WASD 移动 · V 第一人称 · E 骑车/对话/进楼 · G 大笑</div>
 <div id="drone-hud">
@@ -392,7 +380,7 @@
   </div>
 </div>
 <script src="nbu_vendor.3e7de379.bundle.js"></script>
-<script src="nbu_app_showcase.f586b778.bundle.js"></script>
+<script src="nbu_app_showcase.0cf8d1d8.bundle.js"></script>
 <script>
 (function(){
   const tools = document.getElementById("btn-tools"), panel = document.getElementById("tool-menu");
@@ -410,11 +398,11 @@
   window.addEventListener("nbu:ready", () => { ready = true; const sp = document.getElementById("splash-load-pct"); if (sp) sp.innerText = "立即开玩 · 自由探索"; }, {once:true});
   const splash = document.getElementById("gta-splash"), params = new URLSearchParams(location.search);
   if (!window._nbuWebGLFailed && !["autocapture","randcapture","hudview","nosplash","zone","weather","mode","char","in","cam"].some(k => params.has(k))) {
-    splash.showModal();
+    if (typeof splash.showModal === "function") splash.showModal(); else splash.setAttribute("open", "");
     splash.addEventListener("cancel", e => e.preventDefault());
     splash.querySelectorAll("[data-start]").forEach(b => b.onclick = () => {
       const mode = b.dataset.start;
-      splash.close();
+      if (typeof splash.close === "function" && splash.open) splash.close(); else splash.removeAttribute("open");
       function launch() {
         if (mode === "story") { window.setMode("walk"); window.NBUMissions?.select?.(true); }
         else if (mode === "sky") window.setMode("3d");
@@ -463,9 +451,10 @@
     for (const b of buttons) { b.classList.remove("active"); b.removeAttribute("aria-current"); }
     const hit = [...buttons].find(b => b.dataset.zone === String(currentZone));
     if (hit) { hit.classList.add("active"); hit.setAttribute("aria-current", "location"); }
-    document.getElementById("more-zone-lbl").textContent = hit && menu.contains(hit) ? "更多 · " + ZONES[currentZone].name : "更多";
+    document.getElementById("more-zone-lbl").textContent = hit && menu.contains(hit) ? "更多 · " + (ZONES[currentZone]?.name || "") : "更多";
     drawMiniMap(true);
   };
+  const gg = document.getElementById("gallery-grid"); if (gg) gg.innerHTML = ["南门校名石与波浪景墙 · 宁波大学 3D","礼仪门 · 镜池与真诚图书馆","宁波大学校史馆（原包玉刚老图书馆 · 10:29 钟楼）","林杏琴会堂 · 庆典舞台","北门大石 · 风华路 818 号","潘天寿建筑与艺术设计学院","包玉书 · 龙赛 · 宗瑞航海科教群","周奕卿体育馆 · 东区宿舍与体育场","2025 医学部综合大楼与地铁 2 号线","宁波大学全校 63 栋高清全景"].map(t => `<div class="card"><img loading="lazy" src="assets/share_cover.jpg" alt="${t}" /><div class="card-info">${t}</div></div>`).join("");
   NBUKernel.mode.subscribe(syncView); syncView({current:NBUKernel.mode.current()});
   let closeZoneModal = null;
   window.closeMoreZones = () => { if (menu) menu.classList.remove("open"); if (btn) btn.setAttribute("aria-expanded", "false"); const fn = closeZoneModal; closeZoneModal = null; fn?.(); };

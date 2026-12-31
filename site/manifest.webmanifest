@@ -1,9 +1,9 @@
 {
   "name": "风华宁大 · 宁波大学 3D 校园",
   "short_name": "风华宁大",
-  "version": "r184",
+  "version": "r185",
   "description": "宁波大学 1:1 实时 3D 互动开放世界校园（风华宁大 / 奶蛙宁大双版本）",
-  "start_url": "./gta6.html?v=r184",
+  "start_url": "./gta6.html?v=r185",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#cce4fa",

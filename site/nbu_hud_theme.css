@@ -1,4 +1,43 @@
-/* nbu_hud_theme.css — 统一日/黄昏/烟雨/夜景 HUD 主题、响应式防溢出、弹窗互斥与双模视觉对齐 */
+/* nbu_hud_theme.css — 统一双模基础壳层、日/黄昏/烟雨/夜景主题、触控防穿透、响应式防溢出 */
+
+/* 0. 双模公共基础壳层（合并 gta6.html / naifrog.html 重复 CSS，不影响 showcase） */
+html[data-theme] * { box-sizing: border-box; margin: 0; padding: 0; }
+html[data-theme], html[data-theme] body { overscroll-behavior: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; overflow: hidden; }
+#canvas-wrap, #canvas-wrap canvas, #nbu-touch-ctl { touch-action: none; -webkit-user-select: none; user-select: none; }
+html[data-theme] #canvas-wrap { position: fixed; inset: 0; z-index: 1; }
+html[data-theme] button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
+html[data-theme] button:focus-visible { outline: 2px solid var(--accent, var(--pink, #047857)); outline-offset: 2px; }
+html[data-theme] [hidden] { display: none !important; }
+html[data-theme] #gta-splash { width: 100%; height: 100%; max-width: none; max-height: none; border: none; border-radius: 0; padding: max(28px, env(safe-area-inset-top)) max(28px, 8vw) max(28px, env(safe-area-inset-bottom)); color: var(--fg, var(--ink)); }
+html[data-theme] #gta-splash[open] { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; justify-content: center; }
+html[data-theme] #gta-splash::backdrop { background: transparent; }
+html[data-theme] body:has(#gta-splash[open]) > :is(#hud-top, #minimap-wrap, #zone-dock) { visibility: hidden; }
+html[data-theme] #gta-splash section { width: min(100%, 420px); margin: auto; }
+html[data-theme] .btn-play { width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; border-radius: 15px; border: none; color: #fff; font-size: 16.5px; font-weight: 800; letter-spacing: .04em; outline: none; transition: transform .18s ease, box-shadow .18s ease, filter .18s ease; }
+html[data-theme] .btn-play:hover { filter: brightness(1.05); transform: translateY(-1px); }
+html[data-theme] .sub-actions { display: flex; gap: 10px; margin-top: 12px; }
+html[data-theme] .sub-btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255,255,255,0.9); font-size: 13.5px; font-weight: 700; text-decoration: none; transition: border-color .18s ease, background .18s ease, transform .18s ease; }
+html[data-theme] #hud-top { position: fixed; top: max(14px, env(safe-area-inset-top)); left: 16px; right: 16px; z-index: 25; display: flex; justify-content: space-between; align-items: center; pointer-events: none; gap: 8px; }
+html[data-theme] .hud-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; padding: 5px 7px; border-radius: 14px; background: var(--bg); border: 1px solid var(--border); backdrop-filter: blur(16px); box-shadow: var(--shadow); }
+html[data-theme] .mode-btn { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; padding: 7px 10px; border-radius: 10px; font-size: 13px; font-weight: 600; white-space: nowrap; transition: background .16s ease, color .16s ease; }
+html[data-theme] .mode-btn.active { background: var(--accent, var(--pink, #047857)); color: #fff; }
+html[data-theme] .mode-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+html[data-theme] #minimap-wrap { position: fixed; bottom: max(16px, env(safe-area-inset-bottom)); left: 16px; z-index: 12; background: var(--bg); border: 1.5px solid var(--border); border-radius: 14px; padding: 6px; box-shadow: var(--shadow); backdrop-filter: blur(14px); }
+html[data-theme] .mm-badge { position: absolute; top: 10px; right: 10px; font-size: 11px; font-weight: 800; color: #fff; border-radius: 5px; padding: 2px 6px; pointer-events: none; }
+html[data-theme] #minimap { display: block; width: 224px; height: 162px; border-radius: 10px; }
+html[data-theme] #loading { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+html[data-theme] body:has(#gta-splash[open]) #loading { opacity: 0; pointer-events: none; }
+html[data-theme] .bar-bg { width: 220px; height: 5px; border-radius: 99px; overflow: hidden; background: rgba(15,23,42,.10); }
+html[data-theme] .bar-fg { width: 12%; height: 100%; transition: width .2s; }
+html[data-theme] #npc-prompt { position: fixed; bottom: 34px; left: 50%; transform: translateX(-50%); z-index: 22; display: none; padding: 9px 20px; border-radius: 999px; font-size: 13px; font-weight: 800; box-shadow: var(--shadow); }
+html[data-theme] #npc-dialog { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); z-index: 26; display: none; align-items: center; gap: 14px; width: min(520px, 92vw); border-radius: 18px; padding: 15px 16px; box-shadow: var(--shadow); }
+html[data-theme] #stamp-toast { position: fixed; bottom: 86px; left: 50%; transform: translateX(-50%); z-index: 39; padding: 10px 18px; border-radius: 999px; font-size: 13.5px; font-weight: 700; box-shadow: var(--shadow); pointer-events: none; }
+html[data-theme] body:has(#npc-dialog[style*="flex"]) #minimap-wrap { opacity: 0; pointer-events: none; transition: opacity .18s ease; }
+@media (hover: hover) and (pointer: fine) { html[data-theme] #nbu-touch-ctl, html[data-theme] #nbu-mob-utils { display: none !important; } }
+@media (max-width: 960px) { html[data-theme] .mode-btn { padding: 6px 7px; font-size: 12px; gap: 4px; } }
+@media (max-width: 680px) { html[data-theme] .mode-btn span { display: none; } }
+@media (max-width: 540px) { html[data-theme] #minimap-wrap { display: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 
 /* 1. 开屏与通用焦点降噪（鼠标点击不留丑框，键盘 Tab 保留清晰无障碍焦点，覆盖 button 与 a） */
 button:focus:not(:focus-visible), a:focus:not(:focus-visible) { outline: none; }
@@ -279,4 +318,13 @@ body.nbu-clean-hud :is(#gta-phone, #gta-map, #nbu-tp-pop, #nav-banner, #zone-ban
   #drive-hint { display: none !important; }
   #nbu-tp-pop { top: calc(max(8px, env(safe-area-inset-top)) + 52px) !important; right: 8px !important; left: 8px !important; width: auto !important; max-height: 68dvh !important; }
   #gta-phone { right: 8px !important; left: 8px !important; width: auto !important; bottom: max(10px, env(safe-area-inset-bottom)) !important; max-height: 76dvh !important; }
+}
+@media (max-width: 520px) {
+  html[data-theme] #hud-top { justify-content: center; }
+  html[data-theme] #hud-top > .hud-pill:first-child { display: none !important; }
+  html[data-theme] #hud-top > .hud-pill:last-child { width: 100%; max-width: 100% !important; justify-content: space-between; flex-wrap: nowrap; overflow: visible !important; padding: 4px !important; gap: 2px !important; }
+  html[data-theme] .mode-btn { flex: 1 1 0; min-width: 0 !important; padding: 6px 2px !important; min-height: 38px; }
+  html[data-theme="cozy"] #hud-top > .hud-pill:last-child { flex-wrap: wrap; justify-content: center; }
+  html[data-theme="cozy"] .mode-btn { flex: 0 0 calc(16.666% - 2px); }
+  html[data-theme="cozy"] #interior-hud { top: calc(max(8px, env(safe-area-inset-top)) + 96px); max-width: calc(100vw - 16px); flex-wrap: wrap; justify-content: center; }
 }

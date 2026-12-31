@@ -2,112 +2,55 @@
 <html lang="zh-CN" data-theme="vice">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <meta name="theme-color" content="#d91b4c" />
-<link rel="manifest" href="manifest.webmanifest?v=r184" />
-<link rel="stylesheet" href="nbu_hud_theme.css?v=r184" />
+<link rel="manifest" href="manifest.webmanifest?v=r185" />
+<link rel="stylesheet" href="nbu_hud_theme.css?v=r185" />
 <meta name="description" content="宁波大学 3D 沉浸式数字校园 — 南门校名碑、真诚图书馆、包玉刚钟楼、林杏琴会堂、潘天寿艺术院、奶蛙家族全校漫游与驾驶体验" />
 <meta property="og:type" content="website" />
 <meta property="og:title" content="宁波大学 3D 校园 · 沉浸式实景漫游" />
 <meta property="og:description" content="手机/电脑免安装直达宁大 1:1 3D 校园：逛图书馆三层中庭、驾驶校园跑车、无人机航拍全校、偶遇奶蛙家族！" />
-<meta property="og:image" content="assets/share_cover.jpg" />
+<meta property="og:image" content="https://p20230101.github.io/nbu-3d-campus/assets/share_cover.jpg" />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:image" content="assets/share_cover.jpg" />
+<meta name="twitter:image" content="https://p20230101.github.io/nbu-3d-campus/assets/share_cover.jpg" />
 <title>风华宁大</title>
 <style>
-  :root {
-    --pink: #d91b4c; --gold: #b45309; --cyan: #0284c7;
-    --bg: rgba(255, 252, 248, 0.90); --panel: #ffffff; --border: rgba(15, 23, 42, 0.11);
-    --fg: #0f172a; --sub: #475569; --shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { overscroll-behavior: none; background: #eef4f8; color: var(--fg); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; overflow: hidden; }
-  #canvas-wrap { position: fixed; inset: 0; z-index: 1; }
-  button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
-  button:focus-visible { outline: 2px solid var(--pink); outline-offset: 2px; }
-  [hidden] { display: none !important; }
-  /* Sunlit Coastal Glassmorphism Hero Splash (ui-ux-pro-max) */
-  #gta-splash {
-    width: 100%; height: 100%; max-width: none; max-height: none; border: none; border-radius: 0;
-    padding: max(32px, env(safe-area-inset-top)) max(32px, 8vw) max(32px, env(safe-area-inset-bottom));
-    background:
-      linear-gradient(102deg, rgba(255, 251, 246, 0.94) 0%, rgba(255, 247, 237, 0.80) 44%, rgba(255, 237, 213, 0.22) 100%),
-      url('assets/share_cover.jpg') center/cover no-repeat;
-    color: var(--fg);
-  }
-  #gta-splash[open] { display: flex; flex-direction: column; justify-content: center; }
-  #gta-splash::backdrop { background: transparent; }
-  body:has(#gta-splash[open]) > :is(#hud-top, #minimap-wrap, #zone-dock) { visibility: hidden; }
-  #gta-splash section { width: min(100%, 420px); margin: auto; padding: 32px 30px; border-radius: 24px; background: rgba(255, 253, 250, 0.88); border: 1px solid rgba(255,255,255,0.92); backdrop-filter: blur(18px); box-shadow: 0 24px 64px rgba(15, 23, 42, 0.14); }
+  :root { --accent: #d91b4c; --pink: #d91b4c; --gold: #b45309; --cyan: #0284c7; --bg: rgba(255,252,248,0.90); --panel: #fff; --border: rgba(15,23,42,0.11); --fg: #0f172a; --sub: #475569; --shadow: 0 10px 30px rgba(15,23,42,0.12); }
+  html, body { background: #eef4f8; color: var(--fg); }
+  #gta-splash { background: linear-gradient(102deg, rgba(255,251,246,0.94) 0%, rgba(255,247,237,0.80) 44%, rgba(255,237,213,0.22) 100%), url('assets/share_cover.jpg') center/cover no-repeat; }
+  #gta-splash section { padding: 32px 30px; border-radius: 24px; background: rgba(255,253,250,0.88); border: 1px solid rgba(255,255,255,0.92); backdrop-filter: blur(18px); box-shadow: 0 24px 64px rgba(15,23,42,0.14); }
   .eyebrow { display: inline-flex; align-items: center; gap: 10px; font: 700 11.5px/1 "Segoe UI", Arial, sans-serif; letter-spacing: .18em; color: var(--gold); }
   .eyebrow i { width: 26px; height: 8px; transform: skew(-20deg); background: linear-gradient(110deg, var(--pink) 50%, var(--cyan) 50%); display: inline-block; border-radius: 2px; }
   #gta-splash h1 { font: 800 clamp(38px, 5.4vw, 58px)/1.08 "PingFang SC", "Microsoft YaHei", sans-serif; margin: 14px 0 10px; letter-spacing: .03em; color: #0f172a; }
   .splash-sub { font-size: 14.5px; line-height: 1.65; color: var(--sub); margin-bottom: 24px; }
-  .btn-play {
-    width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px;
-    padding: 15px 20px; border-radius: 14px; border: none; color: #ffffff;
-    background: linear-gradient(115deg, #f43f5e, #fb7185 52%, #f59e0b);
-    font-size: 16.5px; font-weight: 700; letter-spacing: .04em; outline: none;
-    box-shadow: 0 12px 28px rgba(244, 63, 94, 0.30); transition: transform .18s ease, box-shadow .18s ease, filter .18s ease;
-  }
-  .btn-play:hover { filter: brightness(1.04); transform: translateY(-1px); box-shadow: 0 16px 34px rgba(244, 63, 94, 0.38); }
-  .sub-actions { display: flex; gap: 10px; margin-top: 12px; }
-  .sub-btn {
-    flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-    padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.92); font-size: 13.5px; font-weight: 700; color: #1e293b;
-    text-decoration: none; transition: border-color .18s ease, background .18s ease, transform .18s ease;
-  }
-  .sub-btn:hover { border-color: var(--pink); background: #fff; transform: translateY(-1px); }
-  /* Bright Frosted Glass Game HUD */
-  #hud-top { position: fixed; top: max(14px, env(safe-area-inset-top)); left: 16px; right: 16px; z-index: 25; display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
-  .hud-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; padding: 5px 7px; border-radius: 14px; background: var(--bg); border: 1px solid rgba(255,255,255,0.85); backdrop-filter: blur(16px); box-shadow: var(--shadow); }
+  .btn-play { padding: 15px 20px; box-shadow: 0 12px 28px rgba(244,63,94,0.30); }
+  .sub-btn { color: #1e293b; } .sub-btn:hover { border-color: var(--pink); background: #fff; transform: translateY(-1px); }
   .brand { font: 800 14px/1 "PingFang SC", "Microsoft YaHei", sans-serif; letter-spacing: .06em; color: #0f172a; padding: 0 10px 0 8px; }
-  .mode-btn { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; color: #1e293b; padding: 7px 11px; border-radius: 10px; font-size: 13px; font-weight: 600; white-space: nowrap; transition: background .16s ease, color .16s ease; }
-  .mode-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
-  .mode-btn:hover { background: rgba(15, 23, 42, 0.06); }
-  .mode-btn.active { background: var(--pink); color: #fff; box-shadow: 0 4px 12px rgba(244, 63, 94, 0.28); }
-  /* Left-bottom Bright Campus Radar */
-  #minimap-wrap { position: fixed; bottom: max(16px, env(safe-area-inset-bottom)); left: 16px; z-index: 12; background: var(--bg); border: 1.5px solid rgba(255,255,255,0.92); border-radius: 14px; padding: 6px; box-shadow: var(--shadow); backdrop-filter: blur(14px); }
-  .mm-badge { position: absolute; top: 10px; right: 10px; font-size: 11px; font-weight: 800; color: #fff; background: var(--pink); border-radius: 5px; padding: 2px 6px; pointer-events: none; }
-  #minimap { display: block; width: 224px; height: 162px; border-radius: 10px; }
+  .mode-btn { color: #1e293b; } .mode-btn:hover { background: rgba(15,23,42,0.06); } .mode-btn.active { background: var(--pink); color: #fff; box-shadow: 0 4px 12px rgba(244,63,94,0.28); }
+  .mm-badge { background: var(--pink); } .bar-fg { background: linear-gradient(90deg, var(--pink), #f59e0b); }
   .meters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px; }
-  .meter-col { display: flex; flex-direction: column; gap: 2px; }
-  .meter-col span { font-size: 12px; font-weight: 700; color: #334155; line-height: 1.1; }
-  .meters progress { width: 100%; height: 5px; border-radius: 3px; accent-color: #10b981; }
-  #nitro { accent-color: #0284c7; } #rep { accent-color: #f59e0b; }
-  /* Floating Active States */
-  #loading { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #f4f7fb; gap: 12px; color: var(--fg); }
-  body:has(#gta-splash[open]) #loading { opacity: 0; pointer-events: none; }
-  .bar-bg { width: 220px; height: 5px; background: rgba(15,23,42,.10); border-radius: 99px; overflow: hidden; }
-  .bar-fg { width: 12%; height: 100%; background: linear-gradient(90deg, var(--pink), #f59e0b); transition: width .2s; }
+  .meter-col { display: flex; flex-direction: column; gap: 2px; } .meter-col span { font-size: 12px; font-weight: 700; color: #334155; line-height: 1.1; }
+  .meters progress { width: 100%; height: 5px; border-radius: 3px; accent-color: #10b981; } #nitro { accent-color: #0284c7; } #rep { accent-color: #f59e0b; }
   #drive-hud { position: fixed; bottom: max(20px, env(safe-area-inset-bottom)); right: 20px; z-index: 23; display: none; align-items: baseline; gap: 10px; padding: 10px 18px; border-radius: 14px; background: var(--bg); border: 1px solid rgba(255,255,255,0.9); box-shadow: var(--shadow); backdrop-filter: blur(14px); }
   #drive-spd { font: 800 32px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; color: var(--cyan); }
   #missile-hud { position: fixed; top: 68px; left: 50%; transform: translateX(-50%); z-index: 23; display: none; align-items: center; gap: 10px; padding: 7px 14px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); box-shadow: var(--shadow); font-size: 12px; font-weight: 700; }
-  .pill-ctl { border: 1px solid var(--border); background: #fff; color: #0f172a; padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 700; }
-  .pill-ctl.active { background: var(--pink); color: #fff; border-color: transparent; }
+  .pill-ctl { border: 1px solid var(--border); background: #fff; color: #0f172a; padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 700; } .pill-ctl.active { background: var(--pink); color: #fff; border-color: transparent; }
   #missile-stars { color: #d97706; letter-spacing: 2px; font-size: 14px; }
   #missile-crosshair { position: fixed; top: 50%; left: 50%; width: 24px; height: 24px; transform: translate(-50%,-50%); z-index: 20; display: none; pointer-events: none; }
   #missile-crosshair::before, #missile-crosshair::after { content: ""; position: absolute; background: var(--pink); box-shadow: 0 0 4px rgba(255,255,255,0.9); }
   #missile-crosshair::before { left: 11px; top: 0; width: 2px; height: 24px; } #missile-crosshair::after { top: 11px; left: 0; height: 2px; width: 24px; }
   #fpv-dot { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); width: 5px; height: 5px; border-radius: 50%; background: #0f172a; border: 1.5px solid #fff; pointer-events: none; z-index: 20; }
-  #npc-prompt { position: fixed; bottom: 34px; left: 50%; transform: translateX(-50%); z-index: 22; display: none; background: var(--bg); border: 1.5px solid var(--pink); color: #0f172a; padding: 9px 20px; border-radius: 999px; font-size: 13px; font-weight: 800; box-shadow: var(--shadow); }
-  #npc-dialog { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); z-index: 26; display: none; width: min(500px, 92vw); background: rgba(255,253,250,0.96); border: 1px solid var(--border); border-radius: 18px; padding: 16px; gap: 12px; align-items: center; box-shadow: var(--shadow); }
-  #dlg-avatar { width: 64px; height: 64px; border-radius: 10px; object-fit: contain; }
+  #npc-prompt { background: var(--bg); border: 1.5px solid var(--pink); color: #0f172a; }
+  #npc-dialog { background: rgba(255,253,250,0.96); border: 1px solid var(--border); } #dlg-avatar { width: 64px; height: 64px; border-radius: 10px; object-fit: contain; }
   #passed { position: fixed; top: 22%; left: 50%; transform: translateX(-50%); width: 100%; z-index: 39; pointer-events: none; text-align: center; background: linear-gradient(90deg, transparent, rgba(255,252,248,.94) 28% 72%, transparent); color: #d97706; padding: 18px 0; font: italic 1000 clamp(28px, 5vw, 56px) Arial; text-shadow: 0 4px 18px rgba(217,119,6,.22); }
   #passed small { display: block; font: 700 14px "Microsoft YaHei"; color: #0f172a; margin-top: 6px; }
-  #stamp-toast { position: fixed; bottom: 86px; left: 50%; transform: translateX(-50%); z-index: 39; padding: 10px 18px; border-radius: 999px; background: var(--bg); border: 1px solid rgba(244,63,94,0.28); color: #0f172a; font-size: 13.5px; font-weight: 700; box-shadow: var(--shadow); pointer-events: none; }
-  body:has(#npc-dialog[style*="flex"]) #minimap-wrap { opacity: 0; pointer-events: none; transition: opacity .18s ease; }
+  #stamp-toast { background: var(--bg); border: 1px solid rgba(244,63,94,0.28); color: #0f172a; }
   #nbu-wanted-strip { background: var(--bg) !important; border-color: rgba(244,63,94,.45) !important; color: #d97706 !important; box-shadow: var(--shadow) !important; }
   #nbu-weapon-pill { background: var(--bg) !important; border-color: var(--border) !important; color: #0f172a !important; }
-  @media (hover: hover) and (pointer: fine) { #nbu-touch-ctl, #nbu-mob-utils { display: none !important; } }
-  @media (max-width: 960px) { .mode-btn { padding: 6px 7px; font-size: 12px; gap: 4px; } }
-  @media (max-width: 680px) { .mode-btn span { display: none; } }
-  @media (max-width: 540px) { #minimap-wrap { display: none; } }
-  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
+<img src="assets/share_cover.jpg" alt="风华宁大 3D 校园" style="position:fixed;top:-9999px;left:-9999px;width:300px;height:300px;opacity:0;pointer-events:none" aria-hidden="true" />
 <dialog id="gta-splash" tabindex="-1" aria-labelledby="launch-title">
   <section>
     <div class="eyebrow"><i></i> FENGHUA · NINGBO UNIVERSITY</div>
@@ -123,7 +66,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
         重置进度
       </button>
-      <a class="sub-btn" href="naifrog.html?v=r184">
+      <a class="sub-btn" href="naifrog.html?v=r185">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M16 3h5v5"/><path d="M21 3l-7 7"/></svg>
         奶蛙宁大
       </a>
@@ -202,7 +145,7 @@
 
 <script>if("serviceWorker"in navigator&&/^(localhost|127\.0\.0\.1)$/i.test(location.hostname)){navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>{const u=(r.active||r.waiting||r.installing)?.scriptURL||"";if(u.endsWith("/sw.js"))r.unregister();})).catch(()=>{});}</script>
 <script src="nbu_vendor.3e7de379.bundle.js"></script>
-<script src="nbu_app_gta6.f5475721.bundle.js"></script>
+<script src="nbu_app_gta6.7b296811.bundle.js"></script>
 <script>
 (function(){
   let ready = false;
@@ -222,7 +165,7 @@
   }
   const splash = document.getElementById("gta-splash"), params = new URLSearchParams(location.search);
   if (!window._nbuWebGLFailed && !params.has("nosplash")) {
-    splash.showModal();
+    if (typeof splash.showModal === "function") splash.showModal(); else splash.setAttribute("open", "");
     splash.focus({ preventScroll: true });
     splash.addEventListener("cancel", e => e.preventDefault());
     splash.querySelectorAll("[data-start]").forEach(b => b.onclick = () => {
@@ -233,7 +176,7 @@
         location.replace(location.pathname + "?nosplash=1&fresh=1");
         return;
       }
-      splash.close();
+      if (typeof splash.close === "function" && splash.open) splash.close(); else splash.removeAttribute("open");
       const go = () => { window.setMode && window.setMode("walk"); };
       if (ready) go(); else window.addEventListener("nbu:ready", go, { once: true });
     });

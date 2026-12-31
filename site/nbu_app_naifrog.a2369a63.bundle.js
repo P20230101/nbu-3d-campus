@@ -248,7 +248,136 @@
       return snapshot();
     }
   };
-  root.NBUKernel = host.NBUKernel = { ...registry, ...mode, registry, mode, scope, util, health };
+  // P0-3: Global CanvasRenderingContext2D.roundRect polyfill for iOS Safari <15.4 & legacy WebViews
+  if (typeof host.CanvasRenderingContext2D !== 'undefined' && !host.CanvasRenderingContext2D.prototype.roundRect) {
+    host.CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, r) {
+      const rr = Math.min(Array.isArray(r) ? (r[0] || 0) : (r || 0), Math.abs(w) * 0.5, Math.abs(h) * 0.5);
+      this.moveTo(x + rr, y); this.arcTo(x + w, y, x + w, y + h, rr); this.arcTo(x + w, y + h, x, y + h, rr);
+      this.arcTo(x, y + h, x, y, rr); this.arcTo(x, y, x + w, y, rr); this.closePath(); return this;
+    };
+  }
+
+  // P1-1: Three.js <r159 Frustum.intersectsObject polyfill so InstancedMesh.boundingSphere is respected
+  if (host.THREE?.Frustum?.prototype?.intersectsObject && !host.THREE.Frustum.prototype._nbuInstancedPatched) {
+    const _origIntersects = host.THREE.Frustum.prototype.intersectsObject, _instSphere = new host.THREE.Sphere();
+    host.THREE.Frustum.prototype._nbuInstancedPatched = true;
+    host.THREE.Frustum.prototype.intersectsObject = function (obj) {
+      if (obj && obj.isInstancedMesh && obj.boundingSphere) {
+        _instSphere.copy(obj.boundingSphere).applyMatrix4(obj.matrixWorld);
+        return this.intersectsSphere(_instSphere);
+      }
+      return _origIntersects.call(this, obj);
+    };
+  }
+
+  // Unified GPU resource disposer (skips shared asset-kit / flagged materials & textures; never disposes scene envMap)
+  const TEX_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap', 'bumpMap'];
+  let gpuDisposedCount = 0;
+  function disposeMaterial(m, skipShared) {
+    if (!m || (skipShared && m.userData?._sharedGpu)) return;
+    for (let i = 0; i < TEX_SLOTS.length; i++) {
+      const t = m[TEX_SLOTS[i]];
+      if (t && !(skipShared && t.userData?._sharedGpu) && typeof t.dispose === 'function') { t.dispose(); gpuDisposedCount++; }
+    }
+    if (typeof m.dispose === 'function') { m.dispose(); gpuDisposedCount++; }
+  }
+  const gpu = {
+    disposeObject3D(obj, opts = {}) {
+      if (!obj) return 0;
+      const skip = opts.skipShared !== false, before = gpuDisposedCount, seenG = new Set(), seenM = new Set();
+      const visit = o => {
+        if (!o) return;
+        if (o.geometry && !(skip && o.geometry.userData?._sharedGpu) && !seenG.has(o.geometry)) {
+          seenG.add(o.geometry); o.geometry.dispose?.(); gpuDisposedCount++;
+        }
+        if (o.material) {
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          for (let i = 0; i < mats.length; i++) if (mats[i] && !seenM.has(mats[i])) { seenM.add(mats[i]); disposeMaterial(mats[i], skip); }
+        }
+        if (o.shadow?.map?.dispose) { o.shadow.map.dispose(); o.shadow.map = null; gpuDisposedCount++; }
+      };
+      if (typeof obj.traverse === 'function') obj.traverse(visit); else visit(obj);
+      return gpuDisposedCount - before;
+    },
+    stats: () => ({ disposedCount: gpuDisposedCount })
+  };
+
+  // Zero-GC frame telemetry, adaptive quality governor & benchmark probe (window.__NBU_PERF__)
+  const RING = 120, fRing = new Float32Array(RING), fSorted = new Float32Array(RING);
+  const phaseAvg = { simMs: 0, shadowMs: 0, reflMs: 0, renderMs: 0, minimapMs: 0 };
+  let fIdx = 0, fCount = 0, fLastNow = 0, hitch33 = 0, hitch50 = 0, tier = 0, hiStreak = 0, loStreak = 0, bench = null;
+  function beginFrame(now) {
+    if (fLastNow > 0) {
+      const dt = now - fLastNow;
+      if (dt > 0.5 && dt < 250) {
+        fRing[fIdx] = dt; fIdx = (fIdx + 1) % RING; if (fCount < RING) fCount++;
+        if (dt > 33.3) hitch33++; if (dt > 50) hitch50++;
+        if (bench) { bench.frames++; bench.sum += dt; if (dt > bench.max) bench.max = dt; if (dt > 33.3) bench.hitch33++; bench.samples.push(dt); }
+        if (!host._nbuIsCaptureRun) {
+          if (dt > 23) { hiStreak++; loStreak = 0; if (hiStreak >= 30 && tier < 2) { tier++; hiStreak = 0; } }
+          else if (dt < 14.5) { loStreak++; hiStreak = 0; if (loStreak >= 90 && tier > 0) { tier--; loStreak = 0; } }
+        }
+      }
+    }
+    fLastNow = now;
+  }
+  function markPhase(name, ms) { if (name in phaseAvg && Number.isFinite(ms)) phaseAvg[name] = phaseAvg[name] * 0.9 + ms * 0.1; }
+  function perfSnapshot() {
+    const n = fCount || 1; let sum = 0, max = 0;
+    for (let i = 0; i < fCount; i++) { const v = fRing[i]; fSorted[i] = v; sum += v; if (v > max) max = v; }
+    const slice = fCount ? fSorted.subarray(0, fCount).sort() : fSorted.subarray(0, 1);
+    const avgMs = fCount ? +(sum / n).toFixed(2) : 0;
+    const p50Ms = fCount ? +slice[Math.floor(n * 0.5)].toFixed(2) : 0;
+    const p95Ms = fCount ? +slice[Math.min(n - 1, Math.floor(n * 0.95))].toFixed(2) : 0;
+    const p99Ms = fCount ? +slice[Math.min(n - 1, Math.floor(n * 0.99))].toFixed(2) : 0;
+    const r = typeof host._nbuPerfStats === 'function' ? host._nbuPerfStats() : null;
+    const mem = host.performance?.memory ? +(host.performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null;
+    return {
+      fps: avgMs > 0 ? +(1000 / avgMs).toFixed(1) : 0, avgMs, p50Ms, p95Ms, p99Ms, maxMs: +max.toFixed(2),
+      hitch33, hitch50, tier, phases: Object.fromEntries(Object.entries(phaseAvg).map(([k, v]) => [k, +v.toFixed(2)])),
+      renderer: r, gpu: gpu.stats(), memoryMB: mem
+    };
+  }
+  const perf = {
+    beginFrame, markPhase, getTier: () => tier,
+    reset() { fCount = fIdx = fLastNow = hitch33 = hitch50 = hiStreak = loStreak = 0; },
+    snapshot: perfSnapshot,
+    startBench(label = 'bench') {
+      const r0 = typeof host._nbuPerfStats === 'function' ? host._nbuPerfStats() : null;
+      bench = { label, t0: host.performance?.now?.() ?? Date.now(), frames: 0, sum: 0, max: 0, hitch33: 0, samples: [], startMem: r0 };
+      return true;
+    },
+    stopBench() {
+      if (!bench) return null;
+      const b = bench; bench = null;
+      const durMs = Math.max(1, (host.performance?.now?.() ?? Date.now()) - b.t0);
+      const s = b.samples.slice().sort((a, c) => a - c), n = s.length || 1;
+      return {
+        label: b.label, durMs: +durMs.toFixed(1), frames: b.frames,
+        avgMs: +(b.sum / n).toFixed(2), fps: b.sum > 0 ? +(1000 * n / b.sum).toFixed(1) : 0,
+        p95Ms: +(s[Math.min(n - 1, Math.floor(n * 0.95))] || 0).toFixed(2),
+        maxMs: +b.max.toFixed(2), hitch33: b.hitch33,
+        startMem: b.startMem, endMem: typeof host._nbuPerfStats === 'function' ? host._nbuPerfStats() : null,
+        gpu: gpu.stats()
+      };
+    }
+  };
+
+  let toastTimer = null;
+  function toast(text, ms = 3200, onClick) {
+    const el = host.document?.getElementById?.('stamp-toast');
+    if (!el) return;
+    host.clearTimeout?.(toastTimer);
+    el.textContent = String(text ?? '');
+    el.classList.toggle('clickable', typeof onClick === 'function');
+    el.onclick = typeof onClick === 'function' ? () => { el.hidden = true; onClick(); } : null;
+    el.hidden = false;
+    toastTimer = host.setTimeout?.(() => { el.hidden = true; el.classList.remove('clickable'); el.onclick = null; }, ms);
+  }
+
+  host.__NBU_PERF__ = perf;
+  if (!host.showToast) host.showToast = toast;
+  root.NBUKernel = host.NBUKernel = { ...registry, ...mode, registry, mode, scope, util, health, gpu, perf, toast };
 })(globalThis);
 ;
 /* === nbu_input_router.js === */
@@ -429,6 +558,9 @@
       [win, 'keydown', keydown],
       [win, 'keyup', e => setKey(e.code, false)],
       [win, 'blur', () => input.clear('blur')],
+      [win, 'pagehide', () => input.clear('pagehide')],
+      [doc, 'freeze', () => input.clear('freeze')],
+      [doc, 'pointerlockchange', () => { if (!doc.pointerLockElement) input.clear('pointerlock'); }],
       [doc, 'visibilitychange', () => {
         if (doc.hidden || doc.visibilityState === 'hidden') input.clear('hidden');
       }]
@@ -734,7 +866,7 @@
  * 宁波大学 3D 校园 · M1 单一地理真值表 + 缺失 OSM 水系恢复 + 悬空桥引桥 + 树木/水体空间过滤
  */
 (function () {
-  const REG_URL = "data/nbu_real_campus_registry.json?v=r184";
+  const REG_URL = "data/nbu_real_campus_registry.json?v=r185";
   const INFRA_URL = "data/nbu_osm_infra.json?v=r98";
   let regData = null, infraData = null;
 
@@ -897,14 +1029,18 @@
     return false;
   }
 
-  function isTreeBlocked(x, z) {
-    if (z >= 231.5 && z <= 460 && x >= -1250 && x <= 850) return true;
-    if (isInsideRawWater(x, z) || isOnBridge(x, z) || isOnRoad(x, z)) return true;
-    if (window.NBUEngineAux?.surfaceAt?.(x, z) & 3) return true;
-    if (Math.abs(x) <= 49 && z >= -69 && z <= 109) return true;
-    if (x >= -276 && x <= -230 && z >= -465 && z <= -445) return true;
-    if (x >= -96 && x <= -22 && z >= -680 && z <= -612) return true;
-    const testPolyList = (list) => {
+  let _bldgGrid = null;
+  function getBldgGrid() {
+    if (_bldgGrid) return _bldgGrid;
+    const inv = 1 / 32, cells = new Map();
+    const put = (x0, x1, z0, z1, item) => {
+      const gx0 = Math.floor(x0 * inv), gx1 = Math.floor(x1 * inv), gz0 = Math.floor(z0 * inv), gz1 = Math.floor(z1 * inv);
+      for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) {
+        const k = ((gx + 2048) << 12) | (gz + 2048);
+        let a = cells.get(k); if (!a) { a = []; cells.set(k, a); } a.push(item);
+      }
+    };
+    const addList = (list) => {
       for (let i = 0; i < list.length; i++) {
         const b = list[i], c = b.center_three; if (!c) continue;
         if (b._rad == null) {
@@ -917,27 +1053,31 @@
           }
           b._rad = mr;
         }
-        if (Math.abs(x - c[0]) <= b._rad && Math.abs(z - c[2]) <= b._rad) {
-          if (pointInPoly2D(x, z, b._treeOutline) || pointInPoly2D(x, z, b._worldPolyPad)) return true;
-        }
+        put(c[0] - b._rad, c[0] + b._rad, c[2] - b._rad, c[2] + b._rad, { poly: b });
       }
-      return false;
     };
     if (regData) {
-      if (Array.isArray(regData.buildings) && testPolyList(regData.buildings)) return true;
-      if (Array.isArray(regData.dorm_clusters)) {
-        for (let k = 0; k < regData.dorm_clusters.length; k++) {
-          const ms = regData.dorm_clusters[k] && regData.dorm_clusters[k].members;
-          if (Array.isArray(ms) && testPolyList(ms)) return true;
-        }
-      }
+      if (Array.isArray(regData.buildings)) addList(regData.buildings);
+      if (Array.isArray(regData.dorm_clusters)) for (let k = 0; k < regData.dorm_clusters.length; k++) { const ms = regData.dorm_clusters[k]?.members; if (Array.isArray(ms)) addList(ms); }
     }
-    if (infraData && infraData.bldg_boxes) {
-      const bs = infraData.bldg_boxes;
-      for (let i = 0; i < bs.length; i++) {
-        const b = bs[i];
-        if (x >= b[0] + 0.8 && x <= b[1] - 0.8 && z >= b[2] + 0.8 && z <= b[3] - 0.8) return true;
-      }
+    if (infraData?.bldg_boxes) for (let i = 0; i < infraData.bldg_boxes.length; i++) { const b = infraData.bldg_boxes[i]; put(b[0], b[1], b[2], b[3], { box: b }); }
+    return (_bldgGrid = { inv, cells });
+  }
+
+  function isTreeBlocked(x, z) {
+    if (z >= 231.5 && z <= 460 && x >= -1250 && x <= 850) return true;
+    if (isInsideRawWater(x, z) || isOnBridge(x, z) || isOnRoad(x, z)) return true;
+    if (window.NBUEngineAux?.surfaceAt?.(x, z) & 3) return true;
+    if (Math.abs(x) <= 49 && z >= -69 && z <= 109) return true;
+    if (x >= -276 && x <= -230 && z >= -465 && z <= -445) return true;
+    if (x >= -96 && x <= -22 && z >= -680 && z <= -612) return true;
+    const bg = getBldgGrid();
+    const arr = bg.cells.get(((Math.floor(x * bg.inv) + 2048) << 12) | (Math.floor(z * bg.inv) + 2048));
+    if (!arr) return false;
+    for (let i = 0; i < arr.length; i++) {
+      const e = arr[i];
+      if (e.box) { const b = e.box; if (x >= b[0] + 0.8 && x <= b[1] - 0.8 && z >= b[2] + 0.8 && z <= b[3] - 0.8) return true; }
+      else { const b = e.poly, c = b.center_three; if (Math.abs(x - c[0]) <= b._rad && Math.abs(z - c[2]) <= b._rad && (pointInPoly2D(x, z, b._treeOutline) || pointInPoly2D(x, z, b._worldPolyPad))) return true; }
     }
     return false;
   }
@@ -1228,39 +1368,45 @@
     return _bridgeDecks;
   }
 
-  const staticGrid = new Map(), idMap = new Map(), dynList = [], dynMap = new Map();
+  const staticGrid = new Map(), dynGrid = new Map(), idMap = new Map(), dynList = [], dynMap = new Map();
   const waterList = [], intList = [], disabledSet = new Set();
   const intBounds = { active: false, minX: 0, maxX: 0, minZ: 0, maxZ: 0, minY: -2, maxY: 20 };
   const stats = { polys: 0, obbs: 0, aabbs: 0, cyls: 0, waters: 0, trees: 0 };
-  let _q = 0, _autoId = 0, _baseWaterReady = false;
+  let _q = 0, _dq = 0, _autoId = 0, _baseWaterReady = false;
 
   // Pre-allocated zero-GC scratch buffers
-  const _qBuf = [], _spineOff = [0, 0, 0], _coneOff = [[0, 0], [0.28, 0], [-0.28, 0], [0, 0.22], [0, -0.22]];
+  const _qBuf = [], _dBuf = [], _spineOff = [0, 0, 0], _coneOff = [[0, 0], [0.28, 0], [-0.28, 0], [0, 0.22], [0, -0.22]];
   const _mtvOut = { x: 0, z: 0, hit: false, water: false, nx: 0, nz: 0, id: null }, _vehOut = { x: 0, z: 0, hit: false, water: false, nx: 0, nz: 0, id: null };
-  const _vehStep = { x: 0, z: 0, hit: false, water: false, nx: 0, nz: 0, id: null }, _rayOut = { hit: false, dist: 0, x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, id: null, mask: 0 };
+  const _vehStep = { x: 0, z: 0, hit: false, water: false, nx: 0, nz: 0, id: null }, _rayOut = { hit: false, dist: 0, t: 0, x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, id: null, mask: 0, item: null };
   const _safeOut = { x: 0, z: 0, found: false }, _tmpV = { px: 0, pz: 0, nx: 0, ny: 0, nz: 0, t: 0 };
 
   const cellKey = (cx, cz) => ((cx + 32768) << 16) | ((cz + 32768) & 0xffff);
-  function insertStatic(p) {
-    const x0 = Math.floor(p.minX / CELL), x1 = Math.floor(p.maxX / CELL), z0 = Math.floor(p.minZ / CELL), z1 = Math.floor(p.maxZ / CELL);
-    for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
-      const k = cellKey(cx, cz); let b = staticGrid.get(k);
-      if (!b) { b = []; staticGrid.set(k, b); }
-      b.push(p);
+  function syncDynGrid(p) {
+    const off = p.disabled || !Number.isFinite(p.minX) || !Number.isFinite(p.maxX) || !Number.isFinite(p.minZ) || !Number.isFinite(p.maxZ), nx0 = off ? 1 : Math.floor(p.minX / CELL), nx1 = off ? 0 : Math.floor(p.maxX / CELL), nz0 = off ? 1 : Math.floor(p.minZ / CELL), nz1 = off ? 0 : Math.floor(p.maxZ / CELL);
+    if (p._cx0 === nx0 && p._cx1 === nx1 && p._cz0 === nz0 && p._cz1 === nz1) return;
+    if (p._cx0 <= p._cx1) for (let cx = p._cx0; cx <= p._cx1; cx++) for (let cz = p._cz0; cz <= p._cz1; cz++) { const k = cellKey(cx, cz), b = dynGrid.get(k), idx = b ? b.indexOf(p) : -1; if (idx >= 0) { b[idx] = b[b.length - 1]; b.pop(); if (!b.length) dynGrid.delete(k); } }
+    p._cx0 = nx0; p._cx1 = nx1; p._cz0 = nz0; p._cz1 = nz1;
+    if (nx0 <= nx1) for (let cx = nx0; cx <= nx1; cx++) for (let cz = nz0; cz <= nz1; cz++) { const k = cellKey(cx, cz); let b = dynGrid.get(k); if (!b) dynGrid.set(k, b = []); b.push(p); }
+  }
+  function queryDyn(minX, maxX, minZ, maxZ, mask) {
+    _dBuf.length = 0; if (!dynList.length || !Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minZ) || !Number.isFinite(maxZ)) return _dBuf;
+    const q = ++_dq;
+    for (let cx = Math.floor(minX / CELL), x1 = Math.floor(maxX / CELL); cx <= x1; cx++) for (let cz = Math.floor(minZ / CELL), z1 = Math.floor(maxZ / CELL); cz <= z1; cz++) {
+      const b = dynGrid.get(cellKey(cx, cz)); if (!b) continue;
+      for (let i = 0; i < b.length; i++) { const p = b[i]; if (p._dq !== q) { p._dq = q; if (!p.disabled && (p.mask & mask) && maxX >= p.minX && minX <= p.maxX && maxZ >= p.minZ && minZ <= p.maxZ) _dBuf.push(p); } }
     }
-    if (p.id != null) idMap.set(p.id, p);
-    return p;
+    return _dBuf;
+  }
+  function insertStatic(p) {
+    for (let cx = Math.floor(p.minX / CELL), x1 = Math.floor(p.maxX / CELL); cx <= x1; cx++) for (let cz = Math.floor(p.minZ / CELL), z1 = Math.floor(p.maxZ / CELL); cz <= z1; cz++) { const k = cellKey(cx, cz); let b = staticGrid.get(k); if (!b) staticGrid.set(k, b = []); b.push(p); }
+    if (p.id != null) idMap.set(p.id, p); return p;
   }
   function queryStatic(minX, maxX, minZ, maxZ, mask) {
-    _qBuf.length = 0; const q = ++_q;
-    const x0 = Math.floor(minX / CELL), x1 = Math.floor(maxX / CELL), z0 = Math.floor(minZ / CELL), z1 = Math.floor(maxZ / CELL);
-    for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+    _qBuf.length = 0; if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minZ) || !Number.isFinite(maxZ)) return _qBuf;
+    const q = ++_q;
+    for (let cx = Math.floor(minX / CELL), x1 = Math.floor(maxX / CELL); cx <= x1; cx++) for (let cz = Math.floor(minZ / CELL), z1 = Math.floor(maxZ / CELL); cz <= z1; cz++) {
       const b = staticGrid.get(cellKey(cx, cz)); if (!b) continue;
-      for (let i = 0; i < b.length; i++) {
-        const p = b[i]; if (p._q === q) continue; p._q = q;
-        if (p.disabled || !(p.mask & mask) || (p.meshRef && !p.meshRef.visible) || maxX < p.minX || minX > p.maxX || maxZ < p.minZ || minZ > p.maxZ) continue;
-        _qBuf.push(p);
-      }
+      for (let i = 0; i < b.length; i++) { const p = b[i]; if (p._q !== q) { p._q = q; if (!p.disabled && (p.mask & mask) && (!p.meshRef || p.meshRef.visible) && maxX >= p.minX && minX <= p.maxX && maxZ >= p.minZ && minZ <= p.maxZ) _qBuf.push(p); } }
     }
     return _qBuf;
   }
@@ -1338,24 +1484,25 @@
   }
   function getDynSlot(id, type) {
     let p = dynMap.get(id);
-    if (!p) { if (dynList.length >= 360) return null; p = { type, id, _q: 0, meshRef: null }; dynList.push(p); dynMap.set(id, p); }
+    if (!p) { if (dynList.length >= 360) return null; p = { type, id, _q: 0, _dq: 0, _cx0: 1, _cx1: 0, _cz0: 1, _cz1: 0, meshRef: null }; dynList.push(p); dynMap.set(id, p); }
     p.type = type; return p;
   }
   function upsertDynamicOBB(id, cx, cz, hx, hz, yaw, minY, maxY, mask, disabled) {
     const p = getDynSlot(id, T_OBB); if (!p) return null;
     const c = Math.cos(yaw || 0), s = Math.sin(yaw || 0), ex = Math.abs(c) * hx + Math.abs(s) * hz, ez = Math.abs(s) * hx + Math.abs(c) * hz;
     p.cx = cx; p.cz = cz; p.hx = hx; p.hz = hz; p.yaw = yaw || 0; p.cos = c; p.sin = s; p.minX = cx - ex; p.maxX = cx + ex; p.minZ = cz - ez; p.maxZ = cz + ez;
-    p.minY = minY == null ? -1 : minY; p.maxY = maxY == null ? 3 : maxY; p.mask = mask == null ? LAYER.VEHICLE : mask; p.disabled = !!disabled; return p;
+    p.minY = minY == null ? -1 : minY; p.maxY = maxY == null ? 3 : maxY; p.mask = mask == null ? LAYER.VEHICLE : mask; p.disabled = !!disabled; syncDynGrid(p); return p;
   }
   function upsertDynamicCyl(id, cx, cz, r, minY, maxY, mask, disabled) {
     const p = getDynSlot(id, T_CYL); if (!p) return null;
     p.cx = cx; p.cz = cz; p.r = r; p.minX = cx - r; p.maxX = cx + r; p.minZ = cz - r; p.maxZ = cz + r;
-    p.minY = minY == null ? -1 : minY; p.maxY = maxY == null ? 2.2 : maxY; p.mask = mask == null ? LAYER.ACTOR : mask; p.disabled = !!disabled; return p;
+    p.minY = minY == null ? -1 : minY; p.maxY = maxY == null ? 2.2 : maxY; p.mask = mask == null ? LAYER.ACTOR : mask; p.disabled = !!disabled; syncDynGrid(p); return p;
   }
-  function setDisabled(id, flag) { const p = idMap.get(id) || dynMap.get(id); if (!p) return false; p.disabled = !!flag; if (p.disabled) disabledSet.add(p); else disabledSet.delete(p); return true; }
+  function setDisabled(id, flag) { const p = idMap.get(id) || dynMap.get(id); if (!p) return false; p.disabled = !!flag; if (dynMap.has(id)) syncDynGrid(p); if (p.disabled) disabledSet.add(p); else disabledSet.delete(p); return true; }
   function rebindMeshRefs(map) { if (!map || !map.size) return; idMap.forEach((p) => { if (p.meshRef) { const nm = map.get(p.meshRef); if (nm) p.meshRef = nm; } }); }
+  function bindMeshByPrefix(prefix, meshRef) { if (!prefix || !meshRef) return; const wPref = prefix + "_w"; idMap.forEach((p) => { if (p.id === prefix || (typeof p.id === "string" && p.id.startsWith(wPref))) p.meshRef = meshRef; }); }
   function disableByMesh(m) { if (!m) return; idMap.forEach((p) => { if (p.meshRef === m) p.disabled = true; }); } function pruneTreesInBoxes(boxes) { if (!boxes || !boxes.length) return; staticGrid.forEach((b) => { for (let i = 0; i < b.length; i++) { const p = b[i]; if (!p.disabled && p.type === T_CYL && (p.mask & LAYER.TREE) && boxes.some((tb) => p.cx >= tb.min.x - 1.8 && p.cx <= tb.max.x + 1.8 && p.cz >= tb.min.z - 1.8 && p.cz <= tb.max.z + 1.8)) p.disabled = true; } }); }
-  function resetAllDisabled() { disabledSet.forEach((p) => { p.disabled = false; }); disabledSet.clear(); }
+  function resetAllDisabled() { disabledSet.forEach((p) => { p.disabled = false; if (dynMap.get(p.id) === p) syncDynGrid(p); }); disabledSet.clear(); }
   function setInteriorObstacles(obsArray, boundsBox) {
     intList.length = 0;
     if (Array.isArray(obsArray)) for (let i = 0; i < obsArray.length; i++) {
@@ -1505,6 +1652,7 @@
 
   // ---- Iterative 3-Pass Movement Resolution (Player & Vehicle) ----
   function resolveCircleMove(x, z, nx, nz, y, radius, mask, excludeId) {
+    if (!Number.isFinite(nx) || !Number.isFinite(nz)) { _mtvOut.x = Number.isFinite(x) ? x : 0; _mtvOut.z = Number.isFinite(z) ? z : 106; _mtvOut.hit = false; _mtvOut.water = false; return _mtvOut; }
     const yy = y || 0, r = radius || 0.45, m = mask == null ? ALL_MASK : mask, bridgeIdx = isOnBridge(x, z);
     _mtvOut.x = nx; _mtvOut.z = nz; _mtvOut.hit = false; _mtvOut.water = false; _mtvOut.nx = 0; _mtvOut.nz = 0; _mtvOut.id = null;
     for (let pass = 0; pass < 3; pass++) {
@@ -1515,7 +1663,8 @@
       }
       const q = queryStatic(_mtvOut.x - r - 0.5, _mtvOut.x + r + 0.5, _mtvOut.z - r - 0.5, _mtvOut.z + r + 0.5, m);
       if (applyPushList(q, _mtvOut.x, _mtvOut.z, yy, r, m, excludeId, bridgeIdx, _mtvOut)) pushed = true;
-      if (dynList.length && applyPushList(dynList, _mtvOut.x, _mtvOut.z, yy, r, m, excludeId, bridgeIdx, _mtvOut)) pushed = true;
+      const dq = queryDyn(_mtvOut.x - r - 0.5, _mtvOut.x + r + 0.5, _mtvOut.z - r - 0.5, _mtvOut.z + r + 0.5, m);
+      if (dq.length && applyPushList(dq, _mtvOut.x, _mtvOut.z, yy, r, m, excludeId, bridgeIdx, _mtvOut)) pushed = true;
       if ((m & LAYER.INTERIOR) && intList.length && applyPushList(intList, _mtvOut.x, _mtvOut.z, yy, r, m, excludeId, 0, _mtvOut)) pushed = true;
       if (!pushed) break;
     }
@@ -1523,11 +1672,12 @@
       _mtvOut.hit = true; _mtvOut.water = true;
       if (!isInWater(_mtvOut.x, z)) _mtvOut.z = z; else if (!isInWater(x, _mtvOut.z)) _mtvOut.x = x;
       else if (!isInWater(x, z)) { _mtvOut.x = x; _mtvOut.z = z; }
-      else { const s = findSafeSpot(_mtvOut.x, _mtvOut.z, yy, r, m, 24); if (s.found) { _mtvOut.x = s.x; _mtvOut.z = s.z; } }
+      else { const s = findSafeSpot(_mtvOut.x, _mtvOut.z, yy, r, m, 28); if (s.found) { _mtvOut.x = s.x; _mtvOut.z = s.z; } else { const lm = root.NBUWorld?.nearest?.(_mtvOut.x, _mtvOut.z, 9999), sp = lm?.anchors?.walkSpawn; if (sp) { _mtvOut.x = sp[0]; _mtvOut.z = sp[2]; } } }
     }
     return _mtvOut;
   }
   function resolveVehicleMove(x, z, nx, nz, y, hx, hz, yaw, mask, selfId) {
+    if (!Number.isFinite(nx) || !Number.isFinite(nz)) { _vehOut.x = Number.isFinite(x) ? x : 0; _vehOut.z = Number.isFinite(z) ? z : 96; _vehOut.hit = false; _vehOut.water = false; return _vehOut; }
     const yy = y || 0, m = mask == null ? ALL_MASK : mask, c = Math.cos(yaw || 0), s = Math.sin(yaw || 0);
     const longX = hx >= hz, r = Math.max(0.3, longX ? hz : hx), span = Math.max(0, (longX ? hx : hz) - r);
     const ax = longX ? c : s, az = longX ? -s : c, cnt = span > 0.08 ? 3 : 1, maxExt = span + r + 0.5, bridgeIdx = isOnBridge(x, z);
@@ -1536,11 +1686,12 @@
     for (let pass = 0; pass < 3; pass++) {
       let pushed = false;
       const q = queryStatic(_vehOut.x - maxExt, _vehOut.x + maxExt, _vehOut.z - maxExt, _vehOut.z + maxExt, m);
+      const dq = queryDyn(_vehOut.x - maxExt, _vehOut.x + maxExt, _vehOut.z - maxExt, _vehOut.z + maxExt, m);
       for (let k = 0; k < cnt; k++) {
         const off = _spineOff[k], prevX = _vehOut.x + ax * off, prevZ = _vehOut.z + az * off;
         _vehStep.x = prevX; _vehStep.z = prevZ; _vehStep.hit = false; _vehStep.water = false;
         const p1 = applyPushList(q, _vehStep.x, _vehStep.z, yy, r, m, selfId, bridgeIdx, _vehStep);
-        const p2 = dynList.length && applyPushList(dynList, _vehStep.x, _vehStep.z, yy, r, m, selfId, bridgeIdx, _vehStep);
+        const p2 = dq.length && applyPushList(dq, _vehStep.x, _vehStep.z, yy, r, m, selfId, bridgeIdx, _vehStep);
         if (p1 || p2) {
           _vehOut.x += (_vehStep.x - prevX); _vehOut.z += (_vehStep.z - prevZ); _vehOut.hit = true;
           if (_vehStep.water) _vehOut.water = true; _vehOut.nx = _vehStep.nx; _vehOut.nz = _vehStep.nz; _vehOut.id = _vehStep.id; pushed = true;
@@ -1556,11 +1707,9 @@
   function rayAABB(ox, oy, oz, dx, dy, dz, maxT, minX, maxX, minY, maxY, minZ, maxZ, out) {
     let t0 = 0, t1 = maxT, hnx = 0, hny = 0, hnz = 0;
     for (let a = 0; a < 3; a++) {
-      const o = a === 0 ? ox : (a === 1 ? oy : oz), d = a === 0 ? dx : (a === 1 ? dy : dz);
-      const mn = a === 0 ? minX : (a === 1 ? minY : minZ), mx = a === 0 ? maxX : (a === 1 ? maxY : maxZ);
+      const o = a === 0 ? ox : (a === 1 ? oy : oz), d = a === 0 ? dx : (a === 1 ? dy : dz), mn = a === 0 ? minX : (a === 1 ? minY : minZ), mx = a === 0 ? maxX : (a === 1 ? maxY : maxZ);
       if (Math.abs(d) < 1e-8) { if (o < mn || o > mx) return false; continue; }
-      let inv = 1 / d, a0 = (mn - o) * inv, a1 = (mx - o) * inv, sgn = -1;
-      if (a0 > a1) { const tmp = a0; a0 = a1; a1 = tmp; sgn = 1; }
+      let inv = 1 / d, a0 = (mn - o) * inv, a1 = (mx - o) * inv, sgn = -1; if (a0 > a1) { const tmp = a0; a0 = a1; a1 = tmp; sgn = 1; }
       if (a0 > t0) { t0 = a0; hnx = a === 0 ? sgn : 0; hny = a === 1 ? sgn : 0; hnz = a === 2 ? sgn : 0; }
       if (a1 < t1) t1 = a1; if (t0 > t1) return false;
     }
@@ -1569,38 +1718,12 @@
   }
   function rayPrim(ox, oy, oz, dx, dy, dz, maxT, p, out) {
     if (p.type === T_AABB) return rayAABB(ox, oy, oz, dx, dy, dz, maxT, p.minX, p.maxX, p.minY, p.maxY, p.minZ, p.maxZ, out);
-    if (p.type === T_OBB) {
-      const ux = p.cos, uz = -p.sin, vx = p.sin, vz = p.cos, rx = ox - p.cx, rz = oz - p.cz;
-      if (!rayAABB(rx * ux + rz * uz, oy, rx * vx + rz * vz, dx * ux + dz * uz, dy, dx * vx + dz * vz, maxT, -p.hx, p.hx, p.minY, p.maxY, -p.hz, p.hz, out)) return false;
-      const lnx = out.nx, lnz = out.nz; out.nx = lnx * ux + lnz * vx; out.nz = lnx * uz + lnz * vz; return true;
-    }
+    if (p.type === T_OBB) { const ux = p.cos, uz = -p.sin, vx = p.sin, vz = p.cos, rx = ox - p.cx, rz = oz - p.cz; if (!rayAABB(rx * ux + rz * uz, oy, rx * vx + rz * vz, dx * ux + dz * uz, dy, dx * vx + dz * vz, maxT, -p.hx, p.hx, p.minY, p.maxY, -p.hz, p.hz, out)) return false; const lnx = out.nx, lnz = out.nz; out.nx = lnx * ux + lnz * vx; out.nz = lnx * uz + lnz * vz; return true; }
     if (p.type === T_CYL) {
-      const rx = ox - p.cx, rz = oz - p.cz, r2 = p.r * p.r, a = dx * dx + dz * dz;
-      let bestT = maxT, hit = false, hnx = 0, hny = 0, hnz = 0;
-      if (a >= 1e-8) {
-        const b = 2 * (rx * dx + rz * dz), c = rx * rx + rz * rz - r2, disc = b * b - 4 * a * c;
-        if (disc >= 0) {
-          const sq = Math.sqrt(disc), inv2a = 0.5 / a, invR = 1 / (p.r || 1);
-          for (let k = 0; k < 2; k++) {
-            const t = k === 0 ? (-b - sq) * inv2a : (-b + sq) * inv2a;
-            if (t > 1e-4 && t < bestT) {
-              const hy = oy + dy * t;
-              if (hy >= p.minY && hy <= p.maxY) { bestT = t; hit = true; hnx = (rx + dx * t) * invR; hny = 0; hnz = (rz + dz * t) * invR; break; }
-            }
-          }
-        }
-      }
-      if (Math.abs(dy) >= 1e-8) {
-        for (let k = 0; k < 2; k++) {
-          const capY = k === 0 ? p.minY : p.maxY, t = (capY - oy) / dy;
-          if (t > 1e-4 && t < bestT) {
-            const hx = rx + dx * t, hz = rz + dz * t;
-            if (hx * hx + hz * hz <= r2) { bestT = t; hit = true; hnx = 0; hny = k === 0 ? -1 : 1; hnz = 0; }
-          }
-        }
-      }
-      if (!hit) return false;
-      out.t = bestT; out.nx = hnx; out.ny = hny; out.nz = hnz; return true;
+      const rx = ox - p.cx, rz = oz - p.cz, r2 = p.r * p.r, a = dx * dx + dz * dz; let bestT = maxT, hit = false, hnx = 0, hny = 0, hnz = 0;
+      if (a >= 1e-8) { const b = 2 * (rx * dx + rz * dz), disc = b * b - 4 * a * (rx * rx + rz * rz - r2); if (disc >= 0) { const sq = Math.sqrt(disc), inv2a = 0.5 / a, invR = 1 / (p.r || 1); for (let k = 0; k < 2; k++) { const t = k === 0 ? (-b - sq) * inv2a : (-b + sq) * inv2a; if (t > 1e-4 && t < bestT) { const hy = oy + dy * t; if (hy >= p.minY && hy <= p.maxY) { bestT = t; hit = true; hnx = (rx + dx * t) * invR; hny = 0; hnz = (rz + dz * t) * invR; break; } } } } }
+      if (Math.abs(dy) >= 1e-8) for (let k = 0; k < 2; k++) { const t = ((k === 0 ? p.minY : p.maxY) - oy) / dy; if (t > 1e-4 && t < bestT) { const hx = rx + dx * t, hz = rz + dz * t; if (hx * hx + hz * hz <= r2) { bestT = t; hit = true; hnx = 0; hny = k === 0 ? -1 : 1; hnz = 0; } } }
+      if (!hit) return false; out.t = bestT; out.nx = hnx; out.ny = hny; out.nz = hnz; return true;
     }
     if (p.type === T_POLY) {
       let y0 = 0, y1 = maxT;
@@ -1627,19 +1750,18 @@
       const p = arr[i];
       if (p.disabled || !(p.mask & m) || p.type === T_WATER || (excludeId != null && p.id === excludeId) || (p.meshRef && !p.meshRef.visible)) continue;
       if (rayPrim(ox, oy, oz, ux, uy, uz, _rayOut.dist, p, _tmpV)) {
-        const t = _tmpV.t; _rayOut.hit = true; _rayOut.dist = t; _rayOut.x = ox + ux * t; _rayOut.y = oy + uy * t; _rayOut.z = oz + uz * t;
-        _rayOut.nx = _tmpV.nx; _rayOut.ny = _tmpV.ny; _rayOut.nz = _tmpV.nz; _rayOut.id = p.id; _rayOut.mask = p.mask;
+        const t = _tmpV.t; _rayOut.hit = true; _rayOut.dist = _rayOut.t = t; _rayOut.x = ox + ux * t; _rayOut.y = oy + uy * t; _rayOut.z = oz + uz * t;
+        _rayOut.nx = _tmpV.nx; _rayOut.ny = _tmpV.ny; _rayOut.nz = _tmpV.nz; _rayOut.id = p.id; _rayOut.mask = p.mask; _rayOut.item = p;
       }
     }
   }
   function raycast(ox, oy, oz, dx, dy, dz, maxDist, mask, excludeId) {
-    _rayOut.hit = false; _rayOut.dist = maxDist; _rayOut.id = null; _rayOut.mask = 0;
-    const len = Math.hypot(dx, dy, dz); if (len < 1e-8 || maxDist <= 0) return _rayOut;
+    _rayOut.hit = false; _rayOut.dist = _rayOut.t = maxDist; _rayOut.id = null; _rayOut.mask = 0; _rayOut.item = null;
+    const len = Math.hypot(dx, dy, dz); if (len < 1e-8 || maxDist <= 0 || !Number.isFinite(ox) || !Number.isFinite(oz)) return _rayOut;
     const ux = dx / len, uy = dy / len, uz = dz / len, m = mask == null ? (ALL_MASK & ~LAYER.WATER) : mask;
-    const ex = ox + ux * maxDist, ez = oz + uz * maxDist;
-    const q = queryStatic(Math.min(ox, ex), Math.max(ox, ex), Math.min(oz, ez), Math.max(oz, ez), m);
-    scanRayList(q, ox, oy, oz, ux, uy, uz, m, excludeId);
-    if (dynList.length) scanRayList(dynList, ox, oy, oz, ux, uy, uz, m, excludeId);
+    const ex = ox + ux * maxDist, ez = oz + uz * maxDist, mnX = Math.min(ox, ex), mxX = Math.max(ox, ex), mnZ = Math.min(oz, ez), mxZ = Math.max(oz, ez);
+    const q = queryStatic(mnX, mxX, mnZ, mxZ, m); scanRayList(q, ox, oy, oz, ux, uy, uz, m, excludeId);
+    const dq = queryDyn(mnX, mxX, mnZ, mxZ, m); if (dq.length) scanRayList(dq, ox, oy, oz, ux, uy, uz, m, excludeId);
     if ((m & LAYER.INTERIOR) && intList.length) scanRayList(intList, ox, oy, oz, ux, uy, uz, m, excludeId);
     return _rayOut;
   }
@@ -1673,14 +1795,10 @@
 
   // ---- Queries, Safe Spot & Compatibility Helpers ----
   function isBlockedAt(x, z, y, r, mask) {
-    if ((mask & LAYER.WATER) && isInWater(x, z)) return true;
-    const q = queryStatic(x - r, x + r, z - r, z + r, mask);
-    for (let i = 0; i < q.length; i++) if (testCirclePrim(x, z, y, r, q[i], _tmpV)) return true;
-    for (let i = 0; i < dynList.length; i++) { const p = dynList[i]; if (!p.disabled && (p.mask & mask) && testCirclePrim(x, z, y, r, p, _tmpV)) return true; }
-    if (mask & LAYER.INTERIOR) {
-      if (intBounds.active && (x - r < intBounds.minX || x + r > intBounds.maxX || z - r < intBounds.minZ || z + r > intBounds.maxZ)) return true;
-      for (let i = 0; i < intList.length; i++) if (testCirclePrim(x, z, y, r, intList[i], _tmpV)) return true;
-    }
+    if (!Number.isFinite(x) || !Number.isFinite(z) || ((mask & LAYER.WATER) && isInWater(x, z))) return true;
+    const q = queryStatic(x - r, x + r, z - r, z + r, mask); for (let i = 0; i < q.length; i++) if (testCirclePrim(x, z, y, r, q[i], _tmpV)) return true;
+    const dq = queryDyn(x - r, x + r, z - r, z + r, mask); for (let i = 0; i < dq.length; i++) if (testCirclePrim(x, z, y, r, dq[i], _tmpV)) return true;
+    if (mask & LAYER.INTERIOR) { if (intBounds.active && (x - r < intBounds.minX || x + r > intBounds.maxX || z - r < intBounds.minZ || z + r > intBounds.maxZ)) return true; for (let i = 0; i < intList.length; i++) if (testCirclePrim(x, z, y, r, intList[i], _tmpV)) return true; }
     return false;
   }
   function findSafeSpot(x, z, y, radius, mask, maxR) {
@@ -1702,7 +1820,7 @@
   function getStats() { return { polys: stats.polys, obbs: stats.obbs, aabbs: stats.aabbs, cyls: stats.cyls, waters: stats.waters, trees: stats.trees, dynamics: dynList.length, interiors: intList.length, cells: staticGrid.size, totalStatic: stats.polys + stats.obbs + stats.aabbs + stats.cyls + stats.waters }; }
 
   registerBaseWater();
-  const API = { LAYER, lastCamDist: 5.6, lastCamClipped: false, initFromRegistry, registerPoly, registerOBB, registerAABB, registerCylinder, registerTreesBulk, upsertDynamicOBB, upsertDynamicCyl, setDisabled, rebindMeshRefs, disableByMesh, pruneTreesInBoxes, resetAllDisabled, setInteriorObstacles, isOnBridgeDeck, isInWater, resolveCircleMove, resolveVehicleMove, findSafeSpot, resolveCameraSpringArm, raycast, hitsSolid, getStats };
+  const API = { LAYER, lastCamDist: 5.6, lastCamClipped: false, initFromRegistry, registerPoly, registerOBB, registerAABB, registerCylinder, registerTreesBulk, upsertDynamicOBB, upsertDynamicCyl, setDisabled, rebindMeshRefs, bindMeshByPrefix, disableByMesh, pruneTreesInBoxes, resetAllDisabled, setInteriorObstacles, isOnBridgeDeck, isInWater, resolveCircleMove, resolveVehicleMove, findSafeSpot, resolveCameraSpringArm, raycast, hitsSolid, getStats };
   root.NBUCollision = API; root._nbuColliders = API;
 })(typeof window !== "undefined" ? window : globalThis);
 ;
@@ -2139,7 +2257,9 @@
         float zU = linZ(texture2D(tDepth, vUv + vec2(0.0, uTexel.y)).r), zD = linZ(texture2D(tDepth, vUv - vec2(0.0, uTexel.y)).r);
         vec3 dX = abs(zR - z0) < abs(zL - z0) ? (viewPos(vUv + vec2(uTexel.x, 0.0), zR) - p0) : (p0 - viewPos(vUv - vec2(uTexel.x, 0.0), zL));
         vec3 dY = abs(zU - z0) < abs(zD - z0) ? (viewPos(vUv + vec2(0.0, uTexel.y), zU) - p0) : (p0 - viewPos(vUv - vec2(0.0, uTexel.y), zD));
-        vec3 n0 = normalize(cross(dX, dY));
+        vec3 cr = cross(dX, dY); float crL = dot(cr, cr);
+        if (crL < 1e-10) { gl_FragColor = vec4(1.0); return; }
+        vec3 n0 = cr * inversesqrt(crL);
         float worldR = clamp(0.32 + z0 * 0.018, 0.32, 2.2);
         vec2 screenR = vec2(worldR / max(uAspect * uTanHalfFov * z0, 0.2), worldR / max(uTanHalfFov * z0, 0.2)) * 0.5;
         screenR = clamp(screenR, uTexel * 2.0, vec2(0.038));
@@ -2170,10 +2290,10 @@
         float d0 = texture2D(tDepth, vUv).r; if (d0 >= 0.9997) { gl_FragColor = vec4(1.0); return; }
         float z0 = linZ(d0), sum = 0.0, wSum = 0.0;
         if (z0 > 240.0) { gl_FragColor = vec4(1.0); return; }
-        for (int x = -2; x <= 2; x++) for (int y = -2; y <= 2; y++) {
-          vec2 uv = clamp(vUv + vec2(float(x), float(y)) * uTexel * 1.15, vec2(0.002), vec2(0.998));
+        for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
+          vec2 uv = clamp(vUv + vec2(float(x), float(y)) * uTexel * 1.45, vec2(0.002), vec2(0.998));
           float zs = linZ(texture2D(tDepth, uv).r);
-          float w = exp(-float(x * x + y * y) * 0.22 - abs(zs - z0) * (1.8 / max(z0 * 0.12, 0.35)));
+          float w = exp(-float(x * x + y * y) * 0.35 - abs(zs - z0) * (1.8 / max(z0 * 0.12, 0.35)));
           sum += texture2D(tAO, uv).r * w; wSum += w;
         }
         float a = wSum > 1e-4 ? (sum / wSum) : 1.0;
@@ -2233,13 +2353,17 @@
         const ldBl = gradeUniforms.uBloom.value > 0 ? gradeUniforms.uBloom.value : (inside ? 0.10 : (isNight ? 0.34 : 0.08));
         renderer.toneMapping = canHF ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = effExp;
         renderer.setRenderTarget(rtScene); renderer.render(mainScene, mainCam);
-        if (hasDepthTex && aoMat && aoBlurMat) {
+        const runAO = hasDepthTex && aoMat && aoBlurMat && ((window.NBUKernel?.perf?.getTier?.() || 0) < 2);
+        if (runAO) {
           aoMat.uniforms.uNear.value = mainCam.near || 0.35; aoMat.uniforms.uFar.value = mainCam.far || 6200.0;
           aoMat.uniforms.uTanHalfFov.value = Math.tan(((mainCam.fov || 45) * Math.PI) / 360.0); aoMat.uniforms.uAspect.value = mainCam.aspect || (pw / ph);
           aoMat.uniforms.uStrength.value = inside ? 0.65 : (isNight ? 0.72 : 0.92);
           aoBlurMat.uniforms.uNear.value = aoMat.uniforms.uNear.value; aoBlurMat.uniforms.uFar.value = aoMat.uniforms.uFar.value;
           fsQuad.material = aoMat; renderer.setRenderTarget(rtAO); renderer.render(fsScene, postCam);
           fsQuad.material = aoBlurMat; renderer.setRenderTarget(rtAOBlur); renderer.render(fsScene, postCam);
+          compMat.uniforms.tAO.value = rtAOBlur.texture;
+        } else {
+          compMat.uniforms.tAO.value = whiteAO;
         }
         brightMat.uniforms.uThresh.value = canHF ? ldTh : Math.min(ldTh, isNight ? 0.72 : 1.02);
         fsQuad.material = brightMat; renderer.setRenderTarget(ds[0]); renderer.render(fsScene, postCam);
@@ -2688,12 +2812,15 @@
     return g;
   }
 
+  const weaponCache = new Map();
   function syncHeldWeapon(grp, ik, weaponId, show) {
     const anchor = ik.ForearmR || ik.ArmR || ik.model3d || grp; if (!anchor) return;
     if (!show || !weaponId) { if (ik._wMesh) ik._wMesh.visible = false; return; }
     if (ik._wId !== weaponId || !ik._wMesh || ik._wMesh.parent !== anchor) {
       ik._wMesh?.parent?.remove(ik._wMesh);
-      ik._wMesh = buildHeldWeapon(weaponId); ik._wId = weaponId; anchor.add(ik._wMesh);
+      let mesh = weaponCache.get(weaponId);
+      if (!mesh) { mesh = buildHeldWeapon(weaponId); weaponCache.set(weaponId, mesh); }
+      ik._wMesh = mesh; ik._wId = weaponId; anchor.add(ik._wMesh);
     }
     ik._wMesh.visible = true;
     const dn = ik.armDownSign;
@@ -2722,437 +2849,6 @@
   window.NBURageCore?.registerSystem?.("locomotion_ik", { tick });
 })();
 ;
-/* === nbu_combat_feel.js === */
-/**
- * 宁波大学 3D 校园 · RAGE 9 打击感、创伤镜头震动、4 阶段无损建筑破损 FSM、44奶蛙爆飞翻滚与零 GC 对象池特效引擎
- */
-(function () {
-  const DECAY_RATE = 1.45, NOISE_FREQ = 22.0, MAX_POS = 0.30, MAX_PITCH = 0.042, MAX_YAW = 0.036, MAX_ROLL = 0.050;
-  const MAX_TRACERS = 16, MAX_BURSTS = 220, MAX_SMOKE = 72, MAX_RINGS = 8, MAX_DECALS = 28, MAX_MOUNDS = 12, MAX_BURNING = 4;
-  const GROUND_RE = /ground|road|asphalt|pave|plaza|grass|lawn|water|river|lake|canal|sky|track|field|turf|curb|sidewalk|crosswalk|line|marking|lane|floor/i;
-  const WATER_RE = /water|pool|river|canal/i, GLASS_RE = /glass|win|curtain/i, GRASS_RE = /grass|lawn|leaf|tree|bush/i;
-  const PANIC_LINES = ["哇啊啊起飞了！", "奶蛙上天啦！", "救命啊谁炸我早饭！", "嘎嘎嘎兜不住了！", "宁大重力学失灵了！"];
-  const SURF_CFG = {
-    water: { n: 16, spd0: 2, spd1: 5, up0: 6, up1: 9, sc0: 0.4, sc1: 0.7, dur0: 0.6, dur1: 0.5, grav: 19, bounce: 0.05, colors: [0xe0f2fe, 0x7dd3fc, 0xbae6fd], ring: [6, 0x7dd3fc, 0.48] },
-    glass: { n: 18, spd0: 4, spd1: 9, up0: 4, up1: 7, sc0: 0.3, sc1: 0.6, dur0: 1.0, dur1: 0.8, grav: 21, bounce: 0.42, colors: [0xa5f3fc, 0x38bdf8, 0xe0f2fe] },
-    grass: { n: 14, spd0: 2.5, spd1: 6, up0: 4, up1: 6, sc0: 0.35, sc1: 0.6, dur0: 0.9, dur1: 0.7, grav: 16, bounce: 0.2, colors: [0x65a30d, 0x84cc16, 0x78350f] },
-    emp: { n: 20, spd0: 6, spd1: 12, up0: 3, up1: 7, sc0: 0.3, sc1: 0.5, dur0: 0.5, dur1: 0.4, grav: 6, bounce: 0.1, colors: [0x38bdf8, 0xa855f7, 0xe0f2fe], ring: [22, 0x38bdf8, 0.75] },
-    concrete: { n: 12, spd0: 3.5, spd1: 8, up0: 4.5, up1: 7, sc0: 0.3, sc1: 0.6, dur0: 0.85, dur1: 0.7, grav: 21, bounce: 0.35, colors: [0xf59e0b, 0xfde047, 0x94a3b8, 0x64748b], smoke: true }
-  };
-
-  let initialized = false, root = null, tracerGeo = null, tracerPosArr = null, tracerLines = null;
-  let burstInst = null, smokeInst = null, ringInst = null, decalInst = null, moundInst = null;
-  let muzzleLight = null, muzzleSprite = null, muzzleTimer = 0;
-  let trauma = 0, shakeT = 0, fovOff = 0, fovVel = 0, decalCursor = 0, moundCursor = 0, cinemaDmgMul = 1.0;
-  let shakeApplied = false, lastDx = 0, lastDy = 0, lastDz = 0, lastRx = 0, lastRy = 0, lastRz = 0;
-
-  const tracers = [], bursts = [], smokes = [], rings = [], decals = [], mounds = [];
-  const damageMap = new Map(), burningList = [], collapsingList = [], rockingVehs = [], knockbacks = [];
-  const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _eul = new THREE.Euler(), _col = new THREE.Color();
-  const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _vA = new THREE.Vector3(), _vB = new THREE.Vector3();
-  const _vRight = new THREE.Vector3(), _vUp = new THREE.Vector3(), _box = new THREE.Box3();
-
-  const linCol = (hex) => new THREE.Color(hex).convertSRGBToLinear();
-  const linTmp = (hex) => _col.setHex(hex).convertSRGBToLinear();
-  const clamp = (v, lo, hi) => (v < lo ? lo : (v > hi ? hi : v));
-  const groundY = (x, z, fb = 0.14) => (typeof window._nbuGroundY === "function" ? window._nbuGroundY(x, z, fb) : fb);
-  const smoothNoise = (t, seed) => { const x = t * NOISE_FREQ + seed; return Math.sin(x) * 0.54 + Math.sin(x * 2.17 + 1.3) * 0.31 + Math.sin(x * 4.31 + 2.7) * 0.15; };
-  const ensureReady = (sc) => { if (!initialized) init(sc || window._nbuScene); return initialized; };
-
-  function makeScorchTex() {
-    const c = document.createElement("canvas"); c.width = c.height = 128; const g = c.getContext("2d"), rad = g.createRadialGradient(64, 64, 5, 64, 64, 60);
-    rad.addColorStop(0, "rgba(10,10,12,0.92)"); rad.addColorStop(0.45, "rgba(28,22,18,0.74)"); rad.addColorStop(0.78, "rgba(48,38,30,0.28)"); rad.addColorStop(1, "rgba(0,0,0,0)");
-    g.fillStyle = rad; g.fillRect(0, 0, 128, 128); const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; return t;
-  }
-  function zeroInst(inst, count, initHex) {
-    _m4.makeScale(0, 0, 0); const c = linTmp(initHex);
-    for (let i = 0; i < count; i++) { inst.setMatrixAt(i, _m4); if (inst.setColorAt) inst.setColorAt(i, c); }
-    inst.instanceMatrix.needsUpdate = true; if (inst.instanceColor) inst.instanceColor.needsUpdate = true; inst.frustumCulled = false;
-  }
-  function mkInst(geo, mat, count, hex, pool, factory) {
-    const inst = new THREE.InstancedMesh(geo, mat, count); zeroInst(inst, count, hex); root.add(inst);
-    for (let i = 0; i < count; i++) pool.push(factory()); return inst;
-  }
-
-  function init(scene) {
-    const sc = scene || window._nbuScene;
-    if (!sc || initialized) return;
-    initialized = true;
-    root = new THREE.Group(); root.name = "RAGE9_CombatFeel_FX"; sc.add(root);
-
-    tracerPosArr = new Float32Array(MAX_TRACERS * 6);
-    tracerGeo = new THREE.BufferGeometry(); tracerGeo.setAttribute("position", new THREE.BufferAttribute(tracerPosArr, 3));
-    tracerLines = new THREE.LineSegments(tracerGeo, new THREE.LineBasicMaterial({ color: 0xffe484, transparent: true, opacity: 0.88, depthWrite: false }));
-    tracerLines.frustumCulled = false; root.add(tracerLines);
-    for (let i = 0; i < MAX_TRACERS; i++) tracers.push({ active: false, t: 0, dur: 0.12, sx: 0, sy: 0, sz: 0, ex: 0, ey: 0, ez: 0 });
-
-    burstInst = mkInst(new THREE.DodecahedronGeometry(0.26, 0), new THREE.MeshStandardMaterial({ color: linCol(0xffffff), roughness: 0.62, metalness: 0.18 }), MAX_BURSTS, 0x94a3b8, bursts,
-      () => ({ active: false, t: 0, dur: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, avx: 0, avy: 0, sc: 1, grav: 20, bounce: 0.3, gy: 0.14 }));
-    smokeInst = mkInst(new THREE.IcosahedronGeometry(0.85, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.50, depthWrite: false }), MAX_SMOKE, 0x475569, smokes,
-      () => ({ active: false, t: 0, dur: 2, x: 0, y: 0, z: 0, vx: 0, vy: 3, vz: 0, s0: 0.8, s1: 5.0 }));
-    const ringGeo = new THREE.RingGeometry(0.74, 1.0, 28); ringGeo.rotateX(-Math.PI * 0.5);
-    ringInst = mkInst(ringGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.82, depthWrite: false }), MAX_RINGS, 0xffd166, rings,
-      () => ({ active: false, t: 0, dur: 0.65, x: 0, y: 0, z: 0, maxR: 20 }));
-    const decGeo = new THREE.PlaneGeometry(1, 1); decGeo.rotateX(-Math.PI * 0.5);
-    decalInst = mkInst(decGeo, new THREE.MeshBasicMaterial({ map: makeScorchTex(), transparent: true, opacity: 0.88, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }), MAX_DECALS, 0xffffff, decals, () => ({ active: false }));
-    moundInst = mkInst(new THREE.DodecahedronGeometry(1.0, 1), new THREE.MeshStandardMaterial({ color: linCol(0x9ca3af), roughness: 0.92, metalness: 0.05 }), MAX_MOUNDS, 0x9ca3af, mounds, () => ({ active: false }));
-
-    muzzleSprite = new THREE.Mesh(new THREE.IcosahedronGeometry(0.28, 1), new THREE.MeshBasicMaterial({ color: 0xffd875, transparent: true, opacity: 0.92, depthWrite: false }));
-    muzzleSprite.visible = false; root.add(muzzleSprite);
-    if (!window._nbuIsMobile) { muzzleLight = new THREE.PointLight(0xffcf70, 0, 11, 2); muzzleLight.visible = false; root.add(muzzleLight); }
-
-    if (window.NBURageCore && typeof window.NBURageCore.on === "function") {
-      window.NBURageCore.on("combat:hit", onHit);
-      window.NBURageCore.on("campus:reset", resetAll);
-    }
-  }
-
-  function classifySurface(hitObj) {
-    if (!hitObj) return "concrete";
-    let tag = (hitObj.name || "") + " " + (hitObj.parent && hitObj.parent.name ? hitObj.parent.name : "");
-    if (hitObj.material) { if (Array.isArray(hitObj.material)) hitObj.material.forEach((m) => { if (m && m.name) tag += " " + m.name; }); else if (hitObj.material.name) tag += " " + hitObj.material.name; }
-    return WATER_RE.test(tag) ? "water" : (GLASS_RE.test(tag) ? "glass" : (GRASS_RE.test(tag) ? "grass" : "concrete"));
-  }
-  function resolveDestroyTarget(obj) {
-    if (!obj) return null;
-    for (let p = obj; p; p = p.parent) {
-      if (p.parent && /^HD_/i.test(p.name || "")) return p;
-    }
-    return obj;
-  }
-  function isDestroyableMesh(obj) {
-    if (!obj || (!obj.isMesh && !/^HD_/i.test(obj.name || "")) || !obj.visible || obj.userData?.nbuNonDestroyable || /^NBU_Batch_(Tree|Stair|Fac|Liv|Met)_/i.test(obj.name || "")) return false;
-    for (let p = obj; p; p = p.parent) { if (p === root || p.name === "GTA6_Destruction_FX" || p.name === "Campus_Life_3D" || GROUND_RE.test(p.name || "")) return false; }
-    _box.setFromObject(obj); _box.getSize(_vB);
-    const maxSpan = Math.max(_vB.x, _vB.z);
-    if (/^NBU_Batch_(HD|Leg)_/i.test(obj.name || "") && maxSpan > 80) return false;
-    return _vB.y >= 1.2 && maxSpan <= 220;
-  }
-
-  const addTrauma = (amount) => { trauma = clamp(trauma + (amount || 0), 0, 1); };
-  const punchFov = (deltaDeg) => { const d = deltaDeg || 0; fovOff = clamp(fovOff + d * 0.55, -10, 16); fovVel = clamp(fovVel + d * 12.5, -180, 220); };
-
-  function beginFrame(camera) {
-    if (!shakeApplied || !camera) return;
-    camera.position.x -= lastDx; camera.position.y -= lastDy; camera.position.z -= lastDz;
-    camera.rotation.x -= lastRx; camera.rotation.y -= lastRy; camera.rotation.z -= lastRz;
-    shakeApplied = false; lastDx = lastDy = lastDz = lastRx = lastRy = lastRz = 0;
-  }
-
-  function applyShake(camera, realDt) {
-    if (!camera) return;
-    const dt = clamp(realDt || 0.016, 0.0001, 0.05);
-    if (shakeApplied) beginFrame(camera);
-    trauma = Math.max(0, trauma - DECAY_RATE * dt); shakeT += dt;
-    if (trauma > 0.001) {
-      const sh = trauma * trauma, offX = smoothNoise(shakeT, 11.3) * MAX_POS * sh, offY = smoothNoise(shakeT, 27.7) * MAX_POS * sh;
-      lastRx = smoothNoise(shakeT, 43.1) * MAX_PITCH * sh; lastRy = smoothNoise(shakeT, 61.9) * MAX_YAW * sh; lastRz = smoothNoise(shakeT, 83.7) * MAX_ROLL * sh;
-      _vRight.set(1, 0, 0).applyQuaternion(camera.quaternion); _vUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
-      lastDx = _vRight.x * offX + _vUp.x * offY; lastDy = _vRight.y * offX + _vUp.y * offY; lastDz = _vRight.z * offX + _vUp.z * offY;
-      camera.position.x += lastDx; camera.position.y += lastDy; camera.position.z += lastDz;
-      camera.rotation.x += lastRx; camera.rotation.y += lastRy; camera.rotation.z += lastRz;
-      shakeApplied = true;
-    }
-    if (Math.abs(fovOff) > 0.003 || Math.abs(fovVel) > 0.003) {
-      fovVel += (324.0 * (0 - fovOff) - 25.92 * fovVel) * dt; fovOff += fovVel * dt;
-      if (Math.abs(fovOff) < 0.003 && Math.abs(fovVel) < 0.01) { fovOff = 0; fovVel = 0; }
-      const nextFov = window.NBUFPV?.isActive() ? window.NBUFPV.baseFov() + fovOff : clamp((window._nbuIsMobile ? 52 : 45) + fovOff, 38, 64);
-      if (Math.abs(camera.fov - nextFov) > 0.005) { camera.fov = nextFov; camera.updateProjectionMatrix(); }
-    }
-  }
-
-  function spawnTracer(start, end, dur = 0.12) {
-    if (!ensureReady() || !start || !end) return;
-    const sl = tracers.find((t) => !t.active) || tracers[0];
-    sl.active = true; sl.t = 0; sl.dur = Math.max(0.04, dur); sl.sx = start.x; sl.sy = start.y; sl.sz = start.z; sl.ex = end.x; sl.ey = end.y; sl.ez = end.z;
-  }
-  function flashMuzzle(pos, colorHex = 0xffcf70) {
-    if (!ensureReady() || !pos) return;
-    muzzleTimer = 0.065; muzzleSprite.position.set(pos.x, pos.y, pos.z); muzzleSprite.material.color.setHex(colorHex); muzzleSprite.scale.setScalar(1.0); muzzleSprite.visible = true;
-    if (muzzleLight) { muzzleLight.position.set(pos.x, pos.y, pos.z); muzzleLight.color.setHex(colorHex); muzzleLight.intensity = 6.5; muzzleLight.visible = true; }
-  }
-  function spawnRing(pos, maxR = 22, colorHex = 0xffd166, dur = 0.65) {
-    if (!ensureReady() || !pos) return;
-    let i = rings.findIndex((r) => !r.active); if (i < 0) i = 0;
-    const r = rings[i]; r.active = true; r.t = 0; r.dur = dur; r.maxR = maxR; r.x = pos.x; r.y = Math.max(groundY(pos.x, pos.z, 0.14) + 0.3, pos.y); r.z = pos.z;
-    ringInst.setColorAt(i, _col.setHex(colorHex)); if (ringInst.instanceColor) ringInst.instanceColor.needsUpdate = true;
-  }
-  function placeDecal(x, z, size) {
-    if (!ensureReady()) return;
-    const idx = decalCursor++ % MAX_DECALS; decals[idx].active = true;
-    decalInst.setMatrixAt(idx, _m4.compose(_p.set(x, groundY(x, z, 0.14) + 0.15, z), _q.setFromEuler(_eul.set(0, Math.random() * Math.PI * 2, 0)), _s.set(size, 1, size)));
-    decalInst.instanceMatrix.needsUpdate = true;
-  }
-  function placeMound(x, z, radius) {
-    if (!ensureReady()) return;
-    const idx = moundCursor++ % MAX_MOUNDS; mounds[idx].active = true;
-    moundInst.setMatrixAt(idx, _m4.compose(_p.set(x, groundY(x, z, 0.14) + radius * 0.18, z), _q.setFromEuler(_eul.set(0, Math.random() * Math.PI * 2, 0)), _s.set(radius, Math.max(0.85, radius * 0.28), radius * (0.85 + Math.random() * 0.3))));
-    moundInst.setColorAt(idx, linTmp(idx % 2 ? 0x9ca3af : 0xb45309));
-    moundInst.instanceMatrix.needsUpdate = true; if (moundInst.instanceColor) moundInst.instanceColor.needsUpdate = true;
-  }
-  function spawnSmoke(x, y, z, s0, s1, dur, dark) {
-    if (!ensureReady()) return;
-    let i = smokes.findIndex((s) => !s.active); if (i < 0) i = 0;
-    const s = smokes[i]; s.active = true; s.t = 0; s.dur = dur; s.s0 = s0; s.s1 = s1; s.x = x; s.y = y; s.z = z;
-    s.vx = (Math.random() - 0.5) * 2.4; s.vy = 2.2 + Math.random() * 3.4; s.vz = (Math.random() - 0.5) * 2.4;
-    smokeInst.setColorAt(i, _col.setHex(dark ? 0x1e293b : 0x94a3b8)); if (smokeInst.instanceColor) smokeInst.instanceColor.needsUpdate = true;
-  }
-  function spawnParticles(pos, count, cfg) {
-    if (!ensureReady() || !pos) return;
-    const gy = groundY(pos.x, pos.z, 0.14) + 0.18; let placed = 0;
-    for (let i = 0; i < MAX_BURSTS && placed < count; i++) {
-      const b = bursts[i]; if (b.active) continue;
-      const ang = Math.random() * Math.PI * 2, spd = cfg.spd0 + Math.random() * cfg.spd1;
-      b.active = true; b.t = 0; b.dur = cfg.dur0 + Math.random() * cfg.dur1; b.gy = gy;
-      b.x = pos.x + (Math.random() - 0.5) * (cfg.jitter || 0.8); b.y = pos.y + Math.random() * (cfg.jitterY || 0.6); b.z = pos.z + (Math.random() - 0.5) * (cfg.jitter || 0.8);
-      b.vx = Math.cos(ang) * spd; b.vy = cfg.up0 + Math.random() * cfg.up1; b.vz = Math.sin(ang) * spd;
-      b.rx = Math.random() * 6; b.ry = Math.random() * 6; b.avx = (Math.random() - 0.5) * 9; b.avy = (Math.random() - 0.5) * 9;
-      b.sc = cfg.sc0 + Math.random() * cfg.sc1; b.grav = cfg.grav || 20; b.bounce = cfg.bounce || 0.32;
-      burstInst.setColorAt(i, linTmp(cfg.colors[placed % cfg.colors.length])); placed++;
-    }
-    if (placed > 0 && burstInst.instanceColor) burstInst.instanceColor.needsUpdate = true;
-  }
-  function spawnSurfaceBurst(material, pos, normal, intensity = 1.0) {
-    const cfg = SURF_CFG[String(material || "concrete").toLowerCase()] || SURF_CFG.concrete, k = clamp(intensity, 0.4, 1.8);
-    spawnParticles(pos, Math.round(cfg.n * k), cfg);
-    if (cfg.ring) spawnRing(pos, cfg.ring[0] * k, cfg.ring[1], cfg.ring[2]);
-    if (cfg.smoke) spawnSmoke(pos.x, pos.y + 0.4, pos.z, 0.7, 2.8 * k, 1.0, false);
-  }
-  function tintClonedMat(target, rec, factor) {
-    const applyOne = (om, cm) => { if (om && cm && om.color && cm.color) cm.color.copy(om.color).multiplyScalar(factor); };
-    const cloneOne = (m) => (m && typeof m.clone === "function" ? m.clone() : m);
-    if (!rec.matEntries) {
-      rec.matEntries = [];
-      const addM = (mObj) => {
-        if (!mObj || !mObj.isMesh || !mObj.material) return;
-        const orig = mObj.material, cloned = Array.isArray(orig) ? orig.map(cloneOne) : cloneOne(orig);
-        mObj.material = cloned; rec.matEntries.push({ mObj, orig, cloned });
-      };
-      if (target.isMesh) addM(target); else target.traverse(addM);
-    }
-    for (let k = 0; k < rec.matEntries.length; k++) {
-      const e = rec.matEntries[k];
-      if (Array.isArray(e.orig) && Array.isArray(e.cloned)) { for (let i = 0; i < e.orig.length; i++) applyOne(e.orig[i], e.cloned[i]); }
-      else applyOne(e.orig, e.cloned);
-    }
-  }
-
-  function applyBuildingDamage(rawMesh, dmg, hitPos, scene) {
-    const mesh = resolveDestroyTarget(rawMesh);
-    if (!ensureReady(scene) || !mesh || !isDestroyableMesh(mesh)) return null;
-    let rec = damageMap.get(mesh);
-    if (!rec) {
-      _box.setFromObject(mesh); _box.getSize(_vA); _box.getCenter(_vB);
-      const maxHp = Math.round(clamp(Math.pow(Math.max(1, _vA.x * _vA.y * _vA.z), 0.42) * 24, 100, 560));
-      rec = { origPos: mesh.position.clone(), origRot: mesh.rotation.clone(), origVis: mesh.visible, matEntries: null, maxHp, hp: maxHp, stage: 0, boxH: _vA.y, boxW: Math.max(_vA.x, _vA.z), cx: _vB.x, cy: _vB.y, cz: _vB.z, tiltSign: Math.random() < 0.5 ? -1 : 1, smokeAcc: 0, debAcc: 0 };
-      damageMap.set(mesh, rec);
-    }
-    if (rec.stage >= 3) return rec;
-    const hpPos = hitPos || _p.set(rec.cx, rec.cy, rec.cz);
-    rec.hp = Math.max(0, rec.hp - Math.max(1, (dmg || 30) * cinemaDmgMul));
-    const ratio = rec.hp / rec.maxHp, nextStage = ratio <= 0 ? 3 : (ratio <= 0.25 ? 2 : (ratio <= 0.60 ? 1 : 0));
-
-    spawnSurfaceBurst("concrete", hpPos, null, 0.9); placeDecal(hpPos.x, hpPos.z, 3.5);
-    if (nextStage === 0) addTrauma(0.18);
-    if (nextStage >= 1 && rec.stage < 1) {
-      rec.stage = 1; tintClonedMat(mesh, rec, 0.76);
-      mesh.rotation.z = rec.origRot.z + rec.tiltSign * 0.025; mesh.updateMatrix(); mesh.updateMatrixWorld(true);
-      spawnParticles(hpPos, 6, { spd0: 4, spd1: 9, up0: 5, up1: 8, sc0: 0.7, sc1: 1.0, dur0: 2.2, dur1: 1.0, grav: 22, bounce: 0.32, colors: [0x9a3412, 0x94a3b8, 0x64748b] });
-      spawnSmoke(rec.cx, rec.cy + rec.boxH * 0.3, rec.cz, 1.2, 5.2, 2.2, false);
-      addTrauma(0.35); window.NBURageCore?.triggerHitstop?.(30, 0.04);
-      window.NBURageCore?.emit?.("destruction:stage", { stage: 1, mesh, pos: hpPos, hp: rec.hp, maxHp: rec.maxHp });
-    }
-    if (nextStage >= 2 && rec.stage < 2) {
-      rec.stage = 2; tintClonedMat(mesh, rec, 0.54);
-      mesh.position.y = rec.origPos.y - 0.45; mesh.rotation.z = rec.origRot.z + rec.tiltSign * 0.065; mesh.rotation.x = rec.origRot.x + rec.tiltSign * 0.022;
-      mesh.updateMatrix(); mesh.updateMatrixWorld(true);
-      if (burningList.indexOf(mesh) < 0) { if (burningList.length >= MAX_BURNING) burningList.shift(); burningList.push(mesh); }
-      addTrauma(0.55); window.NBURageCore?.triggerHitstop?.(42, 0.02);
-      window.NBURageCore?.emit?.("destruction:stage", { stage: 2, mesh, pos: hpPos, hp: rec.hp, maxHp: rec.maxHp });
-    }
-    if (nextStage === 3 && rec.stage < 3) {
-      rec.stage = 3; const bi = burningList.indexOf(mesh); if (bi >= 0) burningList.splice(bi, 1);
-      collapsingList.push({ mesh, rec, t: 0, dur: 1.05, startY: mesh.position.y, dropY: Math.min(18, Math.max(4, rec.boxH * 0.85)), tiltX: (Math.random() - 0.5) * 0.32, tiltZ: rec.tiltSign * (0.18 + Math.random() * 0.16) });
-      placeMound(rec.cx, rec.cz, clamp(rec.boxW * 0.42, 3.2, 11.5)); placeDecal(rec.cx, rec.cz, 12 + Math.random() * 4);
-      spawnRing(_vA.set(rec.cx, groundY(rec.cx, rec.cz, 0.14) + 0.35, rec.cz), 28, 0xffd166, 0.72);
-      spawnParticles(hpPos, 34, { spd0: 6, spd1: 15, up0: 7, up1: 14, sc0: 0.75, sc1: 1.45, dur0: 3.2, dur1: 1.5, grav: 22, bounce: 0.32, jitter: 3.2, jitterY: 2.0, colors: [0x9a3412, 0xb91c1c, 0x94a3b8, 0x64748b, 0xd6d3d1] });
-      for (let k = 0; k < 10; k++) spawnSmoke(rec.cx + (Math.random() - 0.5) * 5, rec.cy + Math.random() * 3, rec.cz + (Math.random() - 0.5) * 5, 1.6, 8.2, 2.5, true);
-      addTrauma(0.90); punchFov(-3.2); window.NBURageCore?.triggerHitstop?.(58, 0.0);
-      window.NBURageCore?.emit?.("destruction:stage", { stage: 3, mesh, pos: hpPos, xp: 45 });
-      window.NBURageCore?.emit?.("xp:gain", { amount: 45, reason: "destruction_collapse" });
-    }
-    return rec;
-  }
-
-  function applyBlastImpulse(pos, radius, force, weaponId) {
-    if (!pos || !(radius > 0) || !(force > 0)) return;
-    const soft = weaponId === "water_cannon" || force < 24;
-    const pushEntity = (target, ep, opts) => {
-      if (!target || !ep) return;
-      const dx = ep.x - pos.x, dz = ep.z - pos.z, d = Math.hypot(dx, dz); if (d >= radius) return;
-      const fall = 1 - clamp(d / radius, 0, 1), J = force * fall * fall; if (J < 3.5) return;
-      const inv = 1 / (d + 0.01);
-      if (!opts?.rosterNpc) { window.NBULocomotionIK?.applyStagger?.(target, dx * inv, dz * inv, J); return; }
-      const grp = target;
-      if (knockbacks.length < 44 && !knockbacks.some((k) => k.grp === grp)) {
-        const fly = !soft && (J >= 10 || opts?.tumble);
-        knockbacks.push({
-          grp, t: 0, dur: fly ? 1.55 : 0.55, vy: fly ? clamp(J * 0.34, 4.5, 11.5) : 0, yOff: 0,
-          vx: fly ? dx * inv * clamp(J * 0.16, 1.5, 6.2) : 0, vz: fly ? dz * inv * clamp(J * 0.16, 1.5, 6.2) : 0,
-          offX: 0, offZ: 0, spinX: fly ? (Math.random() < 0.5 ? 1 : -1) * 7.5 : 0, spinZ: fly ? (Math.random() < 0.5 ? 1 : -1) * 6.0 : 0,
-          tilt: clamp(J * 0.025, 0.14, 0.65), baseX: grp.position.x, baseY: 0, baseZ: grp.position.z, baseRx: 0, baseRz: 0
-        });
-        if (fly && opts?.rosterNpc) {
-          const rn = opts.rosterNpc;
-          window.NBUAudioFX?.playNaiLaugh?.({ charId: rn.id, strictLaugh: true, overlap: true, rate: 1.24 + Math.random() * 0.14, worldPos: ep, listenerPos: window._nbuPlayerPos });
-          window.NBUNaiFamilyRoster?.showPanicBubble?.(rn, PANIC_LINES[Math.floor(Math.random() * PANIC_LINES.length)]);
-          window.NBURageCore?.emit?.("nai:launched", { id: rn.id, name: rn.name, pos: ep });
-        }
-      }
-    };
-    if (Array.isArray(window._nbuNpcMeshes)) window._nbuNpcMeshes.forEach((m) => { if (m && m.visible) pushEntity(m, m.position); });
-    const rosterNpcs = window.NBUNaiFamilyRoster?.getAllNPCs?.();
-    if (Array.isArray(rosterNpcs)) rosterNpcs.forEach((rn) => { if (rn && rn.mesh && rn.mesh.visible) pushEntity(rn.pivot || rn.mesh, rn.mesh.position, { tumble: true, rosterNpc: rn }); });
-    const studs = window.NBUCampusLife && typeof window.NBUCampusLife.getStudents === "function" ? window.NBUCampusLife.getStudents() : null;
-    if (Array.isArray(studs)) studs.forEach((st) => { if (st && st.holder && st.holder.visible) pushEntity(st, st.holder.position); });
-    if (Array.isArray(window._nbuDriveCars)) {
-      for (let i = 0; i < window._nbuDriveCars.length; i++) {
-        const v = window._nbuDriveCars[i]; if (!v || !v.holder || !v.holder.visible) continue;
-        const hp = v.holder.position, d = Math.hypot(hp.x - pos.x, hp.z - pos.z); if (d >= radius) continue;
-        const fall = 1 - clamp(d / radius, 0, 1), J = force * fall * fall; if (J < 3) continue;
-        const isBike = v.type === "bike" || v.type === "scooter", maxA = isBike ? 0.45 : 0.14, cur = rockingVehs.find((r) => r.holder === v.holder);
-        if (cur) { cur.vr += clamp(J * 0.08, 0.6, 4.5); cur.vp += clamp(J * 0.05, 0.3, 2.5); }
-        else rockingVehs.push({ holder: v.holder, isBike, roll: 0, pitch: 0, vr: (Math.random() < 0.5 ? -1 : 1) * clamp(J * 0.12, 0.8, 5.0), vp: clamp(J * 0.06, 0.4, 2.6), maxA, baseRx: v.holder.rotation.x, baseRz: v.holder.rotation.z });
-      }
-    }
-  }
-
-  function onHit(payload) {
-    if (!payload || !ensureReady(payload.scene)) return;
-    const pos = payload.pos || null, mat = payload.material || payload.surface || classifySurface(payload.hitObj);
-    const inten = payload.intensity ?? 1.0, force = payload.force ?? payload.impulse ?? 0;
-    if (payload.hitstopMs > 0) window.NBURageCore?.triggerHitstop?.(payload.hitstopMs, payload.minScale ?? 0.04);
-    if (payload.trauma) addTrauma(payload.trauma);
-    const fovP = payload.fovPunch ?? payload.fovKick;
-    if (fovP) punchFov(fovP);
-    if (pos) spawnSurfaceBurst(mat, pos, payload.normal, inten);
-    if (pos && payload.radius > 0 && force > 0) applyBlastImpulse(pos, payload.radius, force, payload.weaponId);
-    window.NBUAudioFX?.playImpact?.(mat, inten, pos, payload.listenerPos || window._nbuCamPos || window._nbuPlayerPos || null, payload.velRel || 0);
-    if (payload.hitObj && payload.damage > 0 && payload.applyStructureDamage !== false) applyBuildingDamage(payload.hitObj, payload.damage, pos, payload.scene);
-  }
-
-  function update(simDt, realDt, camera, scene) {
-    if (!ensureReady(scene)) return;
-    const dt = clamp(simDt ?? realDt ?? 0.016, 0, 0.05), rDt = clamp(realDt ?? simDt ?? 0.016, 0, 0.05);
-    if (muzzleTimer > 0) {
-      muzzleTimer -= rDt;
-      if (muzzleTimer <= 0) { muzzleSprite.visible = false; if (muzzleLight) { muzzleLight.intensity = 0; muzzleLight.visible = false; } }
-      else { muzzleSprite.scale.setScalar(0.8 + Math.random() * 0.55); if (muzzleLight) muzzleLight.intensity = 6.5 * (muzzleTimer / 0.065); }
-    }
-    let trDirty = false, bDirty = false, sDirty = false, rDirty = false;
-    for (let i = 0; i < MAX_TRACERS; i++) {
-      const tr = tracers[i]; if (!tr.active) continue;
-      trDirty = true; tr.t += dt / tr.dur; const o = i * 6;
-      if (tr.t >= 1) { tr.active = false; tracerPosArr.fill(0, o, o + 6); }
-      else { const u = tr.t; tracerPosArr[o] = tr.sx + (tr.ex - tr.sx) * u; tracerPosArr[o + 1] = tr.sy + (tr.ey - tr.sy) * u; tracerPosArr[o + 2] = tr.sz + (tr.ez - tr.sz) * u; tracerPosArr[o + 3] = tr.ex; tracerPosArr[o + 4] = tr.ey; tracerPosArr[o + 5] = tr.ez; }
-    }
-    if (trDirty) tracerGeo.attributes.position.needsUpdate = true;
-    for (let i = 0; i < MAX_BURSTS; i++) {
-      const b = bursts[i]; if (!b.active) continue;
-      bDirty = true; b.t += dt / b.dur;
-      if (b.t >= 1) { b.active = false; burstInst.setMatrixAt(i, _m4.makeScale(0, 0, 0)); continue; }
-      b.vy -= b.grav * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
-      if (b.y < b.gy) { b.y = b.gy; b.vy = Math.abs(b.vy) * b.bounce; b.vx *= 0.68; b.vz *= 0.68; }
-      b.rx += b.avx * dt; b.ry += b.avy * dt;
-      burstInst.setMatrixAt(i, _m4.compose(_p.set(b.x, b.y, b.z), _q.setFromEuler(_eul.set(b.rx, b.ry, 0)), _s.setScalar(b.sc * (b.t > 0.72 ? (1 - b.t) / 0.28 : 1))));
-    }
-    if (bDirty) burstInst.instanceMatrix.needsUpdate = true;
-    for (let i = 0; i < MAX_SMOKE; i++) {
-      const s = smokes[i]; if (!s.active) continue;
-      sDirty = true; s.t += dt / s.dur;
-      if (s.t >= 1) { s.active = false; smokeInst.setMatrixAt(i, _m4.makeScale(0, 0, 0)); continue; }
-      s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
-      smokeInst.setMatrixAt(i, _m4.compose(_p.set(s.x, s.y, s.z), _q.identity(), _s.setScalar(Math.max(0.01, (s.s0 + (s.s1 - s.s0) * s.t) * (s.t > 0.7 ? (1 - s.t) / 0.3 : 1)))));
-    }
-    if (sDirty) smokeInst.instanceMatrix.needsUpdate = true;
-    for (let i = 0; i < MAX_RINGS; i++) {
-      const r = rings[i]; if (!r.active) continue;
-      rDirty = true; r.t += dt / r.dur;
-      if (r.t >= 1) { r.active = false; ringInst.setMatrixAt(i, _m4.makeScale(0, 0, 0)); continue; }
-      const sc = 1 + (1 - Math.pow(1 - r.t, 2)) * r.maxR;
-      ringInst.setMatrixAt(i, _m4.compose(_p.set(r.x, r.y, r.z), _q.identity(), _s.set(sc, 1, sc)));
-    }
-    if (rDirty) ringInst.instanceMatrix.needsUpdate = true;
-
-    for (let i = 0; i < burningList.length; i++) {
-      const rec = damageMap.get(burningList[i]); if (!rec || rec.stage !== 2) continue;
-      if ((rec.smokeAcc += dt) >= 0.4) { rec.smokeAcc = 0; spawnSmoke(rec.cx + (Math.random() - 0.5) * 3, rec.cy + rec.boxH * 0.25, rec.cz + (Math.random() - 0.5) * 3, 1.3, 6.4, 2.3, true); }
-      if ((rec.debAcc += dt) >= 0.83) { rec.debAcc = 0; spawnParticles(_vA.set(rec.cx + (Math.random() - 0.5) * 3, rec.cy + rec.boxH * 0.35, rec.cz + (Math.random() - 0.5) * 3), 2, { spd0: 1, spd1: 3, up0: 0, up1: 2, sc0: 0.45, sc1: 0.55, dur0: 1.8, dur1: 0.6, grav: 20, bounce: 0.25, colors: [0x64748b, 0x9a3412] }); }
-    }
-    for (let i = collapsingList.length - 1; i >= 0; i--) {
-      const c = collapsingList[i]; c.t += dt / c.dur;
-      c.mesh.position.y = c.startY - Math.min(1, c.t * c.t) * c.dropY;
-      c.mesh.rotation.x += c.tiltX * dt; c.mesh.rotation.z += c.tiltZ * dt;
-      c.mesh.updateMatrix(); c.mesh.updateMatrixWorld(true);
-      if (c.t >= 1) { c.mesh.visible = false; collapsingList.splice(i, 1); }
-    }
-    for (let i = rockingVehs.length - 1; i >= 0; i--) {
-      const rv = rockingVehs[i], k = rv.isBike ? 10.0 : 28.0, damp = rv.isBike ? 2.4 : 4.8;
-      rv.vr += (-k * rv.roll - damp * rv.vr) * dt; rv.roll = clamp(rv.roll + rv.vr * dt, -rv.maxA, rv.maxA);
-      rv.vp += (-k * rv.pitch - damp * rv.vp) * dt; rv.pitch = clamp(rv.pitch + rv.vp * dt, -rv.maxA, rv.maxA);
-      rv.holder.rotation.z = rv.baseRz + rv.roll; rv.holder.rotation.x = rv.baseRx + rv.pitch;
-      if (Math.abs(rv.roll) < 0.003 && Math.abs(rv.vr) < 0.02 && Math.abs(rv.pitch) < 0.003 && Math.abs(rv.vp) < 0.02) { rv.holder.rotation.z = rv.baseRz; rv.holder.rotation.x = rv.baseRx; rockingVehs.splice(i, 1); }
-    }
-    for (let i = knockbacks.length - 1; i >= 0; i--) {
-      const kb = knockbacks[i]; kb.t += dt / kb.dur;
-      if (kb.t >= 1) { kb.grp.position.set(kb.baseX, kb.baseY, kb.baseZ); kb.grp.rotation.x = kb.baseRx; kb.grp.rotation.z = kb.baseRz; knockbacks.splice(i, 1); continue; }
-      const back = kb.t > 0.72 ? (1 - kb.t) / 0.28 : 1;
-      if (kb.vy !== 0 || kb.yOff > 0) {
-        kb.vy -= 22 * dt; kb.yOff += kb.vy * dt;
-        if (kb.yOff < 0) { kb.yOff = 0; kb.vy = Math.abs(kb.vy) > 1.2 ? Math.abs(kb.vy) * 0.28 : 0; }
-      }
-      kb.offX = (kb.offX + kb.vx * dt) * Math.pow(0.25, dt); kb.offZ = (kb.offZ + kb.vz * dt) * Math.pow(0.25, dt);
-      kb.grp.position.set(kb.baseX + kb.offX * back, kb.baseY + kb.yOff * back, kb.baseZ + kb.offZ * back);
-      if (kb.spinX) { kb.grp.rotation.x = kb.baseRx + kb.t * kb.spinX * back; kb.grp.rotation.z = kb.baseRz + kb.t * kb.spinZ * back; }
-      else kb.grp.rotation.x = kb.baseRx + Math.sin(kb.t * Math.PI) * kb.tilt;
-    }
-  }
-
-  function resetAll() {
-    collapsingList.length = 0; burningList.length = 0;
-    rockingVehs.forEach((rv) => { rv.holder.rotation.z = rv.baseRz; rv.holder.rotation.x = rv.baseRx; }); rockingVehs.length = 0;
-    knockbacks.forEach((kb) => { kb.grp.position.set(kb.baseX, kb.baseY, kb.baseZ); kb.grp.rotation.x = kb.baseRx; kb.grp.rotation.z = kb.baseRz; }); knockbacks.length = 0;
-    damageMap.forEach((rec, mesh) => {
-      mesh.position.copy(rec.origPos); mesh.rotation.copy(rec.origRot); mesh.visible = rec.origVis;
-      if (rec.matEntries) {
-        rec.matEntries.forEach((e) => {
-          e.mObj.material = e.orig;
-          if (Array.isArray(e.cloned)) e.cloned.forEach((m, i) => m && m !== e.orig?.[i] && m.dispose && m.dispose());
-          else if (e.cloned && e.cloned !== e.orig && e.cloned.dispose) e.cloned.dispose();
-        });
-      }
-      mesh.updateMatrix(); mesh.updateMatrixWorld(true);
-    });
-    damageMap.clear();
-    if (window._nbuCamera) { beginFrame(window._nbuCamera); window._nbuCamera.fov = window._nbuIsMobile ? 52 : 45; window._nbuCamera.updateProjectionMatrix(); }
-    trauma = 0; fovOff = 0; fovVel = 0; muzzleTimer = 0; decalCursor = 0; moundCursor = 0;
-    if (initialized) {
-      muzzleSprite.visible = false; if (muzzleLight) { muzzleLight.intensity = 0; muzzleLight.visible = false; }
-      [tracers, bursts, smokes, rings, decals, mounds].forEach((arr) => arr.forEach((x) => { x.active = false; }));
-      tracerPosArr.fill(0); tracerGeo.attributes.position.needsUpdate = true;
-      zeroInst(burstInst, MAX_BURSTS, 0x94a3b8); zeroInst(smokeInst, MAX_SMOKE, 0x475569);
-      zeroInst(ringInst, MAX_RINGS, 0xffd166); zeroInst(decalInst, MAX_DECALS, 0xffffff); zeroInst(moundInst, MAX_MOUNDS, 0x9ca3af);
-    }
-  }
-
-  window.NBUCombatFeel = {
-    init, beginFrame, applyShake, endFrame: beginFrame, update,
-    addTrauma, punchFov, onHit, applyBlastImpulse, applyBuildingDamage,
-    spawnTracer, spawnSurfaceBurst, spawnRing, flashMuzzle,
-    classifySurface, isDestroyableMesh, getDamageState: (m) => damageMap.get(resolveDestroyTarget(m)) || null, setCinemaDamageMul: (mul) => { cinemaDmgMul = clamp(Number(mul) || 1, 0.5, 6); }, resetAll
-  };
-})();
-;
 /* === nbu_external_assets.js === */
 /**
  * 宁波大学 3D 校园 · 外部高精度 3D 资产与共享核心引擎（_nbuAssetKit + InstancedMesh 批处理 + 零 GC 空间索引）
@@ -3164,8 +2860,8 @@
   }
   const gltfLoader = new THREE.GLTFLoader(), texLoader = new THREE.TextureLoader();
   if (window.MeshoptDecoder && gltfLoader.setMeshoptDecoder) gltfLoader.setMeshoptDecoder(window.MeshoptDecoder);
-  const CACHE = {}, PENDING = {}, ASSET_BOUNDS = {}, ownedTex = [], ownedGeo = [], ownedMat = [];
-  const tTex = (t) => (ownedTex.push(t), t), tGeo = (g) => (ownedGeo.push(g), g), tMat = (m) => (ownedMat.push(m), m);
+  const CACHE = {}, PENDING = {}, ASSET_BOUNDS = {}, ownedTex = [], ownedGeo = [], ownedMat = [], tagShared = (x) => { if (x) { x.userData = x.userData || {}; x.userData._sharedGpu = true; } return x; };
+  const tTex = (t) => (ownedTex.push(tagShared(t)), t), tGeo = (g) => (ownedGeo.push(tagShared(g)), g), tMat = (m) => (ownedMat.push(tagShared(m)), m);
   const srgb = (hex) => new THREE.Color(hex).convertSRGBToLinear();
   const _aniso = window._nbuIsMobile ? 4 : 8, loadPbr = (u, isS, rx, ry) => { const t = tTex(texLoader.load(u)); if (isS) t.encoding = THREE.sRGBEncoding; if (rx) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry || rx); } t.anisotropy = _aniso; return t; };
   const makeCanvasTex = (w, h, fn, rx = 1, ry = 1) => { const c = document.createElement("canvas"); c.width = w; c.height = h; fn(c.getContext("2d"), w, h); const t = tTex(new THREE.CanvasTexture(c)); t.encoding = THREE.sRGBEncoding; t.anisotropy = _aniso; if (rx > 1 || ry > 1) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); } return t; };
@@ -3270,9 +2966,9 @@
     rawScene.updateMatrixWorld(true); const bb = new THREE.Box3(), piv = new THREE.Group();
     rawScene.traverse((o) => { if (o.isMesh && o.visible) bb.expandByObject(o); });
     if (!bb.isEmpty()) { const ctr = new THREE.Vector3(), sz = new THREE.Vector3(); bb.getCenter(ctr); bb.getSize(sz); rawScene.position.set(-ctr.x, -bb.min.y, -ctr.z); ASSET_BOUNDS[fn] = { w: sz.x, h: sz.y, d: sz.z }; piv.userData.size = sz; }
-    piv.add(rawScene); return fn === "student_real.glb" ? buildCompactStudentProto(piv) : mergeRootByMaterial(piv);
+    piv.add(rawScene); const res = fn === "student_real.glb" ? buildCompactStudentProto(piv) : mergeRootByMaterial(piv); res.traverse((o) => { if (!o.isMesh) return; tagShared(o.geometry); (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (!m) return; tagShared(m); ["map", "normalMap", "roughnessMap", "metalnessMap", "emissiveMap", "aoMap", "alphaMap", "bumpMap"].forEach((s) => tagShared(m[s])); }); }); return res;
   }
-  function loadGLBRaw(path, timeoutMs = 180000) {
+  function loadGLBRaw(path, timeoutMs = 25000) {
     if (CACHE[path]) return Promise.resolve(CACHE[path]); if (PENDING[path]) return PENDING[path];
     const base = path.slice(0, path.lastIndexOf("/") + 1);
     const attempt = (left) => new Promise((res, rej) => {
@@ -3406,7 +3102,7 @@
     for (let i = 0; i < hits.length; i++) { const y = hits[i].point.y; if (Number.isFinite(y) && y <= maxY && y > best) best = y; }
     return best > -10 ? best : fallbackY;
   }
-  window.placeExternalGLB = (parent, path, x, y, z, ry = 0, scale = 1.0, onPlaced = null) => (/(tree_|palm)/i.test(path) && !isCleanLawnForTree(x, z)) ? Promise.resolve(null) : loadGLB(path).then((clone) => { if (!clone) return null; clone.position.set(x, y, z); clone.rotation.set(0, ry, 0); clone.scale.setScalar(scale); parent.add(clone); if (onPlaced) onPlaced(clone); return clone; });
+  window.placeExternalGLB = (parent, path, x, y, z, ry = 0, scale = 1.0, onPlaced = null) => (/(tree_|palm)/i.test(path) && !isCleanLawnForTree(x, z)) ? Promise.resolve(null) : loadGLB(path).then((clone) => { if (!clone || !parent || parent.userData?._disposed) return null; clone.position.set(x, y, z); clone.rotation.set(0, ry, 0); clone.scale.setScalar(scale); parent.add(clone); if (onPlaced) onPlaced(clone); return clone; });
 
   const mkGr = (hex, r, nSc, env) => tMat(new THREE.MeshStandardMaterial(Object.assign({ color: srgb(hex), roughness: r, metalness: 0.02, envMapIntensity: env }, nSc ? { normalScale: new THREE.Vector2(nSc, nSc) } : {})));
   const MAT_G_WALL = mkGr(0xc4b9a8, 0.86, 0.82, 0.14), MAT_G_CAP = mkGr(0xd4cab8, 0.82, 0.74, 0.16), MAT_G_PLINTH = mkGr(0x635d54, 0.94, 0.45, 0.08), MAT_SOIL = tMat(new THREE.MeshStandardMaterial({ color: srgb(0x231b14), roughness: 0.98, metalness: 0, envMapIntensity: 0.05 }));
@@ -3653,935 +3349,998 @@
   };
 })();
 ;
-/* === nbu_gta6_vehicles.js === */
-// 宁波大学 3D 校园 · 载具与驾驶体验
-(function () {
-  let activeVeh = null, nearVeh = null, vehYaw = 0, vehSpd = 0, latVel = 0, driftAng = 0, camYaw = 0, nitroOn = false;
-  let fleetSpawned = false, wheelSpin = 0, fxReady = false, smokeAcc = 0, driftEmitCd = 0, ramCd = 0, hornCd = 0;
-  let fxRoot = null, flameL = null, flameR = null, nextVehColId = 1, lastSteerIn = 0;
-  const smokePool = [], rackBikePool = [], colIdOf = (v) => v.colId || (v.colId = "veh_r_" + (nextVehColId++));
-  const _camPos = new THREE.Vector3(), _lookTgt = new THREE.Vector3();
-  const BIKE_SPOTS = [
-    [-25, 110, 0.35, 0xfacc15], [25, 22, -Math.PI * 0.5, 0x38bdf8], [27, 22, Math.PI * 0.5, 0xfacc15],
-    [-258, -142, 0.2, 0x38bdf8], [-310, -614, 0.0, 0xfacc15], [-713, -359, 0.0, 0x38bdf8]
-  ];
-  const SCOOTER_SPOTS = [
-    [24, 110, 0.15, 0x38bdf8], [-23, 14, -0.2, 0xf43f5e],
-    [586, -198, 1.57, 0x22c55e], [588, -158, -1.57, 0xfacc15],
-    [-714, -355, 1.57, 0x38bdf8], [-942.0, -722.0, 0.0, 0xa855f7], [-628.0, -230.0, 0.2, 0xf97316],
-    [91, -547, -0.4, 0x22c55e], [-216.0, -796.0, Math.PI, 0x38bdf8], [348.0, -782.0, Math.PI, 0xfacc15]
-  ];
-  const DEFAULT_RACKS = [
-    [8.5, 23, Math.PI * 0.5], [17.1, 23, Math.PI * 0.5], [-259.5, -798.5, Math.PI * 0.5], [-180.5, -798.5, Math.PI * 0.5],
-    [-284, -154, 0], [-366, -131, 0], [-346, -591, 0], [-314, -350, 0], [-86.8, -427.5, 0], [-702, -374, 0]
-  ];
-  const HORN_LINES = ["滴什么滴！早八迟到了！", "礼让行人啊喂！", "宁大藤原拓海来了？！", "让开让开小电驴飙过来了！"];
-  function buildBikeMesh(frameColor) {
-    const g = new THREE.Group();
-    const mFrame = paint(frameColor);
-    const mDark = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.45 });
-    const mTire = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.88, metalness: 0.05 });
-    const mChrome = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.22, metalness: 0.85 });
-    const mkWheel = (x) => {
-      const wg = new THREE.Group(); wg.position.set(x, 0.34, 0);
-      wg.add(new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.038, 8, 20), mTire), new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.015, 6, 18), mChrome));
-      for (let k = 0; k < 4; k++) { const sp = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.54, 4), mChrome); sp.rotation.z = k * Math.PI * 0.25; wg.add(sp); }
-      return wg;
-    };
-    const wRear = mkWheel(-0.56), wFront = mkWheel(0.56); g.add(wRear);
-    const forkGrp = new THREE.Group(); forkGrp.position.set(0.46, 0.68, 0); g.add(forkGrp);
-    wFront.position.set(0.10, -0.34, 0); forkGrp.add(wFront);
-    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.62, 8), mFrame); stem.position.set(0.04, 0.02, 0); stem.rotation.z = 0.24; forkGrp.add(stem);
-    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.58, 8), mDark); bar.rotation.x = Math.PI * 0.5; bar.position.set(-0.04, 0.30, 0); forkGrp.add(bar);
-    const basket = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.30), mDark); basket.position.set(0.16, 0.16, 0); forkGrp.add(basket);
-    const tubeTop = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.72, 8), mFrame); tubeTop.rotation.z = Math.PI * 0.5 - 0.14; tubeTop.position.set(0.06, 0.74, 0); g.add(tubeTop);
-    const tubeDown = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.76, 8), mFrame); tubeDown.rotation.z = 0.76; tubeDown.position.set(0.16, 0.56, 0); g.add(tubeDown);
-    const seatPost = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.58, 8), mFrame); seatPost.rotation.z = 0.22; seatPost.position.set(-0.24, 0.62, 0); g.add(seatPost);
-    const stay = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.58, 8), mFrame); stay.rotation.z = -0.68; stay.position.set(-0.42, 0.56, 0); g.add(stay);
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.06, 0.15), mDark); seat.position.set(-0.30, 0.90, 0); g.add(seat);
-    shadow(g);
-    const fender = new THREE.TorusGeometry(.391,.019,6,20,2.5);
-    part(g,mFrame,-.56,.34,0,fender).rotation.z = part(forkGrp,mFrame,.1,-.34,0,fender).rotation.z = .32;
-    part(forkGrp, new THREE.MeshStandardMaterial({ emissive: 0xfff5cb, emissiveIntensity: 2 }), .29,.16,0,.034,.052,.09);
-    part(g, new THREE.MeshStandardMaterial({ color: 0xb81014, emissive: 0x830306 }), -.43,.87,0,.03,.055,.11);
-    const crank = g.userData.crank = part(g, mChrome, -.18,.34,.045, new THREE.TorusGeometry(.095,.012,6,24));
-    part(crank, mDark, 0,0,-.045,.024,.25,.025);
-    for (const side of [-1,1]) part(crank, mDark, 0,.12*side,.075*side-.045,.09,.025,.15);
-    g.userData.wRear = wRear; g.userData.wFront = wFront; g.userData.forkGrp = forkGrp;
-    return g;
-  }
-  const paint = color => new THREE.MeshPhysicalMaterial({ color, clearcoat: 1, clearcoatRoughness: 0.06, metalness: 0.55, roughness: 0.16, envMapIntensity: 1.45 });
-  function part(parent, mat, x, y, z, w, h, d) {
-    const mesh = new THREE.Mesh(w.isBufferGeometry ? w : new THREE.BoxGeometry(w, h, d), mat);
-    mesh.position.set(x, y, z); parent.add(mesh); return mesh;
-  }
-  function shadow(g) {
-    const geo = new THREE.CircleGeometry(1, 32), colors = [0,0,0,0.48];
-    for (let i = 0; i <= 32; i++) colors.push(0,0,0,0);
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 4));
-    const disk = part(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }), 0, .018, 0, geo);
-    disk.scale.set(1.16, .42, 1); disk.rotation.x = -Math.PI / 2; g.userData.shadow = disk;
-  }
-  function lights(g, stop) {
-    g.userData.stop = stop;
-    g.userData.tails?.forEach(m => { m.emissiveIntensity = stop ? 12 : .65; });
-  }
-  function finish(g, root, color) {
-    const tails = g.userData.tails = [], copies = new Map();
-    root.traverse(o => {
-      const src = o.material, n = (src?.name || o.name || "").toLowerCase();
-      if (!o.isMesh || !src?.isMeshStandardMaterial || (color == null && /projector_glass|headlight/.test(n)) || !/body|paint|glass_gray|chrome|alloy|steel|carbon|taillight|lcd_dash|headlight|projector_glass/.test(n)) return;
-      if (copies.has(src)) { o.material = copies.get(src); return; }
-      const body = /body|paint/.test(n), m = body ? paint(color ?? src.color) : src.clone();
-      m.name = src.name || o.name; m.userData._owned = true; copies.set(src, m); o.material = m;
-      if (body) { m.map = src.map; m.normalMap = src.normalMap; o.castShadow = true; }
-      else if (/glass_gray/.test(n)) m.setValues({ color: 0x122137, transparent: true, opacity: .38, depthWrite: false, roughness: .07, metalness: .28, envMapIntensity: 1.8 });
-      else if (/chrome|alloy|steel/.test(n)) m.setValues({ color: 0xe2ebf5, metalness: .93, roughness: .13, envMapIntensity: 1.65 });
-      else if (/carbon/.test(n)) m.setValues({ color: 0x202531, roughness: .32, metalness: .36 });
-      else if (/taillight/.test(n)) { m.emissive.setHex(0xff0802); tails.push(m); }
-      else if (/lcd_dash/.test(n)) { m.emissive.setHex(0x00dcff); m.emissiveIntensity = 2; }
-      else { m.emissive.setHex(0xfff4de); m.emissiveIntensity = 1.4; }
-    });
-    lights(g, !!g.userData.stop);
-  }
-  const vehGlbCache = new Map();
-  function motorMesh(small, color) {
-    const g = new THREE.Group(), url = "assets/external_3d/packed/" + (small ? "scooter" : "car_sport") + "_real.glb";
-    const fb = part(g, paint(color), 0, small ? .25 : .56, 0, ...(small ? [.86,.1,.38] : [4.1,.62,1.88]));
-    if (small) shadow(g);
-    if (!THREE.GLTFLoader || !/^https?:/.test(window.location?.protocol)) return g;
-    if (!vehGlbCache.has(url)) vehGlbCache.set(url, new Promise(resolve => {
-      const loader = new THREE.GLTFLoader();
-      if (window.MeshoptDecoder) loader.setMeshoptDecoder(window.MeshoptDecoder);
-      loader.load(url, gltf => resolve(gltf.scene), undefined, () => resolve(null));
-    }));
-    vehGlbCache.get(url).then(tpl => {
-      if (!tpl || !g.parent) return;
-      const model = tpl.clone(true);
-      if (!small) {
-        const box = new THREE.Box3().setFromObject(model), center = box.getCenter(new THREE.Vector3());
-        model.position.set(-center.x, -box.min.y, -center.z);
-        const pivot = new THREE.Group(); pivot.add(model); pivot.scale.setScalar(.95); pivot.rotation.y = -Math.PI / 2; g.add(pivot);
-      } else {
-        g.add(model);
-        for (const [key, name] of [["wRear","Wheel_Rear"],["wFront","Wheel_Front"],["forkGrp","Fork_Group"]]) g.userData[key] = model.getObjectByName(name);
-      }
-      finish(g, model, color); g.remove(fb); fb.geometry.dispose(); fb.material.dispose(); g.userData.hdReady = true;
-    });
-    return g;
-  }
-  const buildGoldCarMesh = () => motorMesh(false, 0xfbbf24);
-  const buildScooterMesh = (color, gold) => motorMesh(true, gold ? 0xfbbf24 : color);
-  let cockpit, steering, dial, lastSpeed, hiddenBody;
-  function restoreBody() { if (hiddenBody) { hiddenBody.visible = true; hiddenBody = null; } }
-  function updateCockpit(holder, steer, dt) {
-    if (!cockpit) {
-      cockpit = new THREE.Group(); steering = new THREE.Group(); cockpit.add(steering);
-      const trim = new THREE.MeshStandardMaterial({ color: 0x171e2a, roughness: .62 }), alloy = new THREE.MeshStandardMaterial({ color: 0xaab8ca, metalness: .66 });
-      const glow = color => new THREE.MeshBasicMaterial({ color });
-      part(cockpit, trim, .72,.87,0,.32,.24,1.64);
-      part(cockpit, alloy, .55,.97,0,.015,.009,1.58);
-      const hood = part(cockpit, trim, .66,1.048,-.36, new THREE.CylinderGeometry(.184,.19,.18,32,1,true,-Math.PI/2,Math.PI));
-      hood.rotation.set(-Math.PI/2,0,Math.PI/2); hood.scale.z = .51; hood.material.side = THREE.DoubleSide;
-      part(cockpit, trim, .621,1.037,-.36,.093,.17,.31);
-      const canvas = document.createElement("canvas"); canvas.width = 256; canvas.height = 96;
-      dial = new THREE.CanvasTexture(canvas); dial.encoding = THREE.sRGBEncoding;
-      part(cockpit, new THREE.MeshBasicMaterial({ map: dial }), .572,1.071,-.36,new THREE.PlaneGeometry(.275,.103)).rotation.y = -Math.PI/2;
-      part(cockpit, glow(0x092839), .543,1.015,-.012,.02,.136,.22);
-      for (let i = -2; i <= 2; i++) part(cockpit, glow(0x205264), .531,1.015,i*.04,.002,.125,.004).rotation.x = .26;
-      const route = glow(0x39e3ff);
-      part(cockpit, route, .527,.994,-.042,.005,.075,.008);
-      part(cockpit, route, .527,1.03,.002,.005,.008,.096);
-      part(cockpit, trim, .57,1.386,-.07,.044,.091,.255);
-      part(cockpit, alloy, .546,1.386,-.07,.006,.075,.235);
-      steering.position.set(.489,.858,-.36);
-      const rim = part(steering, trim, 0,0,0,new THREE.TorusGeometry(.155,.015,10,48,Math.PI+2));
-      rim.rotation.set(0, Math.PI/2, -1);
-      part(steering, trim, 0,-.13,0,.031,.029,.174);
-      part(steering, alloy, 0,0,0,.022,.025,.29);
-      part(steering, trim, -.014,0,0,.047,.084,.1);
-      part(steering, glow(0xff2820), 0,.155,0,.033,.032,.018);
-      for (const side of [-1,1]) {
-        part(steering, alloy, .036,.035,side*.106,.014,.093,.024);
-        part(cockpit, trim, .68,1.18,side*.755,.065,.62,.052).rotation.z = .47;
-      }
-    }
-    const speed = Math.round(Math.abs(vehSpd)*3.6);
-    if (speed !== lastSpeed) {
-      const ctx = dial.image.getContext("2d"); lastSpeed = speed;
-      ctx.fillStyle = "#041425"; ctx.fillRect(0,0,256,96); ctx.fillStyle = "#57efff";
-      ctx.font = "bold 74px monospace"; ctx.textAlign = "right"; ctx.fillText(speed,166,76);
-      ctx.font = "20px monospace"; ctx.fillText("km/h",232,72); dial.needsUpdate = true;
-    }
-    if (hiddenBody?.parent !== holder) hiddenBody = holder.children.find(o => o.visible && o !== cockpit && (o.isGroup || o.material?.isMeshPhysicalMaterial));
-    if (hiddenBody) hiddenBody.visible = false;
-    if (cockpit.parent !== holder) holder.add(cockpit);
-    cockpit.visible = true; steering.rotation.x += (steer*.95 - steering.rotation.x) * (1 - Math.exp(-9*dt));
-  }
-  function ensureFX(scene) {
-    if (fxReady || !scene) return;
-    fxReady = true; fxRoot = new THREE.Group(); fxRoot.name = "NBU_Vehicle_FX"; scene.add(fxRoot);
-    const sGeo = new THREE.DodecahedronGeometry(0.24, 0);
-    for (let i = 0; i < 36; i++) {
-      const m = new THREE.Mesh(sGeo, new THREE.MeshBasicMaterial({ color: 0xf1f5f9, transparent: true, opacity: 0.52, depthWrite: false }));
-      m.visible = false; fxRoot.add(m); smokePool.push({ m, active: false, t: 0, dur: 0.7, vx: 0, vy: 1.2, vz: 0 });
-    }
-    const fGeo = new THREE.ConeGeometry(0.18, 0.95, 8); fGeo.rotateZ(Math.PI * 0.5);
-    const fMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false });
-    flameL = new THREE.Mesh(fGeo, fMat); flameR = new THREE.Mesh(fGeo, fMat);
-    flameL.visible = flameR.visible = false; fxRoot.add(flameL, flameR);
-  }
-  function spawnTireSmoke(x, y, z, col = 0xf1f5f9) {
-    if (!fxReady && window._nbuScene) ensureFX(window._nbuScene);
-    const s = smokePool.find((p) => !p.active) || smokePool[0]; if (!s) return;
-    s.active = true; s.t = 0; s.dur = 0.58 + Math.random() * 0.25;
-    s.vx = (Math.random() - 0.5) * 1.4; s.vy = 0.8 + Math.random() * 1.1; s.vz = (Math.random() - 0.5) * 1.4;
-    s.m.position.set(x, y + 0.14, z); s.m.scale.setScalar(0.75); s.m.material.color.setHex(col); s.m.material.opacity = 0.56; s.m.visible = true;
-  }
-  function syncCollisionOBBs() {
-    const col = window.NBUCollision, list = window._nbuDriveCars;
-    if (!col || !col.upsertDynamicOBB || !Array.isArray(list)) return;
-    for (let i = 0; i < list.length; i++) {
-      const o = list[i]; if (!o || !o.holder || !o.holder.visible) continue;
-      const small = o.type === "bike" || o.type === "scooter", sh = !!o.isShuttle;
-      col.upsertDynamicOBB(colIdOf(o), o.holder.position.x, o.holder.position.z, small ? 0.88 : (sh ? 2.75 : 2.2), small ? 0.38 : (sh ? 1.15 : 1.02), o.holder.rotation.y, o.holder.position.y, o.holder.position.y + (sh ? 2.3 : 1.8), col.LAYER.VEHICLE, o === activeVeh);
-    }
-  }
-  function ensureFleet(scene) {
-    if (fleetSpawned || !scene) return;
-    fleetSpawned = true;
-    if (!Array.isArray(window._nbuDriveCars)) window._nbuDriveCars = [];
-    const gyOf = (x, z) => (typeof window._nbuGroundY === "function") ? window._nbuGroundY(x, z, 0.14) : 0.14;
-    for (const [type, spots, build] of [["bike",BIKE_SPOTS,buildBikeMesh],["scooter",SCOOTER_SPOTS,buildScooterMesh]]) {
-      for (const [x,z,ry,col] of spots) {
-        const holder = build(col); holder.position.set(x,gyOf(x,z),z); holder.rotation.y = ry;
-        scene.add(holder); window._nbuDriveCars.push({ holder, type });
-      }
-    }
-    syncCollisionOBBs();
-  }
-  // Negative means blocked. Only exposed grass contributes drag.
-  function footprint(x, z, yaw, small, spawn = false) {
-    const surface = window.NBUEngineAux?.surfaceAt, col = window.NBUCollision;
-    const c = Math.cos(yaw), s = Math.sin(yaw), l = small ? .9 : 2.3, w = small ? .4 : 1.05;
-    let grass = 0;
-    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-      const px = x+i*l*c+j*w*s, pz = z-i*l*s+j*w*c, bits = surface?.(px,pz) || 0;
-      if (spawn && !(bits & (small ? 3 : 1))) return -1;
-      if (col?.isInWater?.(px,pz) || ((bits & 8) && (spawn || !col?.isOnBridgeDeck?.(px,pz)))) return -1;
-      if ((bits & 7) === 4) grass++;
-    }
-    return grass;
-  }
-  function onLane(x, z, yaw, small) { return footprint(x,z,yaw,small,true) >= 0; }
-  // Interior lane points measured on the GLB. Always recheck occupancy at delivery time.
-  const deliveryLanes = [
-    ["bike", -346, -591, -338, -614], ["bike", -314, -350, -240, -248],
-    ["bike", -86.8, -427.5, -93, -474], ["scooter", 566, -160, 589, -162, Math.PI / 2],
-    ["car", 408.75, 161, 429, 186], ["scooter", 411.15, 163, 424, 187]
-  ];
-  function spawnSpecialRide(type, x, z, ry = 0, isGold = false, fromRack = false) {
-    const sc = window._nbuScene, col = window.NBUCollision;
-    if (!sc || !col || !window.NBUEngineAux?.surfaceAt) return null;
-    const small = type === "bike" || type === "scooter", clear = (tx, tz, yaw) => onLane(tx, tz, yaw, small) &&
-      !col.hitsSolid(tx, tz, tx, tz, 0.2, small ? 1 : 2.55, 127);
-    const lane = deliveryLanes.find(p => p[0] === type && Math.hypot(x - p[1], z - p[2]) < 0.05);
-    if (lane && clear(lane[3], lane[4], lane[5] ?? ry)) {
-      x = lane[3]; z = lane[4]; ry = lane[5] ?? ry;
-    } else {
-      let found = false;
-      for (let r = 0; r <= 192 && !found; r++) for (let k = 0, n = Math.max(1, 6*r); k < n; k++) {
-        const a = k * Math.PI * 2 / n, tx = x + r * Math.cos(a), tz = z + r * Math.sin(a);
-        if (!clear(tx, tz, ry)) continue;
-        x = tx; z = tz; found = true; break;
-      }
-      if (!found) return null;
-    }
-    if (!Array.isArray(window._nbuDriveCars)) window._nbuDriveCars = [];
-    const gy = (typeof window._nbuGroundY === "function") ? window._nbuGroundY(x, z, 0.14) : 0.14;
-    if (fromRack && type === "bike" && rackBikePool.length >= 6) {
-      const reused = rackBikePool.find((b) => b !== activeVeh);
-      if (reused && reused.holder) {
-        reused.holder.position.set(x, gy, z); reused.holder.rotation.set(0, ry, 0); reused.holder.visible = true;
-        syncCollisionOBBs(); return reused;
-      }
-    }
-    const holder = type === "bike" ? buildBikeMesh(0xfacc15) : (type === "scooter" ? buildScooterMesh(0x38bdf8, isGold) : buildGoldCarMesh());
-    holder.position.set(x, gy, z); holder.rotation.y = ry; sc.add(holder);
-    const v = { holder, type: type || "car", turbo: !!isGold, colId: "veh_r_" + (nextVehColId++) };
-    window._nbuDriveCars.push(v); if (fromRack && type === "bike") rackBikePool.push(v);
-    syncCollisionOBBs(); return v;
-  }
-  function cancelDrop(v) {
-    const cars = window._nbuDriveCars, i = cars?.indexOf(v);
-    if (!v || !(i >= 0) || v === activeVeh) return;
-    cars.splice(i, 1); v.holder.removeFromParent();
-    window.NBUCollision.upsertDynamicOBB(v.colId, 0, 0, 1, 1, 0, -5, -4, 32, true);
-    const shared = !!v.holder.userData.hdReady;
-    v.holder.traverse(o => { if (!shared || o === v.holder.userData.shadow) o.geometry?.dispose(); if (!shared || o === v.holder.userData.shadow || o.material?.userData?._owned) o.material?.dispose(); });
-  }
-  function syncDriveHud() {
-    document.body.classList.toggle("in-vehicle", !!activeVeh);
-    const hud = document.getElementById("drive-hud");
-    if (hud) hud.style.display = activeVeh ? "flex" : "none";
-    const hint = document.getElementById("drive-hint");
-    if (hint && activeVeh) hint.innerText = activeVeh.type === "bike" ? "WASD 骑行 · Shift 冲刺 · H 车铃 · 空格 刹车" : (activeVeh.type === "scooter" ? "WASD 小电驴 · Shift 满电冲刺 · H 喇叭 · 空格 漂移" : "WASD 驾驶 · Shift 氮气 · H 鸣笛 · 空格 漂移");
-  }
-  const kernel = window.NBUKernel, mode = kernel?.mode;
-  let previousVehicle, vehicleScope;
-  function enterVehicle(veh) {
-    if (!veh || activeVeh) return;
-    if (mode) mode.request("vehicle", { payload: { veh } }); else mountVehicle(veh);
-  }
-  function mountVehicle(veh) {
-    if (!veh || activeVeh) return;
-    if (veh.isRack) {
-      const spawned = spawnSpecialRide("bike", veh.x, veh.z, veh.ry || 0, false, true);
-      if (!spawned) return false;
-      window.NBUAudioFX?.playBikeBell?.();
-      veh = spawned;
-    }
-    if (window.standUpFromBench) window.standUpFromBench();
-    window.NBURageCore?.emit?.("vehicle:mount", { type: veh.type, mount: true }); if (!["bike","scooter"].includes(veh.type)) window.NBUAudioFX?.playDoor?.();
-    activeVeh = veh; vehYaw = veh.holder.rotation.y; camYaw = vehYaw; vehSpd = 0; latVel = 0; driftAng = 0; wheelSpin = 0;
-    if (!veh.holder.userData.tails && !["bike","scooter"].includes(veh.type)) finish(veh.holder, veh.holder);
-    veh.holder.rotation.order = "YXZ"; vehicleScope = kernel.scope("mode:vehicle");
-    vehicleScope.defer(kernel.input.bind({ id: "veh_horn", code: "KeyH", priority: 700, modes: ["vehicle"], run: () => { triggerHorn(); return true; } })); syncDriveHud(); syncCollisionOBBs(); return true;
-  }
-  function exitVehicle(playerPos) {
-    if (!activeVeh) return;
-    mode?.is("vehicle") ? mode.request("walk", { payload: { playerPos } }) : dismountVehicle(playerPos);
-  }
-  function dismountVehicle(playerPos) {
-    if (!activeVeh) return;
-    vehicleScope?.dispose(); vehicleScope = null;
-    const v = activeVeh;
-    window.NBURageCore?.emit?.("vehicle:mount", { type: v.type, mount: false }); if (!["bike","scooter"].includes(v.type)) window.NBUAudioFX?.playDoor?.();
-    restoreBody(); cockpit?.removeFromParent();
-    v.holder.rotation.set(0, vehYaw + driftAng, 0); if (v.holder.userData.forkGrp) v.holder.userData.forkGrp.rotation.y = 0; if (v.holder.userData.shadow) v.holder.userData.shadow.rotation.x = -Math.PI / 2; lights(v.holder, false);
-    if (flameL) flameL.visible = false; if (flameR) flameR.visible = false;
-    for (let i = 0; i < smokePool.length; i++) { smokePool[i].active = false; smokePool[i].m.visible = false; }
-    activeVeh = null; vehSpd = 0; latVel = 0; driftAng = 0; nitroOn = false;
-    window._nbuBikePose = null;
-    if (playerPos) {
-      const sideOff = (v.type === "bike" || v.type === "scooter") ? 1.1 : 2.25;
-      let sx = v.holder.position.x + Math.sin(vehYaw) * sideOff, sz = v.holder.position.z + Math.cos(vehYaw) * sideOff;
-      let gy = (typeof window._nbuGroundY === "function") ? window._nbuGroundY(sx, sz, v.holder.position.y) : v.holder.position.y;
-      if (window.NBUCollision?.findSafeSpot) {
-        const safe = window.NBUCollision.findSafeSpot(sx, sz, gy, 0.55, 1 | 2 | 4 | 8 | 16 | 32, 6.0);
-        if (safe) { sx = safe.x; sz = safe.z; gy = (typeof window._nbuGroundY === "function") ? window._nbuGroundY(sx, sz, gy) : gy; }
-      }
-      playerPos.set(sx, gy, sz);
-    }
-    syncDriveHud(); syncCollisionOBBs();
-  }
-  function triggerHorn() {
-    if (!activeVeh || hornCd > 0) return;
-    hornCd = 0.55;
-    if (activeVeh.type === "bike") window.NBUAudioFX?.playBikeBell?.();
-    else window.NBUAudioFX?.playHorn?.();
-    const hp = activeVeh.holder.position;
-    window.NBUCombatFeel?.applyBlastImpulse?.(hp, 8.5, 14);
-    const roster = window.NBUNaiFamilyRoster?.getAllNPCs?.() || [];
-    for (let i = 0; i < roster.length; i++) {
-      const n = roster[i];
-      if (n && n.mesh?.visible && Math.hypot(n.x - hp.x, n.z - hp.z) < 14) {
-        window.NBUNaiFamilyRoster?.showPanicBubble?.(n, HORN_LINES[i % HORN_LINES.length]);
-      }
-    }
-  }
-  const vehicleFor = ({ payload, reason }) => reason === "rollback" ? previousVehicle : payload?.veh ?? payload?.vehicle ?? (payload?.holder ? payload : nearVeh);
-  mode?.define("vehicle", {
-    canEnter: event => { const v = vehicleFor(event); return !!(v?.isRack || v?.holder?.rotation); },
-    enter(event) { if (!mountVehicle(vehicleFor(event))) throw new Error("Vehicle unavailable"); },
-    exit({ payload }) { previousVehicle = activeVeh; dismountVehicle(payload?.playerPos ?? window._nbuPlayerPos); }
-  });
-  function findNearest(playerPos) {
-    nearVeh = null;
-    if (!playerPos || activeVeh) return null;
-    if (!fleetSpawned && window._nbuScene) ensureFleet(window._nbuScene);
-    const list = window._nbuDriveCars || [];
-    let bestD = 4.2;
-    for (let i = 0; i < list.length; i++) {
-      const v = list[i]; if (!v || !v.holder || !v.holder.visible) continue;
-      const maxD = (v.type === "bike" || v.type === "scooter") ? 3.0 : 4.2;
-      const d = Math.hypot(playerPos.x - v.holder.position.x, playerPos.z - v.holder.position.z);
-      if (d < Math.min(bestD, maxD)) { bestD = d; nearVeh = v; }
-    }
-    if (!nearVeh) {
-      for (let i = 0; i < DEFAULT_RACKS.length; i++) {
-        const [rx, rz, ry] = DEFAULT_RACKS[i];
-        const d = Math.hypot(playerPos.x - rx, playerPos.z - rz);
-        if (d < 4.2) { nearVeh = { isRack: true, type: "bike", x: rx, z: rz, ry: ry || 0 }; break; }
-      }
-    }
-    return nearVeh;
-  }
-  function update(dt, keys, playerPos, camera, hitsSolidFn) {
-    hornCd = Math.max(0,hornCd-dt); driftEmitCd = Math.max(0,driftEmitCd-dt); ramCd = Math.max(0,ramCd-dt);
-    for (let i = 0; i < smokePool.length; i++) {
-      const s = smokePool[i]; if (!s.active) continue;
-      s.t += dt / s.dur;
-      if (s.t >= 1) { s.active = false; s.m.visible = false; continue; }
-      s.m.position.x += s.vx * dt; s.m.position.y += s.vy * dt; s.m.position.z += s.vz * dt;
-      s.m.scale.setScalar(0.75 + s.t * 2.1); s.m.material.opacity = (1 - s.t) * 0.52;
-    }
-    if (!activeVeh) return false;
-    if (!fxReady && window._nbuScene) ensureFX(window._nbuScene);
-    const h = activeVeh.holder, isBike = activeVeh.type === "bike", isScooter = activeVeh.type === "scooter", isOpen = isBike || isScooter;
-    const prior = vehSpd, accel = keys.KeyS ? -1 : (keys.KeyW ? 1 : 0);
-    const steerIn = (keys["KeyA"] ? 1 : 0) - (keys["KeyD"] ? 1 : 0); lastSteerIn = steerIn;
-    const brake = !!keys["Space"];
-    const isVice = document.documentElement.dataset.theme === "vice", wantNitro = !!(keys["ShiftLeft"] || keys["ShiftRight"]) && accel > 0;
-    const prevN = nitroOn; nitroOn = wantNitro && (!isBike || !isVice) && (window.NBUMissions?.canNitro?.() ?? true); if (nitroOn && !prevN) window.NBURageCore?.emit?.("vehicle:nitro", { type: activeVeh.type });
-    if (nitroOn && !isBike) window.NBUMissions?.consumeNitro?.(dt * 18);
-    const prog = window.NBUWantedProgression, turbo = (activeVeh.turbo || window.NBUArcade?.hasGoldRides?.()) ? 1.22 : 1.0;
-    const spdMul = isVice ? 1.0 : (isOpen ? (prog?.getBikeSpeedMult?.() || 1) : (prog?.getCarSpeedMult?.() || 1)) * turbo;
-    const maxFwd = (isVice ? (isBike ? (wantNitro ? 6.1 : 4.2) : (isScooter ? (nitroOn ? 13.5 : 9.5) : (nitroOn ? 26.5 : 17.5))) : (isBike ? (nitroOn ? 13.5 : 9.0) : (isScooter ? (nitroOn ? 23.5 : 16.5) : (nitroOn ? 34.0 : 22.0)))) * spdMul;
-    const maxRev = isOpen ? -2.8 : -7.5;
-    if (accel > 0) vehSpd += (isVice ? (isBike ? (wantNitro ? 3.4 : 2.4) : (isScooter ? (nitroOn ? 9.0 : 6.2) : (nitroOn ? 14.5 : 8.8))) : (isBike ? (nitroOn ? 11.0 : 7.0) : (isScooter ? (nitroOn ? 20.0 : 13.5) : (nitroOn ? 26.0 : 15.0)))) * dt;
-    else if (accel < 0) vehSpd -= (vehSpd > 0.5 ? (isOpen ? 12.0 : 22.0) : (isOpen ? 4.5 : 8.0)) * dt;
-    else vehSpd *= Math.max(0, 1 - dt * (isOpen ? 2.9 : 2.1));
-    const drifting = !isBike && brake && Math.abs(vehSpd) > (isOpen ? 5.2 : 7.5) && Math.abs(steerIn) > 0;
-    if (brake) vehSpd *= Math.max(0, 1 - dt * (drifting ? 1.35 : (isOpen ? 6.8 : 4.5)));
-    vehSpd = Math.max(maxRev, Math.min(maxFwd, vehSpd));
-    if (Math.abs(vehSpd) < 0.05 && accel === 0) vehSpd = 0;
-    const spdFactor = Math.min(1, Math.abs(vehSpd) / (isOpen ? 2.4 : 4.5));
-    const turnRate = (isBike ? 1.75 : (isOpen ? 2.25 : (drifting ? 2.85 : 1.85))) * spdFactor * (vehSpd >= 0 ? 1 : -1);
-    vehYaw += steerIn * turnRate * dt;
-    const tgtDrift = drifting ? steerIn * (isOpen ? 0.20 : 0.34) : 0;
-    driftAng += (tgtDrift - driftAng) * Math.min(1, dt * (drifting ? 7.5 : 5.5));
-    latVel += ((drifting ? -steerIn * Math.abs(vehSpd) * 0.28 : 0) - latVel) * Math.min(1, dt * 6.0);
-    const fx = Math.cos(vehYaw), fz = -Math.sin(vehYaw), rx = -fz, rz = fx;
-    if (drifting && (smokeAcc += dt) > 0.045) {
-      smokeAcc = 0;
-      const rearD = isOpen ? 0.58 : 1.45, sideD = isOpen ? 0.05 : 0.72;
-      spawnTireSmoke(h.position.x - fx * rearD + rx * sideD, h.position.y, h.position.z - fz * rearD + rz * sideD, 0xf1f5f9);
-      if (!isOpen) spawnTireSmoke(h.position.x - fx * rearD - rx * sideD, h.position.y, h.position.z - fz * rearD - rz * sideD, 0xf1f5f9);
-      if (driftEmitCd <= 0) { driftEmitCd = 0.85; window.NBURageCore?.emit?.("vehicle:drift", { pos: h.position.clone() }); }
-    }
-    if (nitroOn && !isOpen && (smokeAcc += dt) > 0.05) {
-      smokeAcc = 0;
-      spawnTireSmoke(h.position.x - fx * (isScooter ? 0.8 : 2.1), h.position.y + 0.25, h.position.z - fz * (isScooter ? 0.8 : 2.1), 0x38bdf8);
-    }
-    const bnd = window.NBUCampusRegistry?.getBounds?.() || { walk_x: [-1120, 720], walk_z: [-1340, 320] };
-    const nx = Math.max(bnd.walk_x[0], Math.min(bnd.walk_x[1], h.position.x + (fx * vehSpd + rx * latVel) * dt));
-    const nz = Math.max(bnd.walk_z[0], Math.min(bnd.walk_z[1], h.position.z + (fz * vehSpd + rz * latVel) * dt));
-    const col = window.NBUCollision, vehId = colIdOf(activeVeh);
-    let bodyYaw = vehYaw + driftAng;
-    const hx = isOpen ? .58 : (activeVeh.isShuttle ? 2.7 : 2.05), hz = isOpen ? .28 : (activeVeh.isShuttle ? 1.12 : .96), p = h.position;
-    const resolve = (x,z) => col.resolveVehicleMove(p.x,p.z,x,z,p.y,hx,hz,bodyYaw,isOpen ? 31 : 63,vehId);
-    let r = col?.resolveVehicleMove ? resolve(nx,nz) : { x: nx, z: nz, water: hitsSolidFn?.(p.x,p.z,nx,nz) };
-    if (r.hit && (r.nx || r.nz)) {
-      const vx = fx*vehSpd + rx*latVel, vz = fz*vehSpd + rz*latVel;
-      const dot = vx*r.nx + vz*r.nz;
-      if (dot < 0) { if (dot < -3.2) window.NBURageCore?.emit?.("vehicle:crash", { spd: -dot, type: activeVeh.type, pos: p });
-        const drag = Math.exp(-.75*dt), tx = (vx-dot*r.nx)*drag, tz = (vz-dot*r.nz)*drag;
-        vehSpd = tx*fx + tz*fz; latVel = tx*rx + tz*rz;
-        // The solver already pushes out. Retry only when it cancelled the entire step.
-        if (r.x === p.x && r.z === p.z && !r.water) r = resolve(p.x+tx*dt,p.z+tz*dt);
-      }
-    }
-    const grass = footprint(r.x,r.z,bodyYaw,isOpen);
-    if (grass < 0 || (r.water && (!col?.resolveVehicleMove || (r.x === p.x && r.z === p.z)))) {
-      bodyYaw = vehYaw = h.rotation.y; driftAng = latVel = vehSpd = 0;
-    } else {
-      p.x = r.x; p.z = r.z;
-      if (grass) vehSpd = Math.min(vehSpd, Math.max(maxFwd*(isOpen ? .86 : .8), prior - 5*dt));
-    }
-    col?.upsertDynamicOBB?.(vehId,p.x,p.z,hx,hz,bodyYaw,p.y,p.y+(isOpen ? 1.2 : (activeVeh.isShuttle ? 2.3 : 1.8)),col.LAYER.VEHICLE,false);
-    lights(h, brake || accel < 0 || vehSpd < -.05);
-    if (!isOpen) {
-      const blend = 1-Math.exp(-8*dt), pitch = Math.max(-.032, Math.min(.022, (vehSpd-prior)*.0014/Math.max(dt,.001)));
-      h.rotation.z += (pitch-h.rotation.z)*blend; h.rotation.x += (steerIn*.045*spdFactor-h.rotation.x)*blend;
-    }
-    const gy = (typeof window._nbuGroundY === "function") ? window._nbuGroundY(h.position.x, h.position.z, h.position.y) : h.position.y;
-    h.position.y += (gy - h.position.y) * Math.min(1, dt * 14);
-    h.rotation.y = bodyYaw;
-    if (!isBike && Math.abs(vehSpd) > (isVice ? 12.0 : 10.5) && ramCd <= 0) {
-      ramCd = 0.25;
-      window.NBUCombatFeel?.applyBlastImpulse?.(h.position, isOpen ? 3.2 : 4.5, Math.min(46, Math.abs(vehSpd) * 2.1));
-    }
-    if (flameL && flameR) {
-      const showFlame = nitroOn && !isBike;
-      flameL.visible = showFlame; flameR.visible = showFlame && !isScooter;
-      if (showFlame) {
-        const back = isScooter ? 1.15 : 2.45, flk = 0.8 + Math.random() * 0.55;
-        flameL.position.set(h.position.x - fx * back + rx * (isScooter ? 0 : 0.45), h.position.y + 0.35, h.position.z - fz * back + rz * (isScooter ? 0 : 0.45));
-        flameL.rotation.y = vehYaw + driftAng; flameL.scale.set(flk, flk * 0.8, flk);
-        if (flameR.visible) { flameR.position.set(h.position.x - fx * back - rx * 0.45, h.position.y + 0.35, h.position.z - fz * back - rz * 0.45); flameR.rotation.y = vehYaw + driftAng; flameR.scale.set(flk, flk * 0.8, flk); }
-      }
-    }
-    if (isOpen) {
-      wheelSpin -= (vehSpd * dt) / (isScooter ? 0.24 : 0.32);
-      if (h.userData.crank) h.userData.crank.rotation.z = wheelSpin*.38;
-      if (h.userData.wRear) h.userData.wRear.rotation.z = wheelSpin;
-      if (h.userData.wFront) h.userData.wFront.rotation.z = wheelSpin;
-      if (h.userData.forkGrp) h.userData.forkGrp.rotation.y += (steerIn * 0.48 - h.userData.forkGrp.rotation.y) * Math.min(1, dt * 10);
-      h.rotation.x += (-steerIn * 0.16 * spdFactor - h.rotation.x) * Math.min(1, dt * 8);
-    }
-    if (h.userData.shadow) h.userData.shadow.rotation.x = -Math.PI/2 - h.rotation.x;
-    if (playerPos) playerPos.set(h.position.x, h.position.y, h.position.z);
-    const bfx = Math.cos(bodyYaw), bfz = -Math.sin(bodyYaw); window._nbuBikePose = isOpen ? { x: h.position.x - bfx * (isScooter ? 0.26 : 0.22), y: h.position.y + (isScooter ? 0.56 : 0.60), z: h.position.z - bfz * (isScooter ? 0.26 : 0.22), yaw: Math.atan2(bfx, bfz), lean: steerIn * 0.12 * spdFactor, wheelSpin, scooter: isScooter } : null;
-    let dCam = ((vehYaw - camYaw + Math.PI) % (Math.PI * 2)) - Math.PI;
-    if (dCam < -Math.PI) dCam += Math.PI * 2;
-    camYaw += dCam * Math.min(1, dt * 5.6);
-    if (!isOpen && window.NBUFPV?.isActive()) updateCockpit(h, steerIn, dt);
-    else if (cockpit) { restoreBody(); cockpit.visible = false; }
-    if (!window.NBUFPV?.applyVehicleCamera({ camera, position: h.position, yaw: bodyYaw, dt, speed: vehSpd,
-      nitro: nitroOn, lean: window._nbuBikePose?.lean || 0, drift: driftAng, isOpen })) {
-      const cFx = Math.cos(camYaw), cFz = -Math.sin(camYaw);
-      const camDist = isOpen ? (nitroOn ? 5.1 : 4.5) : (nitroOn ? 8.5 : (drifting ? 7.9 : 7.2)), camH = isOpen ? 2.25 : 3.1;
-      _camPos.set(h.position.x - cFx * camDist, h.position.y + camH, h.position.z - cFz * camDist);
-      camera.position.lerp(_camPos, Math.min(1, dt * 9.5));
-      if (col && col.resolveCameraSpringArm) col.resolveCameraSpringArm(h.position.x, h.position.y + 1.45, h.position.z, camera.position, 1 | 4 | 8 | 16, false, window._nbuGroundY);
-      _lookTgt.set(h.position.x + cFx * (isOpen ? 2.8 : 4.5), h.position.y + (isOpen ? 1.15 : 1.35), h.position.z + cFz * (isOpen ? 2.8 : 4.5));
-      camera.lookAt(_lookTgt);
-    }
-    if (!_spdEl) _spdEl = document.getElementById("drive-spd");
-    if (_spdEl) { const st = `${Math.round(Math.abs(vehSpd) * 3.6)} km/h${drifting ? " 漂移!" : (nitroOn ? " 氮气!" : "")}`; if (st !== _lastSpdTxt) { _spdEl.textContent = st; _lastSpdTxt = st; } }
-    return true;
-  }
-  let _spdEl = null, _lastSpdTxt = "";
-  window.NBUVehicles = {
-    isDriving: () => !!activeVeh, getSpeed: () => vehSpd, getSteer: () => lastSteerIn, getActiveVehicle: () => activeVeh,
-    isBike: () => !!(activeVeh && (activeVeh.type === "bike" || activeVeh.type === "scooter")),
-    getVehicleType: () => (activeVeh ? (activeVeh.type || "car") : null),
-    findNearestCar: findNearest, enterCar: enterVehicle, exitCar: exitVehicle,
-    syncCollisionOBBs, spawnSpecialRide, cancelDrop, triggerHorn, update, getNearCar: () => nearVeh
-  };
-  window.exitCampusCar = () => exitVehicle(window._nbuPlayerPos);
-  kernel?.provide?.("vehicles", window.NBUVehicles, { override: true });
-})();
-;
-/* === nbu_carjack.js === */
+/* === nbu_interiors_lib.js === */
 /**
- * 宁波大学 3D 校园 · GTA6 风格拉人抢车与全车可见 3D 司机引擎
- * - 为全校行驶车流、闸机车与玩家座驾挂载可见 3D 司机（半透玻璃、零穿顶/穿门、随转向摆头打方向）
- * - 靠近行驶/暂停车辆按 E 触发 3 段式 GTA6 拉门拽人抢车：急刹 -> 拉门探身 -> 侧拽摔出翻滚起立逃跑 -> 玩家接管驾驶 + 通缉/围观联动
+ * 宁波大学 3D 室内核心库：InstancedBatcher 合批（~2650->~30 Draw Calls）、延迟资产与去重图像缓存、合并橡木书柜与三层实景阴影
  */
 (function () {
-  "use strict";
-
-  const PANIC_LINES = ["喂！！我的车！！", "光天化日抢车啊！保安！！", "卧槽抢车啦！！", "别开走！我还要赶早八！！"];
-  const ejected = [], _vProj = typeof THREE !== "undefined" ? new THREE.Vector3() : null;
-  let activeJack = null, nextHijackId = 1, playerDriverGrp = null, playerDriverRig = null, playerDriverVeh = null;
-  let bubbleLayer = null, driverIdx = 0;
-
-  const groundY = (x, z, fb = 0.14) => (typeof window._nbuGroundY === "function" ? window._nbuGroundY(x, z, fb) : fb);
-  const lerpAng = (a, b, t) => { let d = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI; if (d < -Math.PI) d += Math.PI * 2; return a + d * Math.min(1, t); };
-
-  function ensureBubbleLayer() {
-    if (bubbleLayer || typeof document === "undefined") return;
-    bubbleLayer = document.createElement("div");
-    bubbleLayer.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:22;overflow:hidden";
-    document.body.appendChild(bubbleLayer);
-  }
-
-  function makeBubbleEl(text) {
-    ensureBubbleLayer();
-    if (!bubbleLayer) return null;
-    const el = document.createElement("div");
-    el.textContent = text;
-    el.style.cssText = "position:fixed;left:0;top:0;display:none;padding:5px 11px;border-radius:12px;background:rgba(15,23,42,.92);border:1.5px solid #fb7185;color:#fff;font:700 12.5px/1.3 'Microsoft YaHei',sans-serif;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,.35);will-change:transform";
-    bubbleLayer.appendChild(el);
-    return el;
-  }
-
-  function makeCarGlassSeeThrough(root) {
-    if (!root || !root.traverse) return;
-    root.traverse((o) => {
-      if (!o.isMesh || !o.material) return;
-      const mats = Array.isArray(o.material) ? o.material : [o.material];
-      mats.forEach((m, idx) => {
-        if (!m) return;
-        const mn = (m.name || o.name || "").toLowerCase();
-        if (!/glass/.test(mn) || /taillight|projector|headlight/.test(mn)) return;
-        if (!m.userData._carGlassCloned) {
-          const nm = m.clone();
-          nm.userData._carGlassCloned = true;
-          nm.transparent = true;
-          nm.opacity = 0.36;
-          nm.depthWrite = false;
-          nm.roughness = 0.08;
-          nm.metalness = 0.22;
-          if (nm.color) nm.color.setHex(0x162942);
-          if (Array.isArray(o.material)) o.material[idx] = nm; else o.material = nm;
-        } else {
-          m.transparent = true; m.opacity = 0.36; m.depthWrite = false;
-        }
-      });
-    });
-  }
-
-  function rigSeatedStudent(stu) {
-    const by = {};
-    stu.updateMatrixWorld(true);
-    stu.traverse((o) => {
-      if (o.name) by[o.name] = o;
-      if (/Student_(Backpack|Strap)/.test(o.name || "")) o.visible = false;
-    });
-    const mk = (px, py, ns) => {
-      const piv = new THREE.Group();
-      piv.position.set(px, py, 0);
-      stu.add(piv);
-      piv.updateMatrixWorld(true);
-      ns.forEach((n) => { if (by[n] && by[n].parent) piv.attach(by[n]); });
-      return piv;
-    };
-    const rig = {
-      legR: mk(0.088, 0.80, ["Student_Leg_1", "Student_Shoe_1"]),
-      legL: mk(-0.088, 0.80, ["Student_Leg_-1", "Student_Shoe_-1"]),
-      armR: mk(0.19, 1.30, ["Student_Arm_1", "Student_Hand_1"]),
-      armL: mk(-0.19, 1.30, ["Student_Arm_-1", "Student_Hand_-1"]),
-      head: by.Student_Head || null,
-      hair: by.Student_Hair || null
-    };
-    rig.legL.rotation.x = 1.18; rig.legR.rotation.x = 1.18;
-    rig.legL.scale.y = 0.78; rig.legR.scale.y = 0.78;
-    rig.armL.rotation.set(1.16, 0, -0.14);
-    rig.armR.rotation.set(1.16, 0, 0.14);
-    return rig;
-  }
-
-  function attachDriverToCar(holder, isShuttle, outfitIdx) {
-    if (!holder || holder.userData._carDriverAttached) return;
-    holder.userData._carDriverAttached = true;
-    makeCarGlassSeeThrough(holder);
-    const kit = window._nbuAssetKit;
-    if (!kit || !kit.loadGLB) return;
-    const oIdx = typeof outfitIdx === "number" ? outfitIdx : (driverIdx++);
-    kit.loadGLB("assets/external_3d/packed/student_real.glb").then((stu) => {
-      if (!stu || !holder.parent || holder.userData._carDriverRemoved) return;
-      if (kit.applyStudentOutfit) kit.applyStudentOutfit(stu, oIdx);
-      const rig = rigSeatedStudent(stu);
-      const sc = isShuttle ? 0.82 : 0.78;
-      stu.scale.setScalar(sc);
-      stu.rotation.y = -Math.PI * 0.5;
-      if (isShuttle) stu.position.set(1.05, 0.36, -0.38);
-      else stu.position.set(-0.18, -0.12, -0.36);
-      holder.add(stu);
-      holder.userData.carDriver = { stu, rig, outfitIdx: oIdx, isShuttle: !!isShuttle };
-    });
-  }
-
-  function ensurePlayerDriver(holder, isShuttle) {
-    const kit = window._nbuAssetKit;
-    if (!kit || !kit.loadGLB || !holder) return;
-    makeCarGlassSeeThrough(holder);
-    if (!playerDriverGrp) {
-      playerDriverGrp = new THREE.Group();
-      playerDriverGrp.name = "NBU_PlayerCarDriver";
-      kit.loadGLB("assets/external_3d/packed/student_real.glb").then((stu) => {
-        if (!stu || !playerDriverGrp) return;
-        if (kit.applyStudentOutfit) kit.applyStudentOutfit(stu, 0);
-        playerDriverRig = rigSeatedStudent(stu);
-        stu.rotation.y = -Math.PI * 0.5;
-        playerDriverGrp.add(stu);
-        playerDriverGrp.userData.stu = stu;
-      });
-    }
-    if (playerDriverGrp.parent !== holder) {
-      playerDriverGrp.removeFromParent();
-      holder.add(playerDriverGrp);
-    }
-    const sc = isShuttle ? 0.82 : 0.78;
-    playerDriverGrp.scale.setScalar(sc);
-    if (isShuttle) playerDriverGrp.position.set(1.05, 0.36, -0.38);
-    else playerDriverGrp.position.set(-0.18, -0.12, -0.36);
-    playerDriverVeh = holder;
-  }
-
-  function syncPlayerInCarDriver(dt) {
-    const veh = window.NBUVehicles;
-    const driving = !!veh?.isDriving?.();
-    const isOpen = !!veh?.isBike?.();
-    const fpv = !!window.NBUFPV?.isActive?.();
-    const active = driving && !isOpen ? veh.getActiveVehicle?.() : null;
-    if (!active || !active.holder || fpv) {
-      if (playerDriverGrp) playerDriverGrp.visible = false;
-      playerDriverVeh = null;
-      return;
-    }
-    ensurePlayerDriver(active.holder, !!active.isShuttle);
-    if (playerDriverGrp) {
-      playerDriverGrp.visible = true;
-      const steer = typeof veh.getSteer === "function" ? veh.getSteer() : 0;
-      if (playerDriverRig) {
-        const tgt = steer * 0.28;
-        playerDriverRig.armL.rotation.x += (1.16 + tgt - playerDriverRig.armL.rotation.x) * Math.min(1, dt * 10);
-        playerDriverRig.armR.rotation.x += (1.16 - tgt - playerDriverRig.armR.rotation.x) * Math.min(1, dt * 10);
-        if (playerDriverRig.head) playerDriverRig.head.rotation.y += (steer * 0.22 - playerDriverRig.head.rotation.y) * Math.min(1, dt * 8);
-        else if (playerDriverGrp.userData.stu) playerDriverGrp.userData.stu.rotation.y += (-Math.PI * 0.5 + steer * 0.14 - playerDriverGrp.userData.stu.rotation.y) * Math.min(1, dt * 8);
-      }
-    }
-  }
-
-  function gatherHijackableCandidates() {
-    const out = [];
-    const traf = window._nbuTrafficCars;
-    if (Array.isArray(traf)) {
-      for (let i = 0; i < traf.length; i++) {
-        const c = traf[i];
-        if (c && !c.hijacked && c.mesh && c.mesh.visible) out.push({ kind: "traffic", idx: i, entry: c, holder: c.mesh, isShuttle: (c.hx || 2.2) > 2.5 });
-      }
-    }
-    const gates = window._nbuGateVehicles;
-    if (Array.isArray(gates)) {
-      for (let i = 0; i < gates.length; i++) {
-        const v = gates[i];
-        if (v && !v.hijacked && v.holder && v.holder.visible) out.push({ kind: "gate", idx: i, entry: v, holder: v.holder, isShuttle: (v.halfL || 2.3) > 2.6 });
-      }
-    }
-    return out;
-  }
-
-  function findNearestHijackable(playerPos) {
-    if (!playerPos || activeJack || !window.NBUVehicles || window.NBUVehicles.isDriving?.() || window.isInsideBuilding?.() || window._nbuSitting) return null;
-    const list = gatherHijackableCandidates();
-    let best = null, bestD = 5.0;
-    for (let i = 0; i < list.length; i++) {
-      const it = list[i], hp = it.holder.position;
-      const d = Math.hypot(playerPos.x - hp.x, playerPos.z - hp.z);
-      if (d < bestD) { bestD = d; best = it; }
-    }
-    return best;
-  }
-
-  function spawnEjectedDriver(holder, doorX, doorZ, outX, outZ, outfitIdx) {
-    const scene = window._nbuScene, kit = window._nbuAssetKit;
-    if (!scene || !kit || !kit.loadGLB) return;
-    const grp = new THREE.Group();
-    const gy = groundY(doorX, doorZ, holder.position.y);
-    grp.position.set(doorX, gy + 0.35, doorZ);
-    const outYaw = Math.atan2(outX, outZ);
-    grp.rotation.y = outYaw;
-    if (kit.DISK_SHADOW && kit.MAT_LIFE_SHADOW) {
-      const sh = new THREE.Mesh(kit.DISK_SHADOW, kit.MAT_LIFE_SHADOW);
-      sh.scale.setScalar(0.44); sh.rotation.x = -Math.PI * 0.5; sh.position.y = 0.018; grp.add(sh);
-    }
-    scene.add(grp);
-    const line = PANIC_LINES[Math.floor(Math.random() * PANIC_LINES.length)];
-    const rec = {
-      grp, body: null, rig: null, t: 0, phase: 0, baseY: gy,
-      vx: outX * 4.4, vy: 2.4, vz: outZ * 4.4,
-      yaw: outYaw, bubbleEl: makeBubbleEl(line), bubbleT: 4.0
-    };
-    ejected.push(rec);
-    kit.loadGLB("assets/external_3d/packed/student_real.glb").then((stu) => {
-      if (!stu || !grp.parent) return;
-      if (kit.applyStudentOutfit) kit.applyStudentOutfit(stu, outfitIdx);
-      stu.scale.setScalar(0.98); stu.rotation.y = Math.PI;
-      const rig = rigSeatedStudent(stu);
-      rig.legL.scale.y = 1; rig.legR.scale.y = 1;
-      rig.legL.rotation.set(0.3, 0, 0); rig.legR.rotation.set(-0.3, 0, 0);
-      rig.armL.rotation.set(1.3, 0, -0.4); rig.armR.rotation.set(1.3, 0, 0.4);
-      grp.add(stu);
-      rec.body = stu; rec.rig = rig;
-    });
-  }
-
-  function startCarjack(target, playerPos, playerMesh) {
-    if (!target || activeJack || !playerPos) return false;
-    const { entry, holder, kind, idx, isShuttle } = target;
-    entry.hijacked = true;
-    const col = window.NBUCollision;
-    if (col?.upsertDynamicOBB) {
-      col.upsertDynamicOBB((kind === "traffic" ? "traf_" : "gate_veh_") + idx, 0, 0, 1, 1, 0, -5, -4, col.LAYER.VEHICLE, true);
-    }
-    window.NBUAudioFX?.playHorn?.();
-    window.NBUAudioFX?.playDoor?.();
-
-    const yaw = holder.rotation.y;
-    const fx = Math.cos(yaw), fz = -Math.sin(yaw);
-    // Left side of +X forward car is local -Z -> world (-sin(yaw), -cos(yaw)); pick player's side to avoid walking through car body
-    const baseLeftX = -Math.sin(yaw), baseLeftZ = -Math.cos(yaw);
-    const sideDot = (playerPos.x - holder.position.x) * baseLeftX + (playerPos.z - holder.position.z) * baseLeftZ;
-    const sgn = sideDot >= 0 ? 1 : -1;
-    const leftX = baseLeftX * sgn, leftZ = baseLeftZ * sgn;
-    const doorOff = isShuttle ? 1.62 : 1.48;
-    const seatFwd = isShuttle ? 1.0 : -0.1;
-    let dx = holder.position.x + fx * seatFwd + leftX * doorOff;
-    let dz = holder.position.z + fz * seatFwd + leftZ * doorOff;
-    const dy = groundY(dx, dz, holder.position.y);
-    if (col?.findSafeSpot) {
-      const safe = col.findSafeSpot(dx, dz, dy, 0.45, 1 | 2 | 4 | 8 | 16, 2.5);
-      if (safe?.found) { dx = safe.x; dz = safe.z; }
-    }
-    const faceCarYaw = Math.atan2(-leftX, -leftZ);
-    activeJack = {
-      target, holder, isShuttle, t: 0, ejectedDone: false,
-      startX: playerPos.x, startZ: playerPos.z,
-      doorX: dx, doorZ: dz, outX: leftX, outZ: leftZ,
-      faceYaw: faceCarYaw, playerMesh
-    };
-    window._nbuCarjackPose = { active: true, phase: "reach", t: 0 };
-    return true;
-  }
-
-  function tryStartCarjack(playerPos, playerMesh) {
-    const tgt = findNearestHijackable(playerPos);
-    if (!tgt) return false;
-    return startCarjack(tgt, playerPos, playerMesh);
-  }
-
-  function finishCarjack(playerPos) {
-    const j = activeJack;
-    activeJack = null;
-    window._nbuCarjackPose = null;
-    if (!j || !j.holder || window.NBUVehicles?.isDriving?.() || window.isInsideBuilding?.()) return;
-    if (!Array.isArray(window._nbuDriveCars)) window._nbuDriveCars = [];
-    const vehObj = {
-      holder: j.holder,
-      type: "car",
-      isShuttle: j.isShuttle,
-      colId: "hijack_" + (nextHijackId++)
-    };
-    window._nbuDriveCars.push(vehObj);
-    window.NBUVehicles?.syncCollisionOBBs?.();
-    window.NBUVehicles?.enterCar?.(vehObj);
-    window.NBURageCore?.emit?.("crime:event", {
-      heat: 35, reason: "carjack",
-      pos: { x: j.holder.position.x, y: j.holder.position.y, z: j.holder.position.z }
-    });
-  }
-
-  function updateEjectedDrivers(dt, playerPos, camera) {
-    const col = window.NBUCollision, vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
-    for (let i = ejected.length - 1; i >= 0; i--) {
-      const e = ejected[i];
-      e.t += dt;
-      const pos = e.grp.position;
-      const gy = groundY(pos.x, pos.z, e.baseY);
-      e.baseY = gy;
-      if (e.t < 0.58) {
-        // Phase 1: Tumble / stagger out onto pavement
-        e.vy -= 14.5 * dt;
-        const nx = pos.x + e.vx * dt, nz = pos.z + e.vz * dt;
-        if (col?.resolveCircleMove) {
-          const r = col.resolveCircleMove(pos.x, pos.z, nx, nz, gy, 0.40, 1 | 2 | 4 | 8 | 16 | 32);
-          pos.x = r.x; pos.z = r.z;
-          if (r.hit) { e.vx *= -0.2; e.vz *= -0.2; }
-        } else { pos.x = nx; pos.z = nz; }
-        pos.y = Math.max(gy, pos.y + e.vy * dt);
-        if (pos.y <= gy + 0.01) { e.vx *= Math.max(0, 1 - dt * 5); e.vz *= Math.max(0, 1 - dt * 5); e.vy = 0; }
-        if (e.body) {
-          const p = Math.min(1, e.t / 0.58);
-          e.body.rotation.x = Math.sin(p * Math.PI) * 1.15;
-          e.body.rotation.z = Math.sin(p * Math.PI * 1.5) * 0.42;
-        }
-      } else if (e.t < 1.05) {
-        // Phase 2: Scramble get-up
-        const p = (e.t - 0.58) / 0.47;
-        pos.y = gy;
-        if (e.body) {
-          e.body.rotation.x = (1 - p) * 0.55;
-          e.body.rotation.z = 0;
-          e.body.position.y = -0.22 * (1 - p);
-        }
-        if (e.rig) {
-          e.rig.legL.rotation.x = 0.65 * (1 - p); e.rig.legR.rotation.x = -0.25 * (1 - p);
-          e.rig.armL.rotation.x = 0.8 * (1 - p); e.rig.armR.rotation.x = 0.8 * (1 - p);
-        }
-      } else {
-        // Phase 3: Panic sprint flee away from player with collision avoidance
-        const fx = playerPos ? (pos.x - playerPos.x) : Math.sin(e.yaw);
-        const fz = playerPos ? (pos.z - playerPos.z) : Math.cos(e.yaw);
-        const fl = Math.hypot(fx, fz) || 1, ux = fx / fl, uz = fz / fl;
-        const spd = 4.6;
-        const nx = pos.x + ux * spd * dt, nz = pos.z + uz * spd * dt;
-        if (col?.resolveCircleMove) {
-          const r = col.resolveCircleMove(pos.x, pos.z, nx, nz, gy, 0.38, 1 | 2 | 4 | 8 | 16 | 32);
-          pos.x = r.x; pos.z = r.z;
-        } else { pos.x = nx; pos.z = nz; }
-        pos.y = groundY(pos.x, pos.z, gy);
-        e.yaw = lerpAng(e.yaw, Math.atan2(ux, uz), dt * 8.0);
-        e.grp.rotation.y = e.yaw;
-        e.phase += dt * 11.5;
-        const sw = Math.sin(e.phase);
-        if (e.body) { e.body.rotation.x = 0.14; e.body.rotation.z = sw * 0.05; e.body.position.y = Math.abs(sw) * 0.045; }
-        if (e.rig) {
-          e.rig.legL.rotation.x = sw * 0.72; e.rig.legR.rotation.x = -sw * 0.72;
-          e.rig.armL.rotation.x = -sw * 0.65; e.rig.armR.rotation.x = sw * 0.65;
-        }
-      }
-      if (e.bubbleEl) {
-        e.bubbleT -= dt;
-        if (e.bubbleT > 0 && camera && _vProj) {
-          _vProj.set(pos.x, pos.y + 2.05, pos.z).project(camera);
-          const vis = _vProj.z <= 1 && Math.abs(_vProj.x) <= 1.05 && Math.abs(_vProj.y) <= 1.05;
-          e.bubbleEl.style.display = vis ? "block" : "none";
-          if (vis) {
-            const sx = (_vProj.x * 0.5 + 0.5) * vw, sy = (-_vProj.y * 0.5 + 0.5) * vh;
-            e.bubbleEl.style.transform = `translate3d(${sx | 0}px,${sy | 0}px,0) translate(-50%,-100%)`;
-          }
-        } else { e.bubbleEl.remove(); e.bubbleEl = null; }
-      }
-      const far = playerPos && Math.hypot(pos.x - playerPos.x, pos.z - playerPos.z) > 48;
-      if (e.t > 16 || far) {
-        if (e.bubbleEl) e.bubbleEl.remove();
-        e.grp.removeFromParent();
-        ejected.splice(i, 1);
-      }
-    }
-  }
-
-  function update(dt, playerPos, camera, playerMesh) {
-    const step = Math.min(0.05, Math.max(0.001, dt || 0.016));
-    syncPlayerInCarDriver(step);
-    updateEjectedDrivers(step, playerPos, camera);
-    if (!activeJack) return false;
-    const j = activeJack;
-    j.t += step;
-    const pm = j.playerMesh || playerMesh;
-    if (j.t < 0.25) {
-      // Phase 1: Step around fender to driver-side door & reach in
-      const k = Math.min(1, j.t / 0.25), e = k * (2 - k), arc = Math.sin(k * Math.PI) * 0.45;
-      const px = j.startX + (j.doorX - j.startX) * e + j.outX * arc, pz = j.startZ + (j.doorZ - j.startZ) * e + j.outZ * arc;
-      const py = groundY(px, pz, playerPos ? playerPos.y : 0);
-      if (playerPos) playerPos.set(px, py, pz);
-      if (pm) { pm.position.set(px, py, pz); pm.userData.curYaw = j.faceYaw; }
-      window._nbuCarjackPose = { active: true, phase: "reach", t: k };
-    } else if (j.t < 0.68) {
-      // Phase 2: Yank driver out onto the road
-      const k = Math.min(1, (j.t - 0.25) / 0.43);
-      if (!j.ejectedDone) {
-        j.ejectedDone = true;
-        const drv = j.holder.userData.carDriver;
-        const oIdx = drv ? drv.outfitIdx : (driverIdx++);
-        j.holder.userData._carDriverRemoved = true;
-        if (drv && drv.stu) drv.stu.removeFromParent();
-        j.holder.userData.carDriver = null;
-        spawnEjectedDriver(j.holder, j.doorX, j.doorZ, j.outX, j.outZ, oIdx);
-        window.NBUCombatFeel?.addTrauma?.(0.20);
-        window.NBUAudioFX?.playFootstep?.(true);
-      }
-      if (pm) pm.userData.curYaw = j.faceYaw;
-      window._nbuCarjackPose = { active: true, phase: "yank", t: k };
-    } else if (j.t < 0.90) {
-      // Phase 3: Step smoothly into driver cabin
-      const k = Math.min(1, (j.t - 0.68) / 0.22);
-      const cx = j.doorX + (j.holder.position.x - j.doorX) * k * 0.65;
-      const cz = j.doorZ + (j.holder.position.z - j.doorZ) * k * 0.65;
-      const cy = groundY(cx, cz, j.holder.position.y);
-      if (playerPos) playerPos.set(cx, cy, cz);
-      if (pm) { pm.position.set(cx, cy, cz); pm.userData.curYaw = j.faceYaw; }
-      window._nbuCarjackPose = { active: true, phase: "enter", t: k };
-    } else {
-      finishCarjack(playerPos);
-    }
-    return true;
-  }
-
-  window.NBUCarjack = {
-    attachDriverToCar,
-    makeCarGlassSeeThrough,
-    findNearestHijackable,
-    tryStartCarjack,
-    startCarjack,
-    isActive: () => !!activeJack,
-    update
+  const FH = 4.6, R = "assets/", P3 = "assets/external_3d/packed/";
+  const INT = (window._NBUInt = {
+    FH,
+    obstacles: [], animGears: [], pendingPromises: [], elevatorCab: null, elevatorTargetY: 0, floorLights: [], onFloorChanged: null
+  });
+  const OUTFITS = [[0x263f6b, 0x252d3a, 0x1e2430, 0x262a32, 0x1a1513], [0x3f5743, 0x262b33, 0x2b2e28, 0x2c2a29, 0x211b18], [0xb8a389, 0x2c3645, 0x3b2f26, 0x322a24, 0x1d1714], [0x383e47, 0x232934, 0x242c38, 0xcbd2db, 0x181514], [0xd4c8b4, 0x343d4c, 0x45362b, 0x2a2e36, 0x251d17], [0x6f2836, 0x272f3d, 0x20252e, 0x25282e, 0x1c1614]];
+  const IMG_CACHE = {}, ART_MATS = {}, ELEV_MATS = {}, WIN_TEX_CACHE = {}, WIN_MAT_CACHE = {};
+  const BOOK_COLS = [0xb4533c, 0x1e3a5f, 0x4a6b53, 0xe5dac6, 0xc48a35, 0x7c1d26, 0x475569, 0x8b5a3c].map((c) => new THREE.Color(c));
+  const DECOR_COLS = [0xe7dfd1, 0xb66e4e, 0x5f7465].map((c) => new THREE.Color(c));
+  // 二层共用平视天际窗景，其他楼层按照片 URL 缓存
+  const WIN_SPECS = {
+    main: [0, 1, 2].map(fl => fl === 1 ? [fl] : [fl, "share_cover.jpg", 0]),
+    west: [[0, "share_cover.jpg", 0], [1], [2, "share_cover.jpg", 0]],
+    east: [[0, "share_cover.jpg", 0], [1]],
+    n1f:  [[0, "share_cover.jpg", -6], [0, "share_cover.jpg", 4]],
+    n2f: Array(4).fill([1]),
+    n3f:  [[2, "share_cover.jpg", -8], [2, "share_cover.jpg", 6], [2, "share_cover.jpg", -10], [2, "share_cover.jpg", 10]]
   };
+  const LIB_SPEC = {
+    tall1F: [[-8.2, -4.0, Math.PI * 0.5, 1], [-8.2, -0.7, Math.PI * 0.5, 2], [8.2, -4.0, -Math.PI * 0.5, 3], [8.2, -0.7, -Math.PI * 0.5, 4]],
+    tall2F: [[-14.5, -11.9, 0, 5], [14.5, -11.9, 0, 6], [-11.2, 11.9, Math.PI, 7], [-4.6, 11.9, Math.PI, 8], [4.6, 11.9, Math.PI, 9], [11.2, 11.9, Math.PI, 10]],
+    low3F:  [[-9.2, -11.8, 0], [9.2, -11.8, 0], [-9.2, 11.8, Math.PI], [9.2, 11.8, Math.PI], [-15.6, -3.2, Math.PI * 0.5], [-15.6, 3.2, Math.PI * 0.5]],
+    study:  [[-4.6, 0, 3.2], [4.6, 0, 3.2], [-8.2, FH, -8.2], [8.2, FH, -8.2], [-8.2, FH, 9.65], [8.2, FH, 8.6], [1.6, FH * 2, 8.9]],
+    plants: [[-11.6, 0, 8.8, 0.4, 1.15], [11.6, 0, 8.8, 2.1, 1.15], [-5.6, 0, -5.8, 1.2, 1.05], [5.6, 0, -5.8, 3.1, 1.05], [-13.4, FH, -9.4, 0.8, 1.10], [13.4, FH, -9.4, 2.6, 1.10], [-6.1, FH, -11.6, 1.9, 1.10], [6.1, FH, -11.6, 0.4, 1.10], [-13.4, FH, 9.4, 1.5, 1.10], [13.4, FH, 9.4, 3.3, 1.10], [-13.8, FH * 2, -9.6, 0.5, 1.16], [13.8, FH * 2, -9.6, 2.2, 1.16], [-13.8, FH * 2, 9.6, 1.4, 1.16], [13.8, FH * 2, 9.6, 3.0, 1.16], [-14.2, FH * 2, -5.2, 0.9, 1.16], [-14.2, FH * 2, 5.2, 2.5, 1.16]],
+    lounge3F: [[-9.6, -8.6, -6.8, 1, true], [9.6, -8.6, -6.8, 1, false], [-9.6, 8.8, 7.0, -1, false], [9.6, 9.1, 7.4, -1, true]],
+    chairs3F: [[9.6, -1.6, Math.PI * 0.5, 1.04], [9.6, 1.6, Math.PI * 0.5, 1.04], [-12.6, -1.55, 0.55, 1.10], [-12.6, 1.55, 2.55, 1.10]],
+    arts3F: [["share_cover.jpg", 16.64, -5.8, -Math.PI * 0.5, 4.1, 2.0], ["share_cover.jpg", 16.64, 0.0, -Math.PI * 0.5, 4.1, 2.0], ["share_cover.jpg", 16.64, 5.8, -Math.PI * 0.5, 4.1, 2.0], ["share_cover.jpg", -9.0, 12.64, Math.PI, 3.2, 1.85], ["share_cover.jpg", 9.0, 12.64, Math.PI, 3.2, 1.85], ["share_cover.jpg", -14.05, -12.64, 0, 2.4, 1.80], ["share_cover.jpg", -16.64, -10.45, Math.PI * 0.5, 2.0, 1.75], ["share_cover.jpg", 14.05, -12.64, 0, 2.4, 1.80]],
+    readers: [[-6.85, 0, -1.25, -1.28, 0, 0.99], [6.25, 0, -0.35, 0.28, 2, 0.96], [4.35, FH, 10.65, 0.18, 1, 0.98], [-6.15, FH, -8.35, -1.48, 3, 0.96], [3.75, FH * 2, 8.85, -1.52, 5, 0.97], [-14.35, FH * 2, -2.85, -1.80, 4, 0.99]]
+  };
+  let A = null, libScreen = null, lastWinNight = null;
+  const mkMat = (col, rough = 0.72, metal = 0.05, opts = {}) => new THREE.MeshStandardMaterial(Object.assign({ color: col, roughness: rough, metalness: metal, envMapIntensity: 0.30 }, opts));
+  const mkCanvas = (w, h, fn, rep) => { const c = document.createElement("canvas"); c.width = w; c.height = h; fn(c.getContext("2d"), w, h); const t = new THREE.CanvasTexture(c); if (rep) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]); } t.anisotropy = 8; t.encoding = THREE.sRGBEncoding; return t; };
+  const loadImgOnce = (url) => IMG_CACHE[url] || (IMG_CACHE[url] = new Promise((res) => { const im = new Image(); if (location.protocol !== "file:") im.crossOrigin = "anonymous"; im.onload = () => res(im); im.onerror = () => { delete IMG_CACHE[url]; res(null); }; im.src = url; }));
+  function makeWinPack(fl, url) {
+    if (fl === 1) url = "daylight-2f";
+    const s3 = fl === 2, mk = `${url}|${s3 ? 1 : 0}`;
+    if (!WIN_TEX_CACHE[url]) {
+      const W = 1024, H = 256, c = document.createElement("canvas"); c.width = W; c.height = H;
+      const ctx = c.getContext("2d"), tex = new THREE.CanvasTexture(c);
+      tex.encoding = THREE.sRGBEncoding; tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping; tex.anisotropy = 8;
+      const paintSky = () => {
+        const g = ctx.createLinearGradient(0, 0, 0, H);
+        [[0, "#4a84bf"], [0.45, "#80b1dc"], [0.76, "#bed4e6"], [0.90, "#9ab399"], [1, "#5c7b5a"]].forEach(([p, col]) => g.addColorStop(p, col));
+        ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+        [[120, 69, 140, 22], [380, 57, 170, 26], [670, 74, 155, 23], [910, 61, 130, 20]].forEach(([cx, cy, rw, rh]) => { const cg = ctx.createRadialGradient(cx, cy, 6, cx, cy, rw); cg.addColorStop(0, "rgba(245,248,252,0.64)"); cg.addColorStop(1, "rgba(220,235,248,0)"); ctx.fillStyle = cg; ctx.beginPath(); ctx.ellipse(cx, cy, rw, rh, 0, 0, Math.PI * 2); ctx.fill(); });
+      };
+      paintSky();
+      if (fl === 1) for (const [x, y, w] of [[36,183,165],[210,169,104],[455,191,230],[762,178,148]]) {
+        ctx.fillStyle = "#afbdc4"; ctx.fillRect(x, y, w, 218-y);
+        ctx.fillStyle = "#879fae"; for (let k = x+6; k < x+w-6; k+=15) ctx.fillRect(k, y+6, 9, 7);
+      }
+      const readyPromise = fl === 1 ? Promise.resolve() : loadImgOnce(R + url).then((img) => {
+        if (!img || img.width <= 0) return;
+        const iw = img.width, ih = img.height, srcH = Math.min(ih * 0.62, iw / 3.2), topY = 30, srcY = Math.max(0, Math.min(ih - srcH, ih * 0.16));
+        paintSky(); ctx.drawImage(img, 0, srcY, iw, srcH, 0, topY, W, H - topY);
+        const ft = ctx.createLinearGradient(0, topY - 4, 0, topY + 34); ft.addColorStop(0, "rgba(136,182,222,0.88)"); ft.addColorStop(1, "rgba(136,182,222,0)"); ctx.fillStyle = ft; ctx.fillRect(0, Math.max(0, topY - 4), W, 38);
+        const vl = ctx.createLinearGradient(0, 0, 0, H); vl.addColorStop(0, "rgba(226,238,248,0.12)"); vl.addColorStop(1, "rgba(96,126,102,0.16)"); ctx.fillStyle = vl; ctx.fillRect(0, 0, W, H); tex.needsUpdate = true;
+      });
+      WIN_TEX_CACHE[url] = { tex, readyPromise }; tex.userData = tex.userData || {}; tex.userData._sharedGpu = true;
+    }
+    const ent = WIN_TEX_CACHE[url];
+    if (!WIN_MAT_CACHE[mk]) { WIN_MAT_CACHE[mk] = new THREE.MeshBasicMaterial({ map: ent.tex, color: s3 ? 0xc2d0dc : 0xeef3f7 }); WIN_MAT_CACHE[mk].userData._sharedGpu = true; }
+    return { mat: WIN_MAT_CACHE[mk], readyPromise: ent.readyPromise };
+  }
+  const markSharedGpu = (o) => { if (!o) return o; if (o.userData) o.userData._sharedGpu = true; else if (o.isTexture) o.userData = { _sharedGpu: true }; if (o.map) { o.map.userData = o.map.userData || {}; o.map.userData._sharedGpu = true; } return o; };
+  function ensureInteriorAssets() {
+    if (A) return A;
+    const mkWood = (oak) => mkCanvas(512, 512, (c) => { c.fillStyle = oak ? "#4b3522" : "#7e6b58"; c.fillRect(0, 0, 512, 512); const st = oak ? 16 : 32, bw = oak ? 11 : 24; for (let x = 0; x < 512; x += st) { c.fillStyle = oak ? (x % 32 === 0 ? "#b58c62" : "#a87f56") : (x % 64 === 0 ? "#958069" : "#8c7760"); c.fillRect(x, 0, bw, 512); c.fillStyle = oak ? "#4a3320" : "#6e5b49"; c.fillRect(x + bw, 0, st - bw, 512); } }, oak ? [3, 1] : [3, 2]);
+    const mkRug = (bg, st) => mkCanvas(256, 256, (c) => { c.fillStyle = bg; c.fillRect(0, 0, 256, 256); for (let y = 0; y < 256; y += 4) { c.fillStyle = y % 8 === 0 ? "rgba(255,250,242,0.08)" : "rgba(40,30,22,0.08)"; c.fillRect(0, y, 256, 2); } for (let x = 0; x < 256; x += 6) { c.fillStyle = "rgba(50,38,28,0.05)"; c.fillRect(x, 0, 2, 256); } c.strokeStyle = st; c.lineWidth = 10; c.strokeRect(12, 12, 232, 232); c.strokeStyle = "rgba(255,248,236,0.28)"; c.lineWidth = 2; c.strokeRect(22, 22, 212, 212); });
+    const TEX_STONE = mkCanvas(512, 512, (c) => { c.fillStyle = "#b8b0a3"; c.fillRect(0, 0, 512, 512); const t = ["#cfc8bc", "#cac2b5", "#d3ccc0", "#c7bfb2"]; for (let r = 0; r < 8; r++) for (let k = 0; k < 8; k++) { c.fillStyle = t[(r * 3 + k) % 4]; c.fillRect(k * 64 + 2, r * 64 + 2, 60, 60); c.fillStyle = "rgba(96,88,78,0.06)"; c.fillRect(k * 64 + 6, r * 64 + 6, 52, 52); } for (let i = 0; i < 420; i++) { c.fillStyle = i % 2 === 0 ? "rgba(110,102,90,0.12)" : "rgba(250,246,238,0.14)"; c.fillRect((i * 197 + 29) % 512, (i * 313 + 61) % 512, 2, 2); } }, [7, 6]);
+    const TEX_WOOD = mkCanvas(512, 512, (c) => { c.fillStyle = "#b89670"; c.fillRect(0, 0, 512, 512); for (let y = 0; y < 512; y += 32) { c.fillStyle = ["#bfa07a", "#b6946e", "#c2a47e", "#b2906a"][(y / 32) % 4]; c.fillRect(0, y, 512, 30); c.fillStyle = "rgba(58,38,22,0.08)"; c.fillRect(0, y + 30, 512, 2); c.fillRect(((y * 11 + 43) % 420) + 40, y, 2, 32); } }, [4, 4]);
+    const wins = {}, winPromises = [], seenWP = new Set();
+    Object.keys(WIN_SPECS).forEach((k) => { wins[k] = WIN_SPECS[k].map(([fl, u]) => { const p = makeWinPack(fl, u); if (!seenWP.has(p.readyPromise)) { seenWP.add(p.readyPromise); winPromises.push(p.readyPromise); } return p.mat; }); });
+    A = {
+      TEX_STONE, TEX_WOOD, TEX_SLAT: mkWood(false), wins, winPromises,
+      BOX: new THREE.BoxGeometry(1, 1, 1), CYL: new THREE.CylinderGeometry(1, 1, 1, 12), PLN: new THREE.PlaneGeometry(1, 1),
+      VASE: new THREE.CylinderGeometry(0.042, 0.068, 0.17, 12), CUP: new THREE.CylinderGeometry(0.05, 0.06, 0.14, 12),
+      SHD_D: new THREE.CylinderGeometry(0.11, 0.16, 0.18, 14), SHD_F: new THREE.CylinderGeometry(0.18, 0.26, 0.34, 14), BAS_F: new THREE.CylinderGeometry(0.22, 0.25, 0.05, 14),
+      BTN_G: new THREE.CircleGeometry(0.032, 12), ERING_G: new THREE.RingGeometry(0.88, 0.98, 48), XRING_G: new THREE.RingGeometry(1.05, 1.28, 36),
+      M_BOOK: mkMat(0xffffff, 0.70, 0.03), M_DEC: mkMat(0xffffff, 0.46, 0.04), M_OAK_C: mkMat(0xb69066, 0.54, 0.04, { map: TEX_WOOD }), M_BACK: mkMat(0x2b2520, 0.80, 0.04),
+      M_LINEN: mkMat(0xe6ddd0, 0.86, 0.02), M_BRONZE: mkMat(0x4b3d33, 0.36, 0.52), M_OSLAT: mkMat(0xffffff, 0.56, 0.04, { map: mkWood(true) }), M_ORIB: mkMat(0xb58c62, 0.54, 0.04),
+      M_STOP: mkMat(0x232830, 0.34, 0.14), M_PLINTH: mkMat(0x181c22, 0.58, 0.22), M_CAP: mkMat(0x3f4a5a, 0.54, 0.24),
+      M_RUGW: mkMat(0xffffff, 0.92, 0, { map: mkRug("#a98d73", "#7d6048") }), M_RUGS: mkMat(0xffffff, 0.92, 0, { map: mkRug("#8f9482", "#676c5b") }),
+      M_LED: mkMat(0xfff4dc, 0.25, 0, { emissive: 0xffe0a6, emissiveIntensity: 1.05 }), M_LEDR: mkMat(0xffe8b8, 0.2, 0, { emissive: 0xffc66e, emissiveIntensity: 1.35 }), M_LEDC: mkMat(0xfff6e0, 0.2, 0, { emissive: 0xffe0a3, emissiveIntensity: 1.3 }),
+      M_SHADE: mkMat(0xc2a67d, 0.78, 0, { emissive: 0xffc46b, emissiveIntensity: 0.20 }),
+      M_GLASS: new THREE.MeshLambertMaterial({ color: 0xc8dce8, transparent: true, opacity: 0.11, depthWrite: false, side: THREE.DoubleSide }),
+      M_WPANE: new THREE.MeshBasicMaterial({ color: 0x9bb3c8, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide }),
+      M_SKY: new THREE.MeshBasicMaterial({ map: mkCanvas(512, 512, (c) => { const g = c.createRadialGradient(256, 256, 24, 256, 256, 350); [[0, "#d8e3ee"], [0.45, "#c4d7ea"], [0.85, "#a6c2de"], [1, "#89afd4"]].forEach(([p, col]) => g.addColorStop(p, col)); c.fillStyle = g; c.fillRect(0, 0, 512, 512); }) }),
+      M_SHAD: new THREE.MeshBasicMaterial({ map: mkCanvas(128, 128, (c) => { const rr = (x, y, w, h, r) => { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); c.fill(); }; c.filter = "blur(12px)"; c.fillStyle = "rgba(26,20,15,0.68)"; rr(16, 16, 96, 96, 26); c.filter = "blur(5px)"; c.fillStyle = "rgba(22,17,12,0.92)"; rr(22, 22, 84, 84, 20); c.filter = "none"; }), transparent: true, opacity: 0.62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+      M_POOL: new THREE.MeshBasicMaterial({ map: mkCanvas(128, 128, (c) => { const g = c.createRadialGradient(64, 64, 4, 64, 64, 60); g.addColorStop(0, "rgba(255,192,68,0.96)"); g.addColorStop(0.45, "rgba(255,168,42,0.58)"); g.addColorStop(1, "rgba(255,148,28,0)"); c.fillStyle = g; c.fillRect(0, 0, 128, 128); }), transparent: true, opacity: 0.94, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+      M_SIGN: new THREE.MeshBasicMaterial({ map: mkCanvas(1024, 160, (c) => { c.fillStyle = "#3a2d24"; c.fillRect(0, 0, 1024, 160); c.strokeStyle = "#c9a66b"; c.lineWidth = 4; c.strokeRect(10, 10, 1004, 140); c.fillStyle = "#f7eedd"; c.textAlign = "center"; c.textBaseline = "middle"; c.font = "bold 54px 'Microsoft YaHei','PingFang SC',sans-serif"; c.fillText("宁波大学 · 真诚图书馆", 512, 66); c.fillStyle = "#d8b87c"; c.font = "600 22px 'Segoe UI',Arial,sans-serif"; c.fillText("NINGBO UNIVERSITY · ZHEN CHENG LIBRARY", 512, 120); }) }),
+      M_MON: new THREE.MeshBasicMaterial({ map: mkCanvas(256, 144, (c) => { c.fillStyle = "#0f1c2e"; c.fillRect(0, 0, 256, 144); c.fillStyle = "#4b3d33"; c.fillRect(0, 0, 256, 22); c.fillStyle = "#f8fafc"; c.font = "bold 11px sans-serif"; c.fillText("NBU LIBRARY OPAC", 12, 15); c.fillStyle = "#1e324a"; c.fillRect(14, 34, 140, 18); c.fillStyle = "#38bdf8"; c.fillRect(160, 34, 46, 18); for (let y = 62; y < 130; y += 16) { c.fillStyle = "#1a2d44"; c.fillRect(14, y, 228, 11); c.fillStyle = "#94a3b8"; c.fillRect(20, y + 3, 120, 4); } }) }),
+      M_DOT: new THREE.MeshBasicMaterial({ color: 0xfbbf24 }),
+      M_ERING: new THREE.MeshBasicMaterial({ color: 0x8c734b, side: THREE.DoubleSide, transparent: true, opacity: 0.28, depthWrite: false }),
+      M_XRING: new THREE.MeshBasicMaterial({ color: 0x8c734b, side: THREE.DoubleSide, transparent: true, opacity: 0.24, depthWrite: false })
+    }; Object.values(A).forEach((v) => { if (v && (v.isBufferGeometry || v.isMaterial || v.isTexture)) markSharedGpu(v); }); return A;
+  }
+  // 高性能 InstancedBatcher：按 (geo, mat, cast, recv, ro, hasColor) 桶输出单个 InstancedMesh
+  const _tP = new THREE.Vector3(), _tS = new THREE.Vector3(), _tQ = new THREE.Quaternion(), _tE = new THREE.Euler();
+  const mkF = (x, y, z, ry = 0, pF = null) => { _tE.set(0, ry, 0); _tQ.setFromEuler(_tE); _tP.set(x, y, z); _tS.set(1, 1, 1); const m = new THREE.Matrix4().compose(_tP, _tQ, _tS); return pF ? m.premultiply(pF) : m; };
+  function createBatcher() {
+    const bk = new Map();
+    const add = (geo, mat, x, y, z, sx, sy, sz, o = {}) => {
+      _tE.set(o.rx || 0, o.ry || 0, o.rz || 0); _tQ.setFromEuler(_tE); _tP.set(x, y, z); _tS.set(sx, sy, sz);
+      const m = new THREE.Matrix4().compose(_tP, _tQ, _tS); if (o.f) m.premultiply(o.f);
+      const cast = o.cast !== undefined ? o.cast : true, recv = o.recv !== undefined ? o.recv : true, ro = o.ro || 0, col = o.col || null;
+      const k = `${geo.uuid}|${mat.uuid}|${cast ? 1 : 0}|${recv ? 1 : 0}|${ro}|${col ? 1 : 0}`;
+      let b = bk.get(k); if (!b) { b = { geo, mat, cast, recv, ro, ms: [], cs: col ? [] : null }; bk.set(k, b); }
+      b.ms.push(m); if (col) b.cs.push(col);
+    };
+    return {
+      box: (w, h, d, x, y, z, mat, o = {}) => { add(A.BOX, mat, x, y, z, w, h, d, o); if (o.solid) INT.obstacles.push({ minX: x - w * 0.5, maxX: x + w * 0.5, minZ: z - d * 0.5, maxZ: z + d * 0.5, minY: y - h * 0.5, maxY: y + h * 0.5 }); },
+      mesh: (geo, mat, x, y, z, sx = 1, sy = 1, sz = 1, o = {}) => add(geo, mat, x, y, z, sx, sy, sz, o),
+      shadow: (x, yB, z, w, d, ry = 0, f = null) => add(A.PLN, A.M_SHAD, x, yB + 0.014, z, w, d, 1, { f, rx: -Math.PI * 0.5, rz: -ry, cast: false, recv: false, ro: 2 }),
+      flush: (root) => { bk.forEach((b) => { const im = new THREE.InstancedMesh(b.geo, b.mat, b.ms.length); for (let i = 0; i < b.ms.length; i++) { im.setMatrixAt(i, b.ms[i]); if (b.cs) im.setColorAt(i, b.cs[i]); } im.instanceMatrix.needsUpdate = true; if (b.cs && im.instanceColor) im.instanceColor.needsUpdate = true; im.castShadow = b.cast; im.receiveShadow = b.recv; if (b.ro) im.renderOrder = b.ro; im.frustumCulled = false; im.matrixAutoUpdate = false; im.updateMatrix(); root.add(im); }); bk.clear(); }
+    };
+  }
+  const getArtMat = (url) => { if (!ART_MATS[url]) { const tex = markSharedGpu(new THREE.Texture()); tex.encoding = THREE.sRGBEncoding; ART_MATS[url] = { mat: markSharedGpu(new THREE.MeshBasicMaterial({ map: tex })), p: loadImgOnce(url).then((im) => { if (im && im.width > 0) { tex.image = im; tex.needsUpdate = true; } }) }; } INT.pendingPromises.push(ART_MATS[url].p); return ART_MATS[url].mat; };
+  const getElevMat = (lb) => ELEV_MATS[lb] || (ELEV_MATS[lb] = markSharedGpu(new THREE.MeshBasicMaterial({ map: mkCanvas(160, 64, (c) => { c.fillStyle = "#0b111c"; c.fillRect(0, 0, 160, 64); c.strokeStyle = "#475569"; c.lineWidth = 4; c.strokeRect(2, 2, 156, 60); c.fillStyle = "#fbbf24"; c.font = "bold 32px 'Segoe UI',monospace"; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText(`▲ ${lb}`, 80, 33); }) })));
+  function box(parent, w, h, d, x, y, z, mat, solid = false, rx = 0, ry = 0, rz = 0) {
+    const B = parent && parent.userData && parent.userData._batcher;
+    if (B) { B.box(w, h, d, x, y, z, mat, { solid, rx, ry, rz, cast: !mat.transparent, recv: !mat.transparent }); return null; }
+    const m = new THREE.Mesh(A ? A.BOX : new THREE.BoxGeometry(1, 1, 1), mat); m.scale.set(w, h, d); m.position.set(x, y, z); if (rx || ry || rz) m.rotation.set(rx, ry, rz);
+    m.castShadow = m.receiveShadow = !mat.transparent; parent.add(m);
+    if (solid) INT.obstacles.push({ minX: x - w * 0.5, maxX: x + w * 0.5, minZ: z - d * 0.5, maxZ: z + d * 0.5, minY: y - h * 0.5, maxY: y + h * 0.5 });
+    return m;
+  }
+  function addContactShadow(parent, x, yB, z, w, d, ry = 0) {
+    const B = parent && parent.userData && parent.userData._batcher; if (B) return B.shadow(x, yB, z, w, d, ry);
+    const s = new THREE.Mesh(A.PLN, A.M_SHAD); s.scale.set(w, d, 1); s.rotation.set(-Math.PI * 0.5, 0, -ry); s.position.set(x, yB + 0.014, z); s.renderOrder = 2; parent.add(s);
+  }
+  function placeGLBTracked(parent, path, x, y, z, ry, sc, sh, onEx) {
+    if (sh) addContactShadow(parent, sh.x, sh.yBase, sh.z, sh.w, sh.d, sh.ry || 0);
+    if (!window.placeExternalGLB) return Promise.resolve(null);
+    const p = new Promise((res) => { let ok = false; const fin = (v) => { if (!ok) { ok = true; res(v); } }; try { const r = window.placeExternalGLB(parent, path, x, y, z, ry, sc, (cl) => { if (parent?.userData?._disposed) { cl?.removeFromParent?.(); fin(null); return; } try { if (onEx) onEx(cl); } catch (_) {} fin(cl); }); if (r && r.then) r.then(() => fin(null)).catch(() => fin(null)); } catch (_) { fin(null); } });
+    INT.pendingPromises.push(p); return p;
+  }
+  function addArtFrame(parent, imgPath, x, y, z, ry, w = 4.6, h = 2.2) {
+    ensureInteriorAssets(); box(parent, w + 0.24, h + 0.24, 0.12, x, y, z, A.M_BRONZE, false, 0, ry, 0);
+    const pic = new THREE.Mesh(A.PLN, getArtMat(imgPath)); pic.scale.set(w, h, 1); pic.position.set(x + Math.sin(ry) * 0.08, y, z + Math.cos(ry) * 0.08); pic.rotation.y = ry; parent.add(pic);
+  }
+  function fitWinPlane(w, h, uC = 0.5) {
+    const g = new THREE.PlaneGeometry(w, h), uv = g.attributes.uv, asp = w / Math.max(0.1, h), sU = asp <= 4 ? Math.min(0.96, (asp / 4) * 0.96) : 0.96, sV = asp <= 4 ? 0.96 : Math.max(0.55, (4 / asp) * 0.96);
+    const cU = Math.max(0.02 + sU * 0.5, Math.min(0.98 - sU * 0.5, uC)), cV = Math.max(0.02 + sV * 0.5, Math.min(0.98 - sV * 0.5, 0.52));
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, cU + (uv.getX(i) - 0.5) * sU, cV + (uv.getY(i) - 0.5) * sV);
+    uv.needsUpdate = true; return g;
+  }
+  function addWin(parent, B, w, h, x, y, z, ry, mD, fl, uC, cm) {
+    const f = mkF(x, y, z, ry), pic = new THREE.Mesh(fitWinPlane(w, h, uC), cm || A.wins.main[Math.max(0, Math.min(2, fl))]);
+    pic.position.set(x, y, z); pic.rotation.y = ry; parent.add(pic); B.mesh(A.PLN, A.M_WPANE, 0, 0, 0.03, w, h, 1, { f, cast: false, recv: false });
+    const nC = Math.max(2, Math.round(w / 2.6)), iW = Math.max(0.2, w - 0.11);
+    for (let i = 0; i <= nC; i++) B.box(0.11, h, 0.14, -iW * 0.5 + (iW * i) / nC, 0, 0.07, mD, { f });
+    [-h * 0.5 + 0.07, h * 0.18, h * 0.5 - 0.07].forEach((hy, k) => B.box(w, k === 1 ? 0.08 : 0.14, k === 0 ? 0.22 : 0.14, 0, hy, k === 0 ? 0.11 : 0.07, mD, { f }));
+  }
+  function addRail(B, x1, z1, x2, z2, fy, mG, mS, mD) {
+    const dx = x2 - x1, dz = z2 - z1, len = Math.hypot(dx, dz), cx = (x1 + x2) * 0.5, cz = (z1 + z2) * 0.5, isX = Math.abs(dx) >= Math.abs(dz), nP = Math.max(2, Math.round(len / 2.2));
+    B.box(isX ? len : 0.06, 0.96, isX ? 0.06 : len, cx, fy + 0.50, cz, mG, { cast: false, recv: false });
+    B.box(isX ? len : 0.12, 0.06, isX ? 0.12 : len, cx, fy + 0.03, cz, mS); B.box(isX ? len : 0.13, 0.07, isX ? 0.13 : len, cx, fy + 1.00, cz, mD);
+    for (let i = 0; i <= nP; i++) B.box(0.055, 1.02, 0.055, x1 + (dx * i) / nP, fy + 0.51, z1 + (dz * i) / nP, mS);
+  }
+  function addStair(B, xc, z0, z1, yB, w, mStep, mRail, mSof) {
+    const n = 20, sZ = z1 - z0, dz = sZ / n, dy = (FH - 0.14) / n, len = Math.hypot(sZ, FH - 0.14), rx = -Math.sign(sZ) * Math.atan2(FH - 0.14, Math.abs(sZ)), zM = (z0 + z1) * 0.5, yM = yB + (FH - 0.14) * 0.5;
+    for (let i = 0; i < n; i++) B.box(w, dy * 1.08, Math.abs(dz) + 0.06, xc, yB + (i + 0.5) * dy, z0 + (i + 0.5) * dz, mStep);
+    B.box(w + 0.04, 0.20, Math.max(0.5, len - 0.18), xc, yM - 0.18, zM, mSof, { rx });
+    [-w * 0.5 + 0.05, w * 0.5 - 0.05].forEach((ox) => { B.box(0.10, 0.24, Math.max(0.5, len - 0.06), xc + ox, yM - 0.10, zM, mRail, { rx }); B.box(0.08, 0.08, len, xc + ox, yM + 0.94, zM, mRail, { rx }); for (let p = 0; p <= 8; p++) { const t = p / 8, pw = p === 0 || p === 8 ? 0.075 : 0.05; B.box(pw, 0.98, pw, xc + ox, yB + t * (FH - 0.14) + 0.49, z0 + t * sZ, mRail); } });
+  }
+  function addElevator(parent, B, totalH, floors, mG, mD, mS, mO) {
+    B.box(3.4, totalH - 0.4, 2.1, 0, (totalH - 0.4) * 0.5, -11.4, mG, { solid: true, cast: false, recv: false });
+    [[-1.72, -10.35], [1.72, -10.35], [-1.72, -12.45], [1.72, -12.45]].forEach(([px, pz]) => B.box(0.13, totalH - 0.3, 0.13, px, (totalH - 0.3) * 0.5, pz, mD));
+    [-0.92, 0.92].forEach((gx) => B.box(0.08, totalH - 0.6, 0.08, gx, (totalH - 0.6) * 0.5, -12.24, mS));
+    [-0.36, 0, 0.36].forEach((cx) => B.box(0.025, totalH - 0.8, 0.025, cx, (totalH - 0.8) * 0.5, -11.4, mS));
+    B.box(1.66, 1.8, 0.14, 0, totalH * 0.55, -12.16, mD); B.box(3.68, 0.30, 2.38, 0, totalH - 0.46, -11.4, A.M_CAP);
+    const cab = new THREE.Group(), cB = createBatcher(); cab.position.set(0, 0, -11.4);
+    [[3.06, 0.14, 1.84, 0, 0.07, 0, mO], [3.12, 0.10, 1.90, 0, 0.05, 0, mS], [3.06, 0.18, 1.86, 0, 2.86, 0, mD], [2.65, 0.045, 0.045, 0, 0.96, -0.78, mS], [0.045, 0.045, 1.48, -1.38, 0.96, 0, mS], [0.045, 0.045, 1.48, 1.38, 0.96, 0, mS], [0.04, 2.42, 0.06, 0, 1.32, 0.86, mS]].forEach((a) => cB.box(a[0], a[1], a[2], a[3], a[4], a[5], a[6]));
+    [[-1.48, -0.86], [1.48, -0.86], [-1.48, 0.86], [1.48, 0.86]].forEach(([px, pz]) => cB.box(0.09, 2.75, 0.09, px, 1.48, pz, mS));
+    [-0.64, 0.64].forEach((dx) => cB.box(1.24, 2.38, 0.04, dx, 1.32, 0.86, mG, { cast: false, recv: false }));
+    cB.mesh(A.PLN, A.M_LEDC, 0, 2.75, 0, 2.5, 1.3, 1, { rx: Math.PI * 0.5, cast: false, recv: false });
+    cB.flush(cab); parent.add(cab); INT.elevatorCab = cab; INT.elevatorTargetY = 0;
+    for (let fl = 0; fl < floors; fl++) {
+      const fy = fl * FH;
+      B.box(3.46, 0.12, 2.18, 0, fy - 0.06, -11.4, mD); B.box(3.38, 0.20, 0.14, 0, fy + 2.58, -10.30, mS); B.box(0.20, 0.44, 0.06, 1.92, fy + 1.25, -10.30, mS);
+      [-1.56, 1.56].forEach((px) => B.box(0.22, 2.62, 0.14, px, fy + 1.31, -10.30, mS));
+      const disp = new THREE.Mesh(A.PLN, getElevMat(`${fl + 1}F`)); disp.scale.set(0.68, 0.26, 1); disp.position.set(0, fy + 2.86, -10.22); parent.add(disp);
+      B.mesh(A.BTN_G, A.M_DOT, 1.92, fy + 1.28, -10.26, 1, 1, 1, { cast: false, recv: false }); B.mesh(A.ERING_G, A.M_ERING, 0, fy + 0.02, -9.2, 1, 1, 1, { rx: -Math.PI * 0.5, cast: false, recv: false });
+    }
+  }
+  // 参数化合并高/矮橡木开放格书柜（全部书脊 + 花瓶合批至单 InstancedMesh + setColorAt）
+  function addBookcase(B, x, yB, z, ry, tall, trimM, seed) {
+    const f = mkF(x, yB, z, ry), sd = seed != null ? seed : Math.abs(Math.round(x * 7 + z * 13)), W = tall ? 2.50 : 3.06, H = tall ? 2.04 : 0.66, yM = tall ? 1.12 : 0.41;
+    B.shadow(0, 0, 0, tall ? 3.15 : 3.70, 0.92, 0, f); B.box(tall ? 2.48 : 3.06, tall ? 0.10 : 0.07, 0.44, 0, tall ? 0.05 : 0.035, 0, trimM, { f }); B.box(W, H, 0.04, 0, yM, tall ? -0.20 : -0.21, A.M_BACK, { f });
+    (tall ? [0.12, 0.52, 0.92, 1.32, 1.72, 2.11] : [0.09, 0.41]).forEach((sy) => B.box(W, tall ? 0.04 : 0.036, 0.44, 0, sy, 0, A.M_OAK_C, { f }));
+    (tall ? [-1.23, -0.41, 0.41, 1.23] : [-1.51, -0.75, 0, 0.75, 1.51]).forEach((dx) => B.box(0.045, H, 0.45, dx, yM, 0, A.M_OAK_C, { f }));
+    B.box(tall ? 2.54 : 3.10, tall ? 0.03 : 0.025, 0.47, 0, tall ? 2.145 : 0.735, 0, trimM, { f }); B.box(tall ? 2.62 : 3.20, tall ? 0.055 : 0.045, tall ? 0.52 : 0.53, 0, tall ? 2.185 : 0.77, 0, A.M_OAK_C, { f });
+    (tall ? [0.14, 0.54, 0.94, 1.34, 1.74] : [0.11, 0.43]).forEach((sy, r) => (tall ? [-0.82, 0, 0.82] : [-1.13, -0.375, 0.375, 1.13]).forEach((cx, c) => {
+      const h0 = tall ? Math.abs(sd * 7 + r * 11 + c * 5) : ((sd + r * 5 + c * 3) % 7), nB = tall ? 5 : 4;
+      for (let b = 0; b < nB; b++) { const bh = tall ? (0.21 + ((h0 + b * 3) % 4) * 0.032) : (0.16 + ((h0 + b * 2) % 4) * 0.024), lean = b === nB - 1 && (h0 + r) % 2 === 0; B.box((tall ? 0.044 : 0.042) + (b % 2) * (tall ? 0.014 : 0.012), bh, tall ? 0.23 : 0.22, cx - (tall ? 0.28 : 0.22) + b * (tall ? 0.072 : 0.068) + (lean ? (tall ? 0.045 : 0.04) : 0), sy + bh * 0.5, 0.02, A.M_BOOK, { f, rz: lean ? -0.24 : 0, cast: false, col: BOOK_COLS[(h0 + b) % 8] }); }
+      if (tall && (r + c + sd) % 3 === 0) { B.box(0.20, 0.042, 0.16, cx + 0.21, sy + 0.021, 0.03, A.M_BOOK, { f, cast: false, col: BOOK_COLS[(h0 + 3) % 8] }); B.box(0.17, 0.038, 0.14, cx + 0.21, sy + 0.061, 0.03, A.M_BOOK, { f, cast: false, col: BOOK_COLS[(h0 + 5) % 8] }); }
+      else if (tall || (r + c + sd) % 3 === 0) B.mesh(A.VASE, A.M_DEC, cx + (tall ? 0.22 : 0.14), sy + 0.085, 0.04, 1, 1, 1, { f, cast: false, col: DECOR_COLS[h0 % 3] });
+    }));
+    if (!tall) { const to = ((sd % 3) - 1) * 0.42; B.box(0.26, 0.028, 0.19, to - 0.48, 0.806, 0.02, A.M_BOOK, { f, cast: false, col: BOOK_COLS[sd % 8] }); B.box(0.22, 0.024, 0.16, to - 0.46, 0.832, 0.02, A.M_BOOK, { f, cast: false, col: BOOK_COLS[(sd + 3) % 8] }); }
+    const wX = Math.abs(Math.cos(ry)) > 0.5, hw = wX ? (tall ? 1.32 : 1.55) : 0.34, hd = wX ? 0.34 : (tall ? 1.32 : 1.55);
+    INT.obstacles.push({ minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd, minY: yB, maxY: yB + (tall ? 2.25 : 0.9) });
+  }
+  function addChair(B, x, yB, z, ry, mS, pF = null) {
+    const f = mkF(x, yB, z, ry, pF); B.shadow(0, 0, 0, 0.78, 0.76, 0, f);
+    [[-0.21, -0.20], [0.21, -0.20], [-0.21, 0.20], [0.21, 0.20]].forEach(([lx, lz]) => B.box(0.04, 0.44, 0.04, lx, 0.22, lz, A.M_OAK_C, { f }));
+    [[0.48, 0.04, 0.46, 0, 0.45, 0, A.M_OAK_C], [0.44, 0.045, 0.42, 0, 0.49, 0.01, A.M_LINEN], [0.04, 0.38, 0.04, -0.21, 0.65, -0.20, A.M_OAK_C], [0.04, 0.38, 0.04, 0.21, 0.65, -0.20, A.M_OAK_C], [0.46, 0.16, 0.04, 0, 0.77, -0.20, A.M_OAK_C], [0.40, 0.13, 0.035, 0, 0.76, -0.175, A.M_LINEN], [0.42, 0.025, 0.025, 0, 0.16, -0.20, mS]].forEach((a) => B.box(a[0], a[1], a[2], a[3], a[4], a[5], a[6], { f }));
+  }
+  function addStudySet(B, x, yB, z, ry, mS) {
+    const f = mkF(x, yB, z, ry); B.shadow(0, 0, 0, 3.60, 1.85, 0, f);
+    [[2.86, 0.065, 1.32, 0, 0.76, 0, A.M_OAK_C], [2.74, 0.045, 1.18, 0, 0.71, 0, A.M_BRONZE], [2.48, 0.04, 0.04, 0, 0.16, 0, mS], [2.52, 0.22, 0.045, 0, 0.90, 0, A.M_OAK_C]].forEach((a) => B.box(a[0], a[1], a[2], a[3], a[4], a[5], a[6], { f }));
+    [-1.24, 1.24].forEach((lx) => { [-0.50, 0.50].forEach((lz) => B.box(0.06, 0.70, 0.06, lx, 0.35, lz, mS, { f })); B.box(0.05, 0.05, 1.04, lx, 0.16, 0, mS, { f }); });
+    [-0.76, 0.76].forEach((lx, k) => { B.box(0.16, 0.02, 0.16, lx, 0.80, 0, A.M_BRONZE, { f }); B.box(0.03, 0.34, 0.03, lx, 0.97, 0, A.M_BRONZE, { f }); B.mesh(A.SHD_D, A.M_SHADE, lx, 1.16, 0, 1, 1, 1, { f, cast: false }); [-0.36, 0.36].forEach((pz) => B.mesh(A.PLN, A.M_POOL, lx, 0.803, pz, 1.22, 0.88, 1, { f, rx: -Math.PI * 0.5, cast: false, recv: false, ro: 3 })); B.box(0.22, 0.036, 0.16, lx + (k ? -0.34 : 0.34), 0.81, k ? 0.28 : -0.28, A.M_BOOK, { f, cast: false, col: BOOK_COLS[(k * 2 + 1) % 8] }); });
+    [-0.74, 0.74].forEach((cx) => { addChair(B, cx, 0, -0.78, 0, mS, f); addChair(B, cx, 0, 0.78, Math.PI, mS, f); });
+    const wX = Math.abs(Math.cos(ry)) > 0.5, hw = wX ? 1.50 : 0.72, hd = wX ? 0.72 : 1.50;
+    INT.obstacles.push({ minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd, minY: yB, maxY: yB + 1.15 });
+  }
+  function addCoffeeTable(parent, B, x, yB, z, ry, mD, bookX) {
+    const f = mkF(x, yB, z, ry), bp = new THREE.Vector3(-0.26, 0.47, 0.02).applyMatrix4(f);
+    B.shadow(0, 0, 0, 2.45, 1.36, 0, f); B.box(1.92, 0.055, 0.96, 0, 0.44, 0, A.M_OAK_C, { f });
+    [-0.78, 0.78].forEach((lx) => { B.box(0.04, 0.41, 0.04, lx, 0.205, -0.38, mD, { f }); B.box(0.04, 0.41, 0.04, lx, 0.205, 0.38, mD, { f }); B.box(0.04, 0.04, 0.80, lx, 0.03, 0, mD, { f }); });
+    if (bookX) bookX.push({ x: bp.x, y: bp.y, z: bp.z, ry: ry + 0.18, s: 0.90 }); else placeGLBTracked(parent, P3 + "lib_books.glb", bp.x, bp.y, bp.z, ry + 0.18, 0.90, null);
+    B.mesh(A.CUP, A.M_DEC, 0.52, 0.54, -0.06, 1, 1, 1, { f, cast: false, col: DECOR_COLS[0] });
+  }
+  function addReception(parent, B, mD, mG, mS, bookX) {
+    B.shadow(0, 0, -2.2, 8.0, 2.05); B.shadow(0, 0, -6.2, 10.4, 1.15);
+    [[6.6, 0.14, 1.02, 0, 0.07, -2.2, A.M_PLINTH], [6.66, 0.045, 1.08, 0, 0.12, -2.2, A.M_LEDR, { cast: false, recv: false }], [6.8, 0.84, 1.18, 0, 0.56, -2.2, A.M_OSLAT, { solid: true }], [7.04, 0.03, 1.26, 0, 0.99, -2.2, mG], [7.18, 0.09, 1.38, 0, 1.05, -2.18, A.M_STOP], [3.2, 0.14, 0.36, 0, 1.16, -1.68, A.M_STOP], [9.4, 4.15, 0.36, 0, 2.08, -6.2, A.M_OSLAT, { solid: true }], [9.5, 0.08, 0.44, 0, 4.18, -6.2, mD], [9.46, 0.14, 0.42, 0, 0.07, -6.2, A.M_PLINTH], [5.84, 0.78, 0.09, 0, 3.52, -5.98, A.M_BRONZE], [5.88, 0.035, 0.11, 0, 3.92, -5.97, mG], [5.88, 0.035, 0.11, 0, 3.12, -5.97, mG], [4.6, 0.05, 0.08, 0, 3.04, -5.82, A.M_LED, { cast: false, recv: false }]].forEach((a) => B.box(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7] || {}));
+    for (let sx = -3.2; sx <= 3.21; sx += 0.26) B.box(0.07, 0.80, 0.06, sx, 0.56, -1.59, A.M_ORIB);
+    for (let rx = -4.45; rx <= 4.46; rx += 0.32) if (Math.abs(rx) > 2.75) B.box(0.08, 4.05, 0.08, rx, 2.08, -5.99, A.M_ORIB);
+    [-1.85, 1.85].forEach((mx) => { B.box(0.26, 0.025, 0.18, mx, 1.107, -2.42, mD); B.box(0.05, 0.24, 0.04, mx, 1.225, -2.39, mD, { rx: -0.12 }); B.box(0.62, 0.36, 0.03, mx, 1.435, -2.41, mD); B.mesh(A.PLN, A.M_MON, mx, 1.435, -2.428, 0.58, 0.32, 1, { ry: Math.PI, cast: false, recv: false }); addChair(B, mx, 0, -3.30, 0, mS); });
+    B.mesh(A.PLN, A.M_SIGN, 0, 3.52, -5.925, 5.55, 0.68, 1, { cast: false, recv: false });
+    if (bookX) bookX.push({ x: 0, y: 1.095, z: -2.35, ry: 0.18, s: 0.88 }); else placeGLBTracked(parent, P3 + "lib_books.glb", 0, 1.095, -2.35, 0.18, 0.88, null);
+    addLibHeroScreen(parent, B, mG);
+  }
+  function addLibHeroScreen(parent, B, mG) {
+    const W = 1024, H = 440, cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+    const ctx = cv.getContext("2d"), tex = new THREE.CanvasTexture(cv); tex.encoding = THREE.sRGBEncoding; tex.anisotropy = 8;
+    const slides = [["share_cover.jpg", "真诚图书馆 · 建校四十周年典藏"], ["share_cover.jpg", "宁大南门礼仪轴 · 实事求是"], ["share_cover.jpg", "宁波大学校史馆 · 10:29 红砖钟楼"], ["share_cover.jpg", "潘天寿艺术学院 · 东海之滨"], ["share_cover.jpg", "包玉书 · 龙赛 · 宗瑞航海科教群"], ["share_cover.jpg", "宁波大学全校 63 栋 1:1 高清全景"]].map(([u, cap]) => { const s = { cap, img: null }; INT.pendingPromises.push(loadImgOnce(R + u).then((im) => { if (im && im.width > 0) { s.img = im; if (libScreen) libScreen.dirty = true; } })); return s; });
+    const rr = (x, y, w, h, r) => { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); };
+    const draw = (t, isN) => {
+      const bg = ctx.createLinearGradient(0, 0, W, H); bg.addColorStop(0, "#07101f"); bg.addColorStop(0.5, "#0d1a32"); bg.addColorStop(1, "#091326"); ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+      [[190, 90, 260, "rgba(167,32,44,0.22)"], [820, 320, 290, "rgba(56,189,248,0.16)"], [512, 200, 240, "rgba(245,158,11,0.10)"]].forEach(([gx, gy, gr, gc]) => { const rg = ctx.createRadialGradient(gx, gy, 10, gx, gy, gr); rg.addColorStop(0, gc); rg.addColorStop(1, "rgba(0,0,0,0)"); ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H); });
+      ctx.strokeStyle = "rgba(148,163,184,0.06)"; ctx.lineWidth = 1; for (let x = 0; x < W; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); } for (let y = 0; y < H; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+      ctx.fillStyle = "rgba(15,23,42,0.82)"; ctx.fillRect(0, 0, W, 52); ctx.fillStyle = "rgba(245,158,11,0.45)"; ctx.fillRect(0, 51, W, 2);
+      rr(18, 11, 146, 30, 8); ctx.fillStyle = "#a7202c"; ctx.fill(); ctx.fillStyle = "#fff"; ctx.font = "900 16px 'Microsoft YaHei',sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("NBU · 智慧馆情", 91, 26);
+      ctx.textAlign = "left"; ctx.fillStyle = "#f8fafc"; ctx.font = "800 19px 'Microsoft YaHei',sans-serif"; ctx.fillText("宁波大学真诚图书馆 · 实时数字大屏", 178, 27);
+      const now = new Date(), hms = [now.getHours(), now.getMinutes(), now.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+      ctx.textAlign = "right"; ctx.fillStyle = "#38bdf8"; ctx.font = "800 18px monospace"; ctx.fillText(hms, W - 22, 27); ctx.fillStyle = isN ? "#fbbf24" : "#34d399"; ctx.font = "700 14px 'Microsoft YaHei',sans-serif"; ctx.fillText((Math.sin(t * 4) > -0.2 ? "● " : "○ ") + (isN ? "夜间自习开放中" : "全馆开放 · LIVE"), W - 126, 27);
+      rr(18, 66, 262, 320, 14); ctx.fillStyle = "rgba(15,23,42,0.72)"; ctx.fill(); ctx.strokeStyle = "rgba(148,163,184,0.22)"; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.textAlign = "left"; ctx.fillStyle = "#94a3b8"; ctx.font = "700 13px 'Microsoft YaHei',sans-serif"; ctx.fillText("今日累计入馆人次", 34, 92); ctx.fillStyle = "#fbbf24"; ctx.font = "900 36px monospace"; ctx.fillText(String(4820 + Math.floor((t * 0.4) % 90)).replace(/\B(?=(\d{3})+(?!\d))/g, ","), 34, 130); ctx.fillStyle = "#38bdf8"; ctx.font = "700 13px 'Microsoft YaHei',sans-serif"; ctx.fillText("当前在馆 1,248 人  ·  余座 316", 34, 160);
+      [["1F 综合借阅大厅", 0.78, "余 112 座", "#38bdf8"], ["2F 静音深度自习", 0.91, "余 46 座", "#f59e0b"], ["3F 咖啡景观研讨", 0.64, "余 158 座", "#34d399"]].forEach(([lb, pct, rem, col], idx) => { const yy = 198 + idx * 58; ctx.fillStyle = "#e2e8f0"; ctx.font = "700 14px 'Microsoft YaHei',sans-serif"; ctx.textAlign = "left"; ctx.fillText(lb, 34, yy); ctx.fillStyle = col; ctx.textAlign = "right"; ctx.font = "700 12.5px 'Microsoft YaHei',sans-serif"; ctx.fillText(`${Math.round(pct * 100)}% · ${rem}`, 264, yy); rr(34, yy + 14, 230, 10, 5); ctx.fillStyle = "rgba(255,255,255,0.10)"; ctx.fill(); rr(34, yy + 14, 230 * (pct + Math.sin(t + idx) * 0.012), 10, 5); ctx.fillStyle = col; ctx.fill(); });
+      const si = Math.floor(t / 6) % slides.length, sl = slides[si]; rr(294, 66, 436, 320, 14); ctx.save(); ctx.clip(); ctx.fillStyle = "#0b1424"; ctx.fillRect(294, 66, 436, 320);
+      if (sl.img) { const ar = sl.img.width / Math.max(1, sl.img.height), dw = 436, dh = 264, sw = ar > dw / dh ? sl.img.height * (dw / dh) : sl.img.width, sh = sw / (dw / dh); ctx.drawImage(sl.img, (sl.img.width - sw) * 0.5, (sl.img.height - sh) * 0.4, sw, sh, 294, 66, dw, dh); }
+      const vig = ctx.createLinearGradient(0, 66, 0, 330); vig.addColorStop(0, "rgba(7,16,31,0.22)"); vig.addColorStop(0.55, "rgba(7,16,31,0.06)"); vig.addColorStop(1, "rgba(7,16,31,0.92)"); ctx.fillStyle = vig; ctx.fillRect(294, 66, 436, 264); ctx.fillStyle = "rgba(10,18,34,0.94)"; ctx.fillRect(294, 330, 436, 56);
+      ctx.textAlign = "left"; ctx.fillStyle = "#fde68a"; ctx.font = "800 17px 'Microsoft YaHei',sans-serif"; ctx.fillText(sl.cap, 310, 353); for (let k = 0; k < 22; k++) { const bh = 4 + Math.abs(Math.sin(t * 3.2 + k * 0.55)) * 16; ctx.fillStyle = k % 3 === 0 ? "#fbbf24" : "#38bdf8"; ctx.fillRect(310 + k * 10, 378 - bh, 5, bh); } for (let k = 0; k < slides.length; k++) { ctx.fillStyle = k === si ? "#fbbf24" : "rgba(255,255,255,0.26)"; rr(660 + k * 14, 352, k === si ? 10 : 6, 6, 3); ctx.fill(); }
+      ctx.restore(); rr(294, 66, 436, 320, 14); ctx.strokeStyle = "rgba(251,191,36,0.42)"; ctx.lineWidth = 1.8; ctx.stroke();
+      rr(744, 66, 262, 320, 14); ctx.fillStyle = "rgba(15,23,42,0.72)"; ctx.fill(); ctx.strokeStyle = "rgba(148,163,184,0.22)"; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.textAlign = "left"; ctx.fillStyle = "#f8fafc"; ctx.font = "800 15px 'Microsoft YaHei',sans-serif"; ctx.fillText("本周借阅热榜 TOP 4", 760, 94); const hiRow = Math.floor(t * 0.7) % 4;
+      [["01", "三体全集", "刘慈欣 · 借阅 412"], ["02", "深入理解计算机系统", "Bryant · 借阅 368"], ["03", "宁波海洋文化史", "馆藏特辑 · 借阅 295"], ["04", "建筑空间组合论", "彭一刚 · 借阅 241"]].forEach(([rk, nm, sub], idx) => { const yy = 116 + idx * 54; if (idx === hiRow) { rr(754, yy - 6, 242, 46, 9); ctx.fillStyle = "rgba(245,158,11,0.16)"; ctx.fill(); } rr(760, yy + 3, 28, 24, 6); ctx.fillStyle = idx === 0 ? "#a7202c" : (idx === 1 ? "#d97706" : "#1e3a5f"); ctx.fill(); ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.font = "800 13px monospace"; ctx.fillText(rk, 774, yy + 15); ctx.textAlign = "left"; ctx.fillStyle = "#f8fafc"; ctx.font = "800 14px 'Microsoft YaHei',sans-serif"; ctx.fillText(nm, 796, yy + 10); ctx.fillStyle = "#94a3b8"; ctx.font = "600 11.5px 'Microsoft YaHei',sans-serif"; ctx.fillText(sub, 796, yy + 28); });
+      rr(758, 340, 234, 34, 8); ctx.fillStyle = "rgba(56,189,248,0.14)"; ctx.fill(); ctx.fillStyle = "#7dd3fc"; ctx.textAlign = "center"; ctx.font = "700 13px 'Microsoft YaHei',sans-serif"; ctx.fillText("馆藏纸本 286 万册 · 电子资源全天候", 875, 357);
+      ctx.fillStyle = "rgba(7,12,24,0.92)"; ctx.fillRect(0, 398, W, 42); ctx.fillStyle = "rgba(56,189,248,0.35)"; ctx.fillRect(0, 398, W, 1.5);
+      const msg = "📢 欢迎来到宁波大学真诚图书馆 · 1F 综合服务/自助借还 · 2F 静音研习区 · 3F 景观咖啡阅读区 · 按 E 扫码借阅 / 开启专注自习 · 实事求是 经世致用     ";
+      ctx.textAlign = "left"; ctx.fillStyle = "#e2e8f0"; ctx.font = "700 15px 'Microsoft YaHei',sans-serif"; ctx.fillText(msg + msg, 24 - ((t * 58) % 1080), 420);
+      const gl = ctx.createLinearGradient(0, 0, W * 0.65, H); gl.addColorStop(0, "rgba(255,255,255,0.08)"); gl.addColorStop(0.28, "rgba(255,255,255,0.015)"); gl.addColorStop(0.5, "rgba(255,255,255,0)"); ctx.fillStyle = gl; ctx.fillRect(0, 0, W, H); tex.needsUpdate = true;
+    };
+    const mBezel = mkMat(0x111622, 0.28, 0.72), mGlow = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending });
+    B.box(5.26, 2.26, 0.14, 0, 1.88, -5.97, mBezel); B.box(5.30, 0.032, 0.16, 0, 3.01, -5.96, mG); B.box(5.30, 0.032, 0.16, 0, 0.75, -5.96, mG); B.mesh(A.PLN, mGlow, 0, 1.88, -5.99, 5.55, 2.52, 1, { cast: false, recv: false });
+    const scr = new THREE.Mesh(A.PLN, new THREE.MeshBasicMaterial({ map: tex })); scr.scale.set(5.06, 2.12, 1); scr.position.set(0, 1.88, -5.89); parent.add(scr);
+    draw(0, false); libScreen = { draw, lastMs: 0, dirty: false };
+  }
+  INT.updateLibScreen = (tNow, isN) => { if (!libScreen) return; const now = performance.now(); if (!libScreen.dirty && now - libScreen.lastMs < 240) return; libScreen.lastMs = now; libScreen.dirty = false; libScreen.draw(tNow || 0, !!isN); };
+  INT.syncInteriorWindowNight = (isN) => { const flag = !!isN; if (flag === lastWinNight || !A) return; lastWinNight = flag; Object.keys(WIN_MAT_CACHE).forEach((k) => { WIN_MAT_CACHE[k].color.setHex(flag ? 0x263a5c : (k.endsWith("|1") ? 0xc2d0dc : 0xeef3f7)); }); if (A.M_SKY) A.M_SKY.color.setHex(flag ? 0x162442 : 0xffffff); };
+  INT.ensureAssets = ensureInteriorAssets;
+  INT.buildShell = function (door) {
+    ensureInteriorAssets(); INT.obstacles = []; INT.animGears = []; INT.pendingPromises = A.winPromises.slice(); INT.floorLights = [];
+    const g = new THREE.Group(), B = createBatcher(), W = 34, D = 26, H = door.floors * FH + 2.8, isW = door.id === "clock" || door.id === "auditorium"; g.userData._batcher = B;
+    const mFloor = mkMat(isW ? 0xffffff : 0xd2cbc0, isW ? 0.42 : 0.46, 0.04, { map: isW ? A.TEX_WOOD : A.TEX_STONE }), mFloor3 = isW ? mFloor : mkMat(0x9c8f7f, 0.66, 0.03, { map: A.TEX_STONE });
+    const mWall = mkMat(door.id === "clock" ? 0x7a4632 : (door.id === "pantianshou" ? 0xd2cec6 : 0xc6bba9), 0.84, 0, { map: A.TEX_SLAT });
+    const mCeiling = mkMat(0xd6d0c6, 0.86, 0.01, { envMapIntensity: 0.24 }), mOak = mkMat(0xa67c52, 0.52, 0.05), mDark = mkMat(0x283240, 0.68, 0.16, { envMapIntensity: 0.22 });
+    const mSteel = mkMat(0xb8c0c9, 0.42, 0.56, { envMapIntensity: 0.34 }), mGlass = A.M_GLASS, mAccent = mkMat(door.accent, 0.64, 0.06), mGold = mkMat(0xcfa044, 0.28, 0.72);
+    const addLED = (w, d, x, y, z) => B.box(w, 0.05, d, x, y, z, A.M_LED, { cast: false, recv: false });
+    g.add(new THREE.HemisphereLight(0xeef4fa, 0x4b433a, 0.32));
+    const skySun = new THREE.DirectionalLight(0xfff0d4, 0.20); skySun.position.set(10, H + 14, 7); skySun.target.position.set(0, Math.max(0, (door.floors - 1) * FH), 0);
+    skySun.castShadow = !window._nbuIsMobile; skySun.shadow.mapSize.set(2048, 2048); Object.assign(skySun.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 2, far: 42 }); skySun.shadow.bias = -0.0004; skySun.shadow.normalBias = 0.02; g.add(skySun, skySun.target);
+    const spot1F = new THREE.SpotLight(0xffe6ba, 1.40, 24, Math.PI * 0.44, 0.65, 1.4); spot1F.position.set(1.8, 3.85, 5.4); spot1F.target.position.set(0, 0, -0.8);
+    spot1F.castShadow = !window._nbuIsMobile; spot1F.shadow.mapSize.set(1024, 1024); Object.assign(spot1F.shadow.camera, { near: 0.6, far: 22 }); spot1F.shadow.bias = -0.0005; spot1F.shadow.normalBias = 0.024; g.add(spot1F, spot1F.target);
+    // 3 盏楼层 PointLight 始终 visible=true 避免日夜切换着色器重编译，日间 intensity=0 严格等价
+    for (let fl = 0; fl < door.floors; fl++) { const pl = new THREE.PointLight(0xffdca0, 0.0, 22, 1.8); pl.position.set(0, fl * FH + 3.85, 1.8); pl.visible = true; pl.userData.nightIntensity = fl === 2 ? 0.08 : 0.36; g.add(pl); INT.floorLights.push(pl); }
+    [[W, 0.3, D, 0, -0.15, 0, mFloor], [W, H, 0.5, 0, H * 0.5, -D * 0.5, mWall], [0.5, H, D, -W * 0.5, H * 0.5, 0, mWall], [0.5, H, D, W * 0.5, H * 0.5, 0, mWall], [(W - 5.4) * 0.5, H, 0.5, -(W + 5.4) * 0.25, H * 0.5, D * 0.5, mWall], [(W - 5.4) * 0.5, H, 0.5, (W + 5.4) * 0.25, H * 0.5, D * 0.5, mWall], [5.6, H - 3.6, 0.5, 0, 3.6 + (H - 3.6) * 0.5, D * 0.5, mWall], [5.4, 3.55, 0.04, 0, 1.78, D * 0.5 - 0.02, mGlass, { cast: false, recv: false }], [5.44, 0.10, 0.18, 0, 2.68, D * 0.5 - 0.02, A.M_BRONZE], [5.6, 0.32, 0.7, 0, 3.6, D * 0.5, mAccent], [W, 0.35, 7.0, 0, H, -9.5, mCeiling], [W, 0.35, 7.0, 0, H, 9.5, mCeiling], [8.0, 0.35, 12.0, -13.0, H, 0, mCeiling], [8.0, 0.35, 12.0, 13.0, H, 0, mCeiling], [18.4, 1.0, 0.28, 0, H + 0.42, -6.0, mCeiling], [18.4, 1.0, 0.28, 0, H + 0.42, 6.0, mCeiling], [0.28, 1.0, 12.2, -9.0, H + 0.42, 0, mCeiling], [0.28, 1.0, 12.2, 9.0, H + 0.42, 0, mCeiling]].forEach((a) => B.box(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7] || {}));
+    const exitBg = new THREE.Mesh(fitWinPlane(5.5, 3.65), A.wins.main[0]); exitBg.position.set(0, 1.82, D * 0.5 + 0.16); exitBg.rotation.y = Math.PI; g.add(exitBg);
+    [-2.68, 0, 2.68].forEach((dx) => B.box(0.10, 3.6, 0.18, dx, 1.8, D * 0.5 - 0.02, A.M_BRONZE)); [-0.18, 0.18].forEach((hx) => B.box(0.04, 0.72, 0.08, hx, 1.18, D * 0.5 - 0.10, mSteel));
+    B.mesh(A.PLN, A.M_SKY, 0, H + 0.88, 0, 18.0, 12.0, 1, { rx: Math.PI * 0.5, cast: false, recv: false });
+    [-5.86, 5.86].forEach((sz) => { B.box(17.98, 0.30, 0.26, 0, H + 0.70, sz, mDark); B.box(24.00, 0.46, 0.30, 0, H - 0.32, sz, mDark); });
+    [-8.86, 8.86].forEach((sx) => { B.box(0.26, 0.30, 11.98, sx, H + 0.70, 0, mDark); B.box(0.30, 0.46, 12.02, sx, H - 0.32, 0, mDark); });
+    [-6, -3, 0, 3, 6].forEach((sx) => B.box(0.16, 0.28, 11.72, sx, H + 0.70, 0, mDark)); [-3, 0, 3].forEach((sz) => B.box(17.72, 0.24, 0.16, 0, H + 0.70, sz, mDark));
+    [[-8.80, -5.80], [-6, -5.80], [0, -5.80], [6, -5.80], [8.80, -5.80], [-8.80, 5.80], [-6, 5.80], [0, 5.80], [6, 5.80], [8.80, 5.80], [-8.80, 0], [8.80, 0]].forEach(([px, pz]) => B.box(0.22, 0.92, 0.22, px, H + 0.24, pz, mDark));
+    addLED(28, 0.14, 0, H - 0.20, -9.2); addLED(28, 0.14, 0, H - 0.20, 9.2); addLED(0.14, 11.2, -12.6, H - 0.20, 0); addLED(0.14, 11.2, 12.6, H - 0.20, 0);
+    [-12, -6, 6, 12].forEach((bx) => { B.box(0.30, 0.46, D - 0.1, bx, H - 0.32, 0, mDark); [-D * 0.5 + 0.42, D * 0.5 - 0.42].forEach((cz) => { B.box(0.68, H - 0.16, 0.68, bx, (H - 0.16) * 0.5, cz, mDark); B.box(0.72, 0.46, 0.72, bx, H - 0.32, cz, mDark); }); });
+    for (let fl = 0; fl < door.floors; fl++) {
+      const wy = fl * FH + 2.35;
+      if (fl >= 1) { const ws = fl === 1 ? A.wins.n2f : A.wins.n3f; [[-8.975, 4.85, 0.24, ws[0]], [-3.72, 3.84, 0.40, ws[1]], [0, 3.56, 0.50, A.wins.main[fl]], [3.72, 3.84, 0.60, ws[2]], [8.975, 4.85, 0.76, ws[3]]].forEach(([wx, bw, uc, cm]) => addWin(g, B, bw, 3.2, wx, wy, -D * 0.5 + 0.34, 0, mDark, fl, uc, cm)); }
+      else [[-8.975, 4.85, 0.28, A.wins.n1f[0]], [0, 10.90, 0.50, null], [8.975, 4.85, 0.72, A.wins.n1f[1]]].forEach(([wx, bw, uc, cm]) => addWin(g, B, bw, 3.2, wx, wy, -D * 0.5 + 0.34, 0, mDark, fl, uc, cm));
+      addWin(g, B, 18, 3.2, -W * 0.5 + 0.34, wy, 0, Math.PI * 0.5, mDark, fl, fl === 1 ? 0.58 : 0.42, A.wins.west[fl]);
+      if (fl < 2) addWin(g, B, 18, 3.2, W * 0.5 - 0.34, wy, 0, -Math.PI * 0.5, mDark, fl, fl === 1 ? 0.44 : 0.56, A.wins.east[fl]);
+    }
+    B.mesh(A.XRING_G, A.M_XRING, 0, 0.04, D * 0.5 - 1.5, 1, 1, 1, { rx: -Math.PI * 0.5, cast: false, recv: false });
+    addElevator(g, B, H, door.floors, mGlass, mDark, mSteel, mOak);
+    for (let fl = 1; fl < door.floors; fl++) {
+      const fy = fl * FH, mf = fl === 2 ? mFloor3 : mFloor;
+      B.box(W, 0.34, 7.6, 0, fy - 0.17, -9.2, mf); B.box(W, 0.34, 7.6, 0, fy - 0.17, 9.2, mf); addLED(28, 0.12, 0, fy - 0.36, -9.0); addLED(28, 0.12, 0, fy - 0.36, 9.0); addLED(0.12, 10.2, -9.5, fy - 0.36, 0); addLED(0.12, 10.2, 9.35, fy - 0.36, 0);
+      if (fl === 1) { B.box(4.0, 0.34, 10.8, -9.5, fy - 0.17, 0, mf); B.box(2.1, 0.34, 10.8, -15.95, fy - 0.17, 0, mf); addRail(B, -11.52, -5.4, -11.52, 5.4, fy, mGlass, mSteel, mDark); addRail(B, -14.88, 5.36, -11.52, 5.36, fy, mGlass, mSteel, mDark); } else B.box(9.5, 0.34, 10.8, -12.25, fy - 0.17, 0, mf);
+      if (fl === 2) { B.box(3.7, 0.34, 10.8, 9.35, fy - 0.17, 0, mf); B.box(1.8, 0.34, 10.8, 16.10, fy - 0.17, 0, mf); B.box(4.0, 0.34, 0.65, 13.2, fy - 0.17, 5.075, mf); [[0.12, 0.38, 10.2, 11.22, fy - 0.17, -0.3], [0.12, 0.38, 10.2, 15.18, fy - 0.17, -0.3], [4.08, 0.38, 0.12, 13.2, fy - 0.17, -5.36], [4.08, 0.38, 0.12, 13.2, fy - 0.17, 4.78]].forEach((a) => B.box(a[0], a[1], a[2], a[3], a[4], a[5], mDark)); [[11.24, -5.36, 11.24, 4.78], [11.24, -5.36, 15.16, -5.36], [15.16, -5.36, 15.16, 4.78]].forEach((b) => addRail(B, b[0], b[1], b[2], b[3], fy, mGlass, mSteel, mDark)); } else B.box(9.5, 0.34, 10.8, 12.25, fy - 0.17, 0, mf);
+      [[-7.5, -5.4, 7.5, -5.4], [-7.5, 5.4, 7.5, 5.4], [-7.5, -5.4, -7.5, 5.4], [7.5, -5.4, 7.5, 5.4]].forEach((b) => addRail(B, b[0], b[1], b[2], b[3], fy, mGlass, mSteel, mDark));
+    }
+    if (door.floors >= 2) addStair(B, -13.2, 5.4, -5.4, 0, 3.1, mOak, mDark, mCeiling);
+    if (door.floors >= 3) { B.box(3.5, 0.03, 1.15, 13.2, FH + 0.015, -4.85, mOak); addStair(B, 13.2, -4.25, 4.72, FH, 3.1, mOak, mDark, mOak); }
+    return { group: g, mats: { mFloor, mWall, mOak, mDark, mSteel, mGlass, mAccent, mGold } };
+  };
+
+  INT.buildLibraryInterior = function (g, mats) {
+    const B = g.userData._batcher, { mDark, mSteel, mAccent, mGold } = mats, fy3 = FH * 2, kit = window._nbuAssetKit, useInst = !!(kit && kit.placeInstancedGLB);
+    const plantX = [], chairX = [], bookX = [];
+    const addLamp = (x, y, z) => { B.shadow(x, y, z, 0.78, 0.78); B.mesh(A.BAS_F, mDark, x, y + 0.025, z); B.mesh(A.CYL, mGold, x, y + 0.82, z, 0.025, 1.56, 0.025); B.mesh(A.SHD_F, A.M_SHADE, x, y + 1.66, z); };
+    addReception(g, B, mDark, mGold, mSteel, useInst ? bookX : null);
+    LIB_SPEC.tall1F.forEach(([x, z, ry, s]) => addBookcase(B, x, 0, z, ry, true, A.M_BRONZE, s));
+    LIB_SPEC.tall2F.forEach(([x, z, ry, s]) => addBookcase(B, x, FH, z, ry, true, A.M_BRONZE, s));
+    LIB_SPEC.low3F.forEach(([x, z, ry]) => addBookcase(B, x, fy3, z, ry, false, mDark, null));
+    LIB_SPEC.study.forEach(([x, y, z]) => addStudySet(B, x, y, z, 0, mSteel));
+    LIB_SPEC.plants.forEach(([x, y, z, ry, sc]) => { if (useInst) { addContactShadow(g, x, y, z, 1.05 * sc, 1.05 * sc, ry); plantX.push({ x, y, z, ry, s: sc }); } else placeGLBTracked(g, P3 + "lib_potted_plant.glb", x, y, z, ry, sc, { x, yBase: y, z, w: 1.05 * sc, d: 1.05 * sc, ry }); });
+    LIB_SPEC.lounge3F.forEach(([sx, cz, tz, dir, warm]) => {
+      const bRy = dir > 0 ? 0 : Math.PI; B.box(5.4, 0.008, 4.2, sx, fy3 + 0.004, (cz + tz) * 0.5, warm ? A.M_RUGW : A.M_RUGS, { cast: false, recv: true });
+      if (useInst || window.placeExternalGLB) ((sx > 0 && dir < 0) ? [[sx - 2.05, tz, Math.PI * 0.46, 1.08], [sx, cz, Math.PI, 1.08], [sx + 2.05, tz, -Math.PI * 0.46, 1.08]] : [[sx - 1.35, cz, bRy + 0.35, 1.10], [sx + 1.35, cz, bRy - 0.35, 1.10]]).forEach(([lx, lz, lry, lsc]) => { if (useInst) { addContactShadow(g, lx, fy3, lz, 1.36, 1.36, lry); chairX.push({ x: lx, y: fy3, z: lz, ry: lry, s: lsc }); } else placeGLBTracked(g, P3 + "lib_lounge_chair.glb", lx, fy3, lz, lry, lsc, { x: lx, yBase: fy3, z: lz, w: 1.36, d: 1.36, ry: lry }); });
+      else B.box(3.6, 0.78, 1.2, sx, fy3 + 0.39, cz, mAccent, { solid: true });
+      addCoffeeTable(g, B, sx, fy3, tz, 0, mDark, useInst ? bookX : null); addLamp(sx + (dir > 0 ? (sx < 0 ? 2.40 : -2.40) : (sx < 0 ? -2.35 : 2.35)), fy3, cz);
+    });
+    LIB_SPEC.chairs3F.forEach(([lx, lz, lry, lsc]) => { if (useInst) { addContactShadow(g, lx, fy3, lz, 1.36, 1.36, lry); chairX.push({ x: lx, y: fy3, z: lz, ry: lry, s: lsc }); } else placeGLBTracked(g, P3 + "lib_lounge_chair.glb", lx, fy3, lz, lry, lsc, { x: lx, yBase: fy3, z: lz, w: 1.36, d: 1.36, ry: lry }); });
+    B.box(4.4, 0.008, 5.4, -11.6, fy3 + 0.004, 0, A.M_RUGW, { cast: false, recv: true }); addCoffeeTable(g, B, -11.2, fy3, 0, Math.PI * 0.5, mDark, useInst ? bookX : null); addLamp(-13.6, fy3, 0);
+    if (useInst) { INT.pendingPromises.push(kit.placeInstancedGLB(g, P3 + "lib_potted_plant.glb", plantX), kit.placeInstancedGLB(g, P3 + "lib_lounge_chair.glb", chairX), kit.placeInstancedGLB(g, P3 + "lib_books.glb", bookX)); }
+    LIB_SPEC.arts3F.forEach(([img, ax, az, ary, aw, ah]) => addArtFrame(g, R + img, ax, fy3 + 2.35, az, ary, aw, ah));
+    LIB_SPEC.readers.forEach(([rx, ryB, rz, rot, oIdx, rsc]) => {
+      const slot = ((oIdx | 0) % OUTFITS.length + OUTFITS.length) % OUTFITS.length;
+      placeGLBTracked(g, P3 + "student_real.glb", rx, ryB, rz, rot, rsc, { x: rx, yBase: ryB, z: rz, w: 0.86, d: 0.86, ry: rot }, (stu) => { if (stu && kit?.applyStudentOutfit) kit.applyStudentOutfit(stu, slot); });
+    });
+  };
+  INT.flushBatch = (g) => { if (g && g.userData && g.userData._batcher) { g.userData._batcher.flush(g); delete g.userData._batcher; } };
+  INT.mkMat = mkMat; INT.box = box; INT.addArtFrame = addArtFrame; INT.addContactShadow = addContactShadow; INT.mkCanvas = mkCanvas;
+
+  // ---- Shared Interior Helpers for Custom Venues (Canteen, 6.6x8m Dorm, Classroom, Gym) ----
+  let simplePersonSeq = 0;
+  function addSimplePerson(g, x, y, z, ry, shirtHex, seated, seatH = 0.44, relaxed = false) {
+    const p = new THREE.Group(); p.position.set(x, y, z); p.rotation.y = ry; g.add(p);
+    const kit = window._nbuAssetKit; if (!kit || !kit.loadGLB) return p;
+    const oIdx = (simplePersonSeq++) % 6, h = 1.65 + (oIdx % 4) * 0.025, sc = h / 1.72;
+    if (!seated) addContactShadow(g, x, y, z, 0.80, 0.80, ry);
+    const pr = kit.loadGLB(P3 + "student_real.glb").then((stu) => {
+      if (!stu || g?.userData?._disposed) return null; stu.scale.setScalar(sc); stu.rotation.y = Math.PI; if (kit.applyStudentOutfit) kit.applyStudentOutfit(stu, oIdx);
+      if (seated) {
+        const by = {}; stu.updateMatrixWorld(true); stu.traverse((o) => { if (o.name) by[o.name] = o; });
+        ["Student_Backpack", "Student_Backpack_Pocket", "Student_Strap_1", "Student_Strap_-1"].forEach((n) => { if (by[n]) by[n].visible = false; });
+        const bend = (px, py, pz, ns, rx, sy = 1) => { const piv = new THREE.Group(); piv.position.set(px, py, pz); stu.add(piv); piv.updateMatrixWorld(true); ns.forEach((n) => { if (by[n] && by[n].parent) piv.attach(by[n]); }); piv.rotation.x = rx; if (sy !== 1) piv.scale.set(1, sy, 1); };
+        const armRx = relaxed ? 0.14 : Math.PI * 0.22; bend(0.088, 0.78, -0.04, ["Student_Leg_1", "Student_Shoe_1"], 1.22, 0.52); bend(-0.088, 0.78, -0.04, ["Student_Leg_-1", "Student_Shoe_-1"], 1.22, 0.52); bend(0.19, 1.30, 0, ["Student_Arm_1", "Student_Hand_1"], armRx); bend(-0.19, 1.30, 0, ["Student_Arm_-1", "Student_Hand_-1"], armRx); stu.position.y = seatH - 0.688 * sc;
+      }
+      p.add(stu); return stu;
+    });
+    INT.pendingPromises.push(pr); return p;
+  }
+  INT.addSimplePerson = addSimplePerson;
+
+  function mkRoomShell(name, W, D, H, mFloor, mWall, mCeil, exitBgZ, dayI, nightI) {
+    ensureInteriorAssets(); const g = new THREE.Group(); g.name = name;
+    INT.obstacles = []; INT.animGears = []; INT.elevatorCab = null; INT.floorLights = []; INT.pendingPromises = [];
+    const B = createBatcher(); g.userData._batcher = B;
+    g.add(new THREE.HemisphereLight(0xffe9cc, 0x52483e, 0.34));
+    const dl = new THREE.DirectionalLight(0xffe8c4, 0.28); dl.position.set(4, H + 3, 5); g.add(dl);
+    const dI = dayI * 0.60, nI = nightI * 0.80;
+    const pl = new THREE.PointLight(0xffdfb0, dI, Math.max(W, D) * 1.4, 1.5); pl.position.set(0, H - 0.6, 0);
+    pl.userData.dayIntensity = dI; pl.userData.nightIntensity = nI; g.add(pl); INT.floorLights.push(pl);
+    B.box(W, 0.24, D, 0, -0.12, 0, mFloor); B.box(W, 0.24, D, 0, H + 0.12, 0, mCeil);
+    [[W, H, 0.28, 0, H * 0.5, -D * 0.5], [0.28, H, D, -W * 0.5, H * 0.5, 0], [0.28, H, D, W * 0.5, H * 0.5, 0], [W, H, 0.28, 0, H * 0.5, D * 0.5]].forEach((a) => B.box(a[0], a[1], a[2], a[3], a[4], a[5], mWall, { solid: true }));
+    B.mesh(A.XRING_G, A.M_XRING, 0, 0.03, exitBgZ, 0.9, 0.9, 1, { rx: -Math.PI * 0.5, cast: false, recv: false });
+    return { g, B, bounds: { minX: -W * 0.5 + 0.25, maxX: W * 0.5 - 0.25, minZ: -D * 0.5 + 0.25, maxZ: D * 0.5 - 0.25, minY: 0, maxY: H } };
+  }
+
+  INT.buildCanteenInterior = function () {
+    ensureInteriorAssets();
+    const { g, B, bounds } = mkRoomShell("Interior_canteen", 22, 18, 4.6, mkMat(0xd9cfc2, 0.52, 0.04, { map: A.TEX_STONE }), mkMat(0xe7ded0, 0.86), mkMat(0xd5c8b4, 0.88), 7.6, 0.72, 1.05);
+    const mWood = mkMat(0xa67449, 0.55), mSteel = mkMat(0xc4ced8, 0.28, 0.72), mTop = mkMat(0xf5efe6, 0.42), mChair = mkMat(0xc2541c, 0.58);
+    const mPend = mkMat(0xfff1cc, 0.25, 0, { emissive: 0xffc66e, emissiveIntensity: 1.4 }), mFood = [0xef4444, 0xf59e0b, 0x22c55e, 0xd97706].map((c) => mkMat(c, 0.65));
+    for (let z = -6.5; z <= 6.5; z += 2.6) B.box(20.6, 0.14, 0.22, 0, 4.46, z, mWood);
+    [-6.5, -2.2, 2.2, 6.5].forEach((px) => [-3.2, 2.6].forEach((pz) => { B.box(0.03, 0.85, 0.03, px, 4.05, pz, mSteel); B.mesh(A.SHD_D, mPend, px, 3.55, pz, 1.4, 1.2, 1.4, { cast: false }); }));
+    B.box(19.6, 1.04, 1.55, 0, 0.52, -7.8, mSteel, { solid: true }); B.box(19.8, 0.10, 1.70, 0, 1.08, -7.8, mTop); B.box(19.6, 1.15, 0.06, 0, 1.72, -7.02, A.M_GLASS, { cast: false, recv: false });
+    [["宁波海鲜面", "黄鱼年糕汤面 ¥14", -7.2, "#991b1b"], ["铁板炒饭", "黑椒牛柳/鸡排 ¥13", -2.4, "#9a3412"], ["麻辣香锅", "自选荤素现炒 ¥16", 2.4, "#881337"], ["台式卤肉饭", "溏心蛋套餐 ¥12", 7.2, "#166534"]].forEach(([ttl, sub, sx, bg], idx) => {
+      const tex = mkCanvas(512, 160, (c) => { c.fillStyle = bg; c.fillRect(0, 0, 512, 160); c.strokeStyle = "#fcd34d"; c.lineWidth = 8; c.strokeRect(6, 6, 500, 148); c.fillStyle = "#fff"; c.textAlign = "center"; c.textBaseline = "middle"; c.font = "900 56px 'Microsoft YaHei',sans-serif"; c.fillText(ttl, 256, 64); c.fillStyle = "#fde68a"; c.font = "700 28px 'Microsoft YaHei',sans-serif"; c.fillText(sub, 256, 124); });
+      const m = new THREE.Mesh(A.PLN, new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: new THREE.Color(0xfff4d6), emissiveIntensity: 0.42, roughness: 0.4 })); m.scale.set(4.1, 1.18, 1); m.position.set(sx, 3.18, -8.52); g.add(m);
+      for (let t = -1; t <= 1; t++) { B.box(0.82, 0.08, 0.58, sx + t * 1.05, 1.16, -7.75, mSteel); B.box(0.68, 0.09, 0.46, sx + t * 1.05, 1.22, -7.75, mFood[(idx + t + 4) % 4]); }
+    });
+    B.box(0.32, 0.42, 0.24, 0, 1.32, -7.15, mkMat(0x0284c7, 0.35, 0.2, { emissive: 0x38bdf8, emissiveIntensity: 0.55 }));
+    const sCols = [0x2563eb, 0xdc2626, 0x0f766e, 0xd97706, 0x7c3aed, 0x475569]; let pIdx = 0;
+    [-6.6, -2.2, 2.2, 6.6].forEach((tx) => [-3.0, 2.2].forEach((tz) => {
+      B.box(2.4, 0.08, 1.12, tx, 0.76, tz, mTop, { solid: true }); B.box(0.12, 0.74, 0.12, tx - 0.9, 0.37, tz, mSteel); B.box(0.12, 0.74, 0.12, tx + 0.9, 0.37, tz, mSteel);
+      [-0.86, 0.86].forEach((sz) => { B.box(2.1, 0.06, 0.34, tx, 0.41, tz + sz, mChair); [-0.78, 0.78].forEach((lx) => B.box(0.07, 0.38, 0.28, tx + lx, 0.19, tz + sz, mSteel)); });
+      B.box(0.46, 0.04, 0.32, tx - 0.52, 0.82, tz - 0.18, mSteel); B.box(0.46, 0.04, 0.32, tx + 0.52, 0.82, tz + 0.18, mSteel);
+      if (pIdx < 12) { addSimplePerson(g, tx - 0.52, 0, tz - 0.88, 0, sCols[pIdx++ % 6], true, 0.44); }
+      if (pIdx < 12 && (tx > 0 || tz < 0)) { addSimplePerson(g, tx + 0.52, 0, tz + 0.88, Math.PI, sCols[pIdx++ % 6], true, 0.44); }
+    }));
+    INT.flushBatch(g);
+    return { group: g, obstacles: INT.obstacles, animGears: [], elevatorCab: null, floorLights: INT.floorLights, bounds, spawn: [0, 0, 4.1], exitZ: 7.6, readyPromise: Promise.allSettled(INT.pendingPromises.slice()).then(() => true) };
+  };
+
+  INT.buildDormInterior = function () {
+    ensureInteriorAssets();
+    const fTex = mkCanvas(512, 512, (c) => { c.fillStyle = "#96714b"; c.fillRect(0, 0, 512, 512); for (let i = 0; i < 8; i++) { c.fillStyle = i % 2 ? "#9f7a53" : "#8d6844"; c.fillRect(0, i * 64, 512, 62); c.fillStyle = "rgba(40,24,12,0.34)"; c.fillRect(0, i * 64 + 62, 512, 2); } }, [3, 4]);
+    const { g, B, bounds } = mkRoomShell("Interior_dorm", 6.6, 8.0, 3.15, mkMat(0xffffff, 0.68, 0.04, { map: fTex }), mkMat(0xd8d0c4, 0.90), mkMat(0xe2ddd4, 0.92), 3.35, 0.68, 0.95);
+    const mWood = mkMat(0x9a6f45, 0.62), mMetal = mkMat(0x2d3748, 0.42, 0.65), mBed = mkMat(0xe5e2da, 0.88), mQ1 = mkMat(0x2563eb, 0.82), mQ2 = mkMat(0x0f766e, 0.82), mCurt = mkMat(0xc4b8a4, 0.88);
+    const mScrn = new THREE.MeshStandardMaterial({ color: 0x0f172a, emissive: 0x38bdf8, emissiveIntensity: 0.88, roughness: 0.20 }), mLamp = mkMat(0xfff4d6, 0.3, 0, { emissive: 0xffd180, emissiveIntensity: 1.05 });
+    const wC = document.createElement("canvas"); wC.width = 1024; wC.height = 720; const wCtx = wC.getContext("2d"), wTex = new THREE.CanvasTexture(wC); wTex.encoding = THREE.sRGBEncoding; wTex.anisotropy = 8;
+    const paintDormWin = (im) => {
+      const sg = wCtx.createLinearGradient(0, 0, 0, 720); sg.addColorStop(0, "#7ab4e8"); sg.addColorStop(0.6, "#c6e2f7"); sg.addColorStop(1, "#dbe6d8"); wCtx.fillStyle = sg; wCtx.fillRect(0, 0, 1024, 720);
+      if (im) { const ar = im.width / Math.max(1, im.height), dw = 1024, dh = 720, sw = ar > dw / dh ? im.height * (dw / dh) : im.width, sh = sw / (dw / dh); wCtx.drawImage(im, (im.width - sw) * 0.5, (im.height - sh) * 0.45, sw, sh, 0, 0, dw, dh); }
+      const sheen = wCtx.createLinearGradient(0, 0, 1024, 720); sheen.addColorStop(0, "rgba(255,255,255,0.12)"); sheen.addColorStop(0.5, "rgba(255,255,255,0.02)"); sheen.addColorStop(1, "rgba(180,215,245,0.10)"); wCtx.fillStyle = sheen; wCtx.fillRect(0, 0, 1024, 720); wTex.needsUpdate = true;
+    };
+    paintDormWin(null); INT.pendingPromises.push(loadImgOnce(R + "share_cover.jpg").then((im) => im && paintDormWin(im)));
+    const winP = new THREE.Mesh(A.PLN, new THREE.MeshBasicMaterial({ map: wTex })); winP.scale.set(3.4, 2.38, 1); winP.position.set(0, 1.48, -3.82); g.add(winP);
+    B.box(3.56, 0.12, 0.12, 0, 0.28, -3.76, mMetal); B.box(3.56, 0.10, 0.12, 0, 2.68, -3.76, mMetal); B.box(0.08, 2.48, 0.12, 0, 1.48, -3.76, mMetal);
+    [-1.78, 1.78].forEach((cx) => [-0.12, 0, 0.12].forEach((dx, fi) => B.box(0.14, 2.64, 0.08 + (fi % 2) * 0.04, cx + dx, 1.36, -3.68, mCurt)));
+    B.box(1.15, 0.30, 0.22, 0, 2.86, -3.74, mBed); B.box(1.0, 0.06, 0.04, 0, 2.75, -3.62, mMetal);
+    const fan = new THREE.Group(); fan.position.set(0, 2.94, -0.1); fan.add(new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.24, 10), mMetal));
+    for (let k = 0; k < 3; k++) { const bl = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.03, 0.14), mWood); bl.rotation.y = (k / 3) * Math.PI * 2; bl.position.y = -0.10; fan.add(bl); }
+    g.add(fan); INT.animGears.push({ mesh: fan, spd: 3.4, axis: "y" });
+    B.box(1.2, 0.06, 0.32, 0, 3.09, -1.6, mLamp, { cast: false }); B.box(1.2, 0.06, 0.32, 0, 3.09, 1.6, mLamp, { cast: false });
+    [[-2.28, -1.75, 1, mQ1], [-2.28, 1.35, 1, mQ2], [2.28, -1.75, -1, mQ2], [2.28, 1.35, -1, mQ1]].forEach(([bx, bz, s, mQ]) => {
+      B.box(1.58, 0.07, 2.55, bx, 1.78, bz, mWood, { solid: true }); B.box(1.44, 0.14, 2.40, bx, 1.88, bz, mBed); B.box(1.30, 0.12, 1.55, bx, 1.98, bz + 0.25, mQ);
+      B.box(1.45, 0.06, 1.55, bx, 0.74, bz - 0.35, mWood, { solid: true }); B.box(0.54, 0.34, 0.04, bx - s * 0.24, 0.98, bz - 0.35, mScrn);
+      [-0.66, 0.66].forEach((dx) => [-0.70, 0.70].forEach((dz) => B.box(0.05, 0.72, 0.05, bx + dx, 0.36, bz - 0.35 + dz, mMetal)));
+      B.box(0.76, 1.72, 0.78, bx - s * 0.36, 0.86, bz + 0.86, mWood, { solid: true });
+      const sx = bx + s * 0.94, sz = bz - 0.35; B.box(0.42, 0.05, 0.42, sx, 0.44, sz, mWood);
+      [-0.16, 0.16].forEach((dx) => [-0.16, 0.16].forEach((dz) => B.box(0.035, 0.42, 0.035, sx + dx, 0.21, sz + dz, mMetal)));
+      const lx = bx + s * 0.77; B.box(0.04, 0.26, 1.68, lx, 2.04, bz - 0.30, mMetal);
+      [0.24, 0.66].forEach((lz) => B.box(0.04, 1.96, 0.04, lx, 0.98, bz + lz, mMetal));
+      for (let rg = 0; rg < 5; rg++) B.box(0.03, 0.035, 0.42, lx, 0.34 + rg * 0.34, bz + 0.45, mWood);
+      [-0.76, 0.76].forEach((dx) => [-1.24, 1.24].forEach((dz) => B.box(0.06, 2.20, 0.06, bx + dx, 1.10, bz + dz, mMetal)));
+    });
+    addSimplePerson(g, 1.32, 0, -2.10, Math.PI * 0.5, 0x2563eb, true, 0.46); addSimplePerson(g, -1.10, 0, -0.45, Math.PI * 0.45, 0xe11d48, false);
+    INT.flushBatch(g);
+    return { group: g, obstacles: INT.obstacles, animGears: INT.animGears, elevatorCab: null, floorLights: INT.floorLights, bounds, spawn: [0, 0, 0.8], exitZ: 3.35, screenMat: mScrn, readyPromise: Promise.allSettled(INT.pendingPromises.slice()).then(() => true) };
+  };
+
+  INT.buildClassroomInterior = function () {
+    ensureInteriorAssets();
+    const mFloor = mkMat(0xcfc8bc, 0.65, 0.03, { map: A.TEX_STONE });
+    const { g, B, bounds } = mkRoomShell("Interior_classroom", 18, 18, 4.8, mFloor, mkMat(0xe5e0d6, 0.88), mkMat(0xece9e2, 0.92), 7.6, 0.76, 1.05);
+    const mWood = mkMat(0xb08256, 0.58), mDesk = mkMat(0xc49a6c, 0.55), mMetal = mkMat(0x334155, 0.45, 0.65);
+    const bbTex = mkCanvas(1024, 320, (c) => { c.fillStyle = "#163d2c"; c.fillRect(0, 0, 1024, 320); c.strokeStyle = "#8c5a32"; c.lineWidth = 14; c.strokeRect(7, 7, 1010, 306); c.fillStyle = "#f8fafc"; c.textAlign = "center"; c.font = "900 68px 'Microsoft YaHei',sans-serif"; c.fillText("高等数学 · 早八必考", 512, 108); c.fillStyle = "#fde68a"; c.font = "700 38px 'Cambria Math',serif"; c.fillText("∫ e^x dx = e^x + C    |    lim (1+1/n)^n = e", 512, 198); c.fillStyle = "#93c5fd"; c.font = "700 30px 'Microsoft YaHei',sans-serif"; c.fillText("宁波大学 · 至真楼 201 阶梯教室  ·  按 E 早八签到", 512, 268); });
+    const bb = new THREE.Mesh(A.PLN, new THREE.MeshStandardMaterial({ map: bbTex, roughness: 0.82 })); bb.scale.set(8.6, 2.6, 1); bb.position.set(-2.6, 2.35, -8.82); g.add(bb);
+    const pptTex = mkCanvas(512, 320, (c) => { c.fillStyle = "#0f172a"; c.fillRect(0, 0, 512, 320); c.fillStyle = "#1d4ed8"; c.fillRect(0, 0, 512, 64); c.fillStyle = "#fff"; c.font = "900 30px 'Microsoft YaHei',sans-serif"; c.fillText("第4章 多元函数微积分", 24, 42); c.fillStyle = "#38bdf8"; c.font = "bold 42px monospace"; c.fillText("签到码: 1029", 24, 152); c.fillStyle = "#cbd5e1"; c.font = "24px 'Microsoft YaHei',sans-serif"; c.fillText("● 期末占比 60%   ● 点名三次不扣分", 24, 232); });
+    const ppt = new THREE.Mesh(A.PLN, new THREE.MeshStandardMaterial({ map: pptTex, emissiveMap: pptTex, emissive: new THREE.Color(0xffffff), emissiveIntensity: 0.72 })); ppt.scale.set(4.6, 2.8, 1); ppt.position.set(5.2, 2.45, -8.80); g.add(ppt);
+    B.box(11.0, 0.28, 2.4, 0, 0.14, -7.2, mWood); B.box(1.4, 1.05, 0.78, -2.0, 0.80, -6.7, mWood, { solid: true });
+    addSimplePerson(g, -2.0, 0.28, -7.45, 0, 0x334155, false);
+    const cols = [0x2563eb, 0xdc2626, 0x0f766e, 0xd97706, 0x7c3aed, 0xe11d48];
+    for (let r = 0; r < 5; r++) {
+      const rz = -3.4 + r * 2.15, stepY = r * 0.22 + 0.08;
+      [-3.85, 3.85].forEach((sideX, si) => { B.box(5.1, stepY, 1.95, sideX, stepY * 0.5, rz, mFloor); B.box(4.9, 0.07, 0.54, sideX, stepY + 0.74, rz - 0.38, mDesk, { solid: true }); B.box(4.8, 0.34, 0.035, sideX, stepY + 0.52, rz - 0.62, mWood); [-2.2, 0, 2.2].forEach((lx) => { B.box(0.055, 0.71, 0.42, sideX + lx, stepY + 0.355, rz - 0.38, mMetal); B.box(0.05, 0.40, 0.30, sideX + lx, stepY + 0.20, rz + 0.32, mMetal); }); B.box(4.7, 0.06, 0.36, sideX, stepY + 0.42, rz + 0.32, mDesk); B.box(4.7, 0.22, 0.04, sideX, stepY + 0.64, rz + 0.48, mMetal); addSimplePerson(g, sideX + (r % 2 ? -1.1 : 1.0), stepY, rz + 0.32, Math.PI, cols[(r * 2 + si) % cols.length], true, 0.45); });
+    }
+    [-5.0, 0, 5.0].forEach((lx) => B.box(0.24, 0.08, 14.0, lx, 4.72, 0, A.M_LED, { cast: false }));
+    INT.flushBatch(g);
+    return { group: g, obstacles: INT.obstacles, animGears: [], elevatorCab: null, floorLights: INT.floorLights, bounds, spawn: [0, 0, 4.1], exitZ: 7.6, readyPromise: Promise.allSettled(INT.pendingPromises.slice()).then(() => true) };
+  };
+
+  INT.buildGymInterior = function () {
+    ensureInteriorAssets();
+    const cTex = mkCanvas(512, 1024, (c) => {
+      c.fillStyle = "#c98b4b"; c.fillRect(0, 0, 512, 1024); for (let x = 0; x < 512; x += 16) { c.fillStyle = x % 32 ? "#cf9354" : "#c48445"; c.fillRect(x, 0, 15, 1024); }
+      c.strokeStyle = "#fff"; c.lineWidth = 6; c.strokeRect(48, 44, 416, 936); c.beginPath(); c.moveTo(48, 512); c.lineTo(464, 512); c.stroke(); c.fillStyle = "#1e3a8a"; c.fillRect(166, 44, 180, 175); c.fillRect(166, 805, 180, 175); c.strokeRect(166, 44, 180, 175); c.strokeRect(166, 805, 180, 175);
+      c.beginPath(); c.arc(256, 512, 68, 0, Math.PI * 2); c.fillStyle = "#b91c1c"; c.fill(); c.stroke(); c.beginPath(); c.arc(256, 98, 186, 0.26, Math.PI - 0.26); c.stroke(); c.beginPath(); c.arc(256, 926, 186, Math.PI + 0.26, Math.PI * 2 - 0.26); c.stroke();
+      c.fillStyle = "#fff"; c.textAlign = "center"; c.textBaseline = "middle"; c.font = "900 34px 'Microsoft YaHei',sans-serif"; c.fillText("NBU 宁大", 256, 512);
+    });
+    const { g, B, bounds } = mkRoomShell("Interior_gym", 22, 26, 8.4, mkMat(0xffffff, 0.28, 0.08, { map: cTex }), mkMat(0x2b3648, 0.80), mkMat(0x1e293b, 0.86), 11.4, 0.85, 1.10);
+    const mSteel = mkMat(0x94a3b8, 0.35, 0.72), mRim = mkMat(0xea580c, 0.38, 0.3), mBleach = mkMat(0x1d4ed8, 0.65);
+    for (let z = -10; z <= 10; z += 5) { B.box(21.4, 0.52, 0.28, 0, 7.95, z, mSteel); B.box(1.8, 0.14, 0.8, 0, 7.55, z, A.M_LED, { cast: false }); }
+    [-1, 1].forEach((s) => {
+      const hz = s * 10.0; B.box(0.32, 3.3, 0.32, 0, 1.65, s * 11.35, mSteel, { solid: true }); B.box(0.22, 0.22, 1.5, 0, 3.25, s * 10.65, mSteel);
+      B.box(1.95, 1.25, 0.08, 0, 3.55, hz, A.M_GLASS, { cast: false, recv: false }); B.box(0.08, 1.30, 0.10, -0.98, 3.55, hz, mSteel); B.box(0.08, 1.30, 0.10, 0.98, 3.55, hz, mSteel); B.box(2.04, 0.08, 0.10, 0, 4.18, hz, mSteel); B.box(2.04, 0.08, 0.10, 0, 2.94, hz, mSteel);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.028, 8, 20), mRim); rim.rotation.x = Math.PI * 0.5; rim.position.set(0, 3.05, hz - s * 0.36); g.add(rim);
+      const net = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.16, 0.45, 10, 1, true), mkMat(0xf8fafc, 0.7, 0, { transparent: true, opacity: 0.75, side: THREE.DoubleSide })); net.position.set(0, 2.80, hz - s * 0.36); g.add(net);
+    });
+    const sbC = document.createElement("canvas"); sbC.width = 512; sbC.height = 160; const sbTex = new THREE.CanvasTexture(sbC); sbTex.encoding = THREE.sRGBEncoding;
+    const drawScore = (home) => { const c = sbC.getContext("2d"); c.fillStyle = "#090d16"; c.fillRect(0, 0, 512, 160); c.strokeStyle = "#f59e0b"; c.lineWidth = 6; c.strokeRect(4, 4, 504, 152); c.textAlign = "center"; c.fillStyle = "#fbbf24"; c.font = "900 28px 'Microsoft YaHei',sans-serif"; c.fillText("周奕卿体育馆 · CUBA 宁大主场", 256, 38); c.fillStyle = "#ef4444"; c.font = "900 62px monospace"; c.fillText(`NBU ${home}`, 142, 114); c.fillStyle = "#94a3b8"; c.fillText(":", 256, 110); c.fillStyle = "#38bdf8"; c.fillText("82", 365, 114); sbTex.needsUpdate = true; };
+    drawScore(88); const sb = new THREE.Mesh(A.PLN, new THREE.MeshStandardMaterial({ map: sbTex, emissiveMap: sbTex, emissive: new THREE.Color(0xffffff), emissiveIntensity: 0.85 })); sb.scale.set(5.6, 1.70, 1); sb.position.set(0, 5.10, -12.75); g.add(sb);
+    const cols = [0xdc2626, 0x2563eb, 0xf59e0b, 0x10b981, 0xa855f7];
+    [-1, 1].forEach((side) => { for (let r = 0; r < 3; r++) { const bx = side * (8.2 + r * 0.92); B.box(0.9, 0.44, 16, bx, 0.22 + r * 0.48, 0, mBleach, { solid: r === 0 }); for (let k = -2; k <= 2; k++) addSimplePerson(g, bx - side * 0.24, r * 0.48, k * 3.0, side < 0 ? Math.PI * 0.5 : -Math.PI * 0.5, cols[(r * 5 + k + 10) % cols.length], true, 0.44, true); } });
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), mkMat(0xea580c, 0.48)); ball.position.set(1.1, 0.18, 1.4); g.add(ball);
+    INT.flushBatch(g);
+    return { group: g, obstacles: INT.obstacles, animGears: [], elevatorCab: null, floorLights: INT.floorLights, bounds, spawn: [0, 0, 4.6], exitZ: 11.4, gymBall: ball, drawScore, score: 88, readyPromise: Promise.allSettled(INT.pendingPromises.slice()).then(() => true) };
+  };
+})();
+;
+/* === nbu_interiors_venues.js === */
+/** 宁波大学 3D 室内 8 大场馆总控（图书馆/钟楼/会堂/潘院/第一餐厅/4人宿舍/至真楼阶梯教室/周奕卿体育馆 + 互动动作 + 零GC碰撞） */
+(function () {
+  const accents = { library: 0x6b1420, clock: 0x5c260a, auditorium: 0x4a0b10, pantianshou: 0x0b3b38,
+    canteen: 0xb91c1c, dorm: 0x1e40af, classroom: 0x1e3a5f, gym: 0xb45309 };
+  const floors = { library: 3, clock: 2, auditorium: 2, pantianshou: 2 };
+  const DOORS = window.CAMPUS_DOORS = [];
+  function syncDoors() {
+    for (const d of window.NBUWorld?.doors?.() ?? []) {
+      const entry = DOORS.find(item => item.id === d.id);
+      if (entry) Object.assign(entry, d);
+      else DOORS.push({ ...d, floors: floors[d.id] || 1, accent: accents[d.id] });
+    }
+  }
+  syncDoors(); window.NBUWorld?.onDoorsChanged?.(syncDoors);
+  const VENUE_SPECS = {
+    clock: { arts: [["assets/share_cover.jpg", -6.5, 2.3, -12.2, 4.8, 2.2], ["assets/share_cover.jpg", 6.5, 2.3, -12.2, 4.8, 2.2]], gears: [[2.5, 24, 0, 2.5, -1.6, 0.48], [1.6, 16, 4.2, 2.5, -1.4, -0.75], [1.3, 14, -3.9, 2.1, -1.4, -0.92]] }
+  };
+  const CANTEEN_DISHES = [
+    "🍜 滴！校园卡 -¥14 · 宁波黄鱼海鲜面出锅，鲜掉眉毛！",
+    "🍳 滴！校园卡 -¥13 · 铁板黑椒牛柳炒饭滋滋作响！",
+    "🌶️ 滴！校园卡 -¥16 · 麻辣香锅现炒加麻加辣，体力满格！",
+    "🍚 滴！校园卡 -¥12 · 台式卤肉饭配溏心蛋，学霸能量 +100！"
+  ];
+  const venueCache = {}, venueLru = [];
+  let exteriorRoot = null, interiorGroup = null, activeDoor = null, activeEntry = null, savedExteriorPos = null;
+  let doorMarkers = [], doorMarkersAllowed = true, glowTex = null, lastUpdMs = 0, floorBtns = [], lastFlIdx = -1, lastActTxt = "";
+  let toastEl = null, toastTimer = 0, actBtnEl = null, curVenueAct = null, dishIdx = 0, shotAnim = null, bellAnim = 0, triggerWrapped = false;
+  window._nbuInteriorReadyPromise = Promise.resolve();
+  function showInteriorToast(msg, dur = 3.4) {
+    if (typeof document === "undefined") return;
+    if (!toastEl) {
+      toastEl = document.createElement("div");
+      toastEl.style.cssText = "position:fixed;bottom:132px;left:50%;transform:translateX(-50%);z-index:42;display:none;pointer-events:none;padding:9px 18px;border-radius:16px;background:rgba(15,23,42,.92);border:1.5px solid rgba(251,191,36,.72);color:#fef3c7;font:700 13.5px/1.35 'Microsoft YaHei',sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.4);max-width:90vw;text-align:center";
+      document.body.appendChild(toastEl);
+    }
+    toastEl.innerText = msg; toastEl.style.display = "block"; toastTimer = dur;
+  }
+  function getEntryGlowTex() {
+    if (glowTex) return glowTex;
+    const c = document.createElement("canvas"); c.width = c.height = 128;
+    const ctx = c.getContext("2d"), g = ctx.createRadialGradient(64, 64, 16, 64, 64, 62);
+    [[0, "rgba(255,215,112,0)"], [0.58, "rgba(245,185,66,0.40)"], [0.76, "rgba(255,226,138,0.54)"], [1, "rgba(245,185,66,0)"]].forEach(([p, col]) => g.addColorStop(p, col));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128); return (glowTex = new THREE.CanvasTexture(c));
+  }
+  function addGear(parent, r, teeth, x, y, z, mG, mA, spd) {
+    const g = new THREE.Group(); g.position.set(x, y, z);
+    g.add(new THREE.Mesh(new THREE.TorusGeometry(r, 0.18, 10, 32), mG), new THREE.Mesh(new THREE.CylinderGeometry(r * 0.24, r * 0.24, 0.34, 18).rotateX(Math.PI * 0.5), mA));
+    const spG = new THREE.BoxGeometry(r * 1.9, 0.14, 0.14), tG = new THREE.BoxGeometry(0.24, 0.36, 0.22);
+    for (let s = 0; s < 6; s++) { const m = new THREE.Mesh(spG, mG); m.rotation.z = (s / 6) * Math.PI; g.add(m); }
+    for (let t = 0; t < teeth; t++) { const a = (t / teeth) * Math.PI * 2, m = new THREE.Mesh(tG, mG); m.position.set(Math.cos(a) * (r + 0.20), Math.sin(a) * (r + 0.20), 0); m.rotation.z = a - Math.PI * 0.5; g.add(m); }
+    parent.add(g); window._NBUInt.animGears.push({ mesh: g, spd, axis: "z" });
+  }
+  function enhanceClockTower(g, mats, INT) {
+    const { FH, box, mkCanvas } = INT;
+    // Real NBU 1986–2026 History Plaques along 1F walls
+    const plaques = [
+      ["1986 · 筚路蓝缕", "邓小平亲笔题写校名 · 包玉刚捐资创立宁波大学", -10.5, 2.35, -12.4, 0],
+      ["1996 · 跨越融合", "三校合并组建新宁波大学 · 学科门类日臻完善", 10.5, 2.35, -12.4, 0],
+      ["2017 · 双一流高校", "入选国家首批「双一流」建设高校 · 力学学科领跑", -16.4, 2.35, -3.5, Math.PI * 0.5],
+      ["2026 · 四十载风华", "实事求是 · 经世致用 · 10:29 校庆纪念钟楼", 16.4, 2.35, -3.5, -Math.PI * 0.5]
+    ];
+    plaques.forEach(([yr, txt, x, y, z, ry]) => {
+      const tex = mkCanvas(512, 200, (c) => {
+        c.fillStyle = "#2b160c"; c.fillRect(0, 0, 512, 200); c.strokeStyle = "#d4af37"; c.lineWidth = 8; c.strokeRect(8, 8, 496, 184);
+        c.fillStyle = "#fcd34d"; c.textAlign = "center"; c.font = "900 44px 'Microsoft YaHei',sans-serif"; c.fillText(yr, 256, 74);
+        c.fillStyle = "#f5ece0"; c.font = "700 22px 'Microsoft YaHei',sans-serif"; c.fillText(txt, 256, 140);
+      });
+      const pl = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 1.72), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45 }));
+      pl.position.set(x, y, z); pl.rotation.y = ry; g.add(pl);
+    });
+    // Interactive 10:29 Memorial Brass Bell on 1F center plaza
+    const bellGrp = new THREE.Group(); bellGrp.position.set(0, 2.65, -2.5);
+    const body = new THREE.Mesh(new THREE.ConeGeometry(0.62, 1.15, 16, 1, false), mats.mGold); body.position.y = -0.58; bellGrp.add(body);
+    const lip = new THREE.Mesh(new THREE.TorusGeometry(0.60, 0.08, 8, 20), mats.mGold); lip.rotation.x = Math.PI * 0.5; lip.position.y = -1.14; bellGrp.add(lip);
+    g.add(bellGrp);
+    box(g, 2.2, 0.24, 1.2, 0, 0.12, -2.5, mats.mOak, true);
+    [-1.0, 1.0].forEach((px) => box(g, 0.16, 2.8, 0.16, px, 1.45, -2.5, mats.mDark, true));
+    box(g, 2.3, 0.18, 0.24, 0, 2.82, -2.5, mats.mDark, false);
+    // 2F history header banner
+    const b2 = mkCanvas(512, 128, (c) => { c.fillStyle = "#3b1808"; c.fillRect(0, 0, 512, 128); c.strokeStyle = "#f5d07a"; c.lineWidth = 6; c.strokeRect(5, 5, 502, 118); c.fillStyle = "#fef3c7"; c.textAlign = "center"; c.textBaseline = "middle"; c.font = "900 40px 'Microsoft YaHei',sans-serif"; c.fillText("1986–2026 · 宁大校史钟楼齿轮厅", 256, 66); });
+    const ban = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 1.5), new THREE.MeshBasicMaterial({ map: b2 })); ban.position.set(0, FH + 3.85, -12.3); g.add(ban);
+    return bellGrp;
+  }
+  function enhanceAuditorium(g, mats, INT) {
+    const { FH, box, mkMat, mkCanvas, addSimplePerson } = INT;
+    const mVelv = mkMat(0x7c1020, 0.90), mPiano = mkMat(0x11151d, 0.14, 0.28), mKeys = mkMat(0xf8fafc, 0.35), mLamp = mkMat(0xfff1c9, 0.2, 0, { emissive: 0xffd27d, emissiveIntensity: 1.5 });
+    // Stage platform & ceremonial backdrop capped <=4.2m (below 2F FH=4.6m) with clear center elevator passage
+    box(g, 8.0, 1.05, 3.4, -6.0, 0.525, -6.7, mats.mOak, true); box(g, 8.0, 1.05, 3.4, 6.0, 0.525, -6.7, mats.mOak, true);
+    box(g, 19.0, 3.8, 0.24, 0, 2.25, -8.55, mats.mAccent, false);
+    box(g, 20.1, 0.12, 0.14, 0, 1.05, -5.0, mats.mGold, false);
+    [-9.1, -8.1, 8.1, 9.1].forEach((cx) => box(g, 0.92, 3.9, 0.85, cx, 2.25, -5.4, mVelv, false));
+    box(g, 19.2, 0.65, 0.55, 0, 4.1, -5.4, mVelv, false); box(g, 19.2, 0.10, 0.58, 0, 3.74, -5.38, mats.mGold, false);
+    const scrTex = mkCanvas(1024, 384, (c) => {
+      const bg = c.createLinearGradient(0, 0, 0, 384); bg.addColorStop(0, "#4a0812"); bg.addColorStop(1, "#1e050b"); c.fillStyle = bg; c.fillRect(0, 0, 1024, 384);
+      c.strokeStyle = "#e5b85c"; c.lineWidth = 10; c.strokeRect(14, 14, 996, 356); c.textAlign = "center";
+      c.fillStyle = "#fde68a"; c.font = "900 66px 'Microsoft YaHei',sans-serif"; c.fillText("宁波大学 · 林杏琴会堂", 512, 138);
+      c.fillStyle = "#fff7ed"; c.font = "700 34px 'Microsoft YaHei',sans-serif"; c.fillText("实事求是 · 经世致用 · 1986–2026 四十周年校庆盛典", 512, 232);
+      c.fillStyle = "#fbbf24"; c.font = "600 24px 'Segoe UI',sans-serif"; c.fillText("LIN XINGQIN AUDITORIUM · CEREMONIAL STAGE", 512, 306);
+    });
+    const scr = new THREE.Mesh(new THREE.PlaneGeometry(10.6, 2.85), new THREE.MeshStandardMaterial({ map: scrTex, emissiveMap: scrTex, emissive: new THREE.Color(0xfff1d6), emissiveIntensity: 0.65, roughness: 0.35 }));
+    scr.position.set(0, 2.45, -8.38); g.add(scr);
+    // Podium / lectern + dark lacquered grand piano + overhead warm spotlights
+    box(g, 0.88, 1.12, 0.56, -2.5, 1.61, -6.2, mats.mOak, true); box(g, 0.96, 0.08, 0.66, -2.5, 2.20, -6.16, mats.mOak, false, 0.18); box(g, 0.03, 0.34, 0.03, -2.5, 2.38, -5.98, mats.mGold, false);
+    box(g, 1.56, 0.36, 2.05, 2.8, 1.92, -7.3, mPiano, true); box(g, 1.50, 0.06, 1.96, 2.35, 2.42, -7.3, mPiano, false, 0, 0, 0.44); box(g, 1.44, 0.10, 0.30, 2.8, 1.88, -6.18, mKeys, false);
+    [[-0.62, -0.82], [0.62, -0.82], [0, 0.82]].forEach(([dx, dz]) => box(g, 0.09, 0.72, 0.09, 2.8 + dx, 1.41, -7.3 + dz, mPiano, false));
+    box(g, 0.78, 0.06, 0.36, 2.8, 1.52, -5.65, mPiano, false); box(g, 0.06, 0.44, 0.30, 2.48, 1.28, -5.65, mPiano, false); box(g, 0.06, 0.44, 0.30, 3.12, 1.28, -5.65, mPiano, false);
+    box(g, 15.0, 0.14, 0.14, 0, 4.32, -5.0, mats.mDark, false);
+    [-5.2, -2.6, 0, 2.6, 5.2].forEach((sx) => { box(g, 0.26, 0.26, 0.32, sx, 4.16, -5.0, mats.mDark, false, 0.45); box(g, 0.20, 0.08, 0.20, sx, 4.04, -5.14, mLamp, false); });
+    const stageSpot = new THREE.SpotLight(0xffe0a8, 1.35, 22, Math.PI * 0.42, 0.55, 1.2); stageSpot.position.set(0, 4.25, -4.0); stageSpot.target.position.set(0, 1.4, -7.2); g.add(stageSpot, stageSpot.target);
+    // Crimson aisle carpet + 5 stepped theater rows (split left/right) + seated student audience + 2F balcony seats
+    box(g, 2.4, 0.02, 11.2, 0, 0.01, 1.4, mVelv, false);
+    const cols = [0x2563eb, 0xdc2626, 0x0f766e, 0xd97706, 0x7c3aed, 0x334155];
+    for (let r = 0; r < 5; r++) {
+      const rz = -2.0 + r * 1.55, stepY = r * 0.16;
+      [-4.6, 4.6].forEach((sx, si) => {
+        if (stepY > 0) box(g, 5.8, stepY, 1.35, sx, stepY * 0.5, rz, mats.mOak, false);
+        box(g, 5.5, 0.09, 0.46, sx, stepY + 0.42, rz, mVelv, true); box(g, 5.5, 0.48, 0.10, sx, stepY + 0.68, rz + 0.22, mVelv, false);
+        [-2.4, 0, 2.4].forEach((lx) => box(g, 0.06, 0.40, 0.36, sx + lx, stepY + 0.20, rz, mats.mDark, false));
+        addSimplePerson(g, sx + (r % 2 ? -1.2 : 1.1), stepY, rz - 0.02, Math.PI, cols[(r * 2 + si) % cols.length], true, 0.45, true);
+      });
+    }
+    [-6.2, 6.2].forEach((bx) => box(g, 4.2, 0.85, 1.1, bx, FH + 0.42, -7.8, mVelv, true));
+  }
+  function enhancePanTianshou(g, mats, INT) {
+    const { FH, box, mkMat, mkCanvas, addArtFrame, addSimplePerson } = INT;
+    const mPlinth = mkMat(0xf4f1ea, 0.42, 0.04), mCel = mkMat(0x5f8575, 0.28, 0.14), mTerr = mkMat(0xb4533c, 0.52, 0.08), mEasel = mkMat(0x8c6239, 0.65);
+    // 1F Gallery title banner above elevator portal + flanked campus art frames + museum plinths + bench + visiting students
+    const hdrTex = mkCanvas(1024, 192, (c) => {
+      c.fillStyle = "#f4f1ea"; c.fillRect(0, 0, 1024, 192); c.strokeStyle = "#0b3b38"; c.lineWidth = 8; c.strokeRect(10, 10, 1004, 172);
+      c.fillStyle = "#0b3b38"; c.textAlign = "center"; c.font = "900 54px 'Microsoft YaHei',sans-serif"; c.fillText("潘天寿艺术设计学院 · 江海墨韵特展", 512, 84);
+      c.fillStyle = "#475569"; c.font = "700 24px 'Segoe UI',sans-serif"; c.fillText("PAN TIANSHOU COLLEGE OF ART & DESIGN · CONTEMPORARY GALLERY", 512, 146);
+    });
+    const hdr = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 1.25), new THREE.MeshBasicMaterial({ map: hdrTex })); hdr.position.set(0, 3.72, -10.18); g.add(hdr);
+    addArtFrame(g, "assets/share_cover.jpg", -6.8, 2.3, -12.18, 0, 4.4, 2.1);
+    addArtFrame(g, "assets/share_cover.jpg", 6.8, 2.3, -12.18, 0, 4.4, 2.1);
+    [[-6.2, -2.4, 0], [-2.2, -4.0, 1], [2.2, -4.0, 2], [6.2, -2.4, 3]].forEach(([px, pz, kind]) => {
+      box(g, 1.25, 1.05, 1.25, px, 0.525, pz, mPlinth, true); box(g, 1.29, 0.06, 1.29, px, 1.06, pz, mats.mGold, false);
+      const sc = kind === 0 ? new THREE.Mesh(new THREE.TorusKnotGeometry(0.32, 0.10, 40, 8), mats.mGold)
+        : kind === 1 ? new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), mPlinth)
+        : kind === 2 ? new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.12, 12, 24), mTerr)
+        : new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.30, 0.78, 16), mCel);
+      sc.position.set(px, 1.54, pz); sc.castShadow = true; g.add(sc);
+    });
+    box(g, 4.4, 0.08, 1.0, 0, 0.44, 1.6, mats.mOak, true); [-1.8, 1.8].forEach((lx) => box(g, 0.10, 0.42, 0.82, lx, 0.21, 1.6, mats.mDark, false));
+    addSimplePerson(g, -4.7, 0, -1.8, -0.9, 0x0f766e, false); addSimplePerson(g, 4.7, 0, -1.8, 0.9, 0x334155, false); addSimplePerson(g, 0.2, 0, -1.2, Math.PI, 0xd97706, false);
+    // 2F Curated illuminated framed ink-wash / Bauhaus paintings (clear of elevator shaft) + wooden drawing easels + art students
+    const artSpecs = [["墨山烟雨", "#1e293b", "#64748b", "#e2e8f0", -9.5], ["红梅傲雪", "#2b161b", "#dc2626", "#f5efe6", -4.2], ["东海碧波", "#0f2c3f", "#0ea5e9", "#e0f2fe", 4.2], ["几何构图", "#18181b", "#f59e0b", "#fef3c7", 9.5]];
+    artSpecs.forEach(([ttl, c1, c2, bg, ex], idx) => {
+      const tex = mkCanvas(384, 480, (c) => {
+        c.fillStyle = bg; c.fillRect(0, 0, 384, 480); c.fillStyle = c1;
+        if (idx === 0) { c.beginPath(); c.moveTo(0, 360); c.lineTo(130, 150); c.lineTo(240, 260); c.lineTo(384, 120); c.lineTo(384, 480); c.lineTo(0, 480); c.fill(); c.fillStyle = c2; c.globalAlpha = 0.55; c.beginPath(); c.arc(285, 95, 38, 0, Math.PI * 2); c.fill(); c.globalAlpha = 1; }
+        else if (idx === 1) { c.lineWidth = 10; c.strokeStyle = c1; c.beginPath(); c.moveTo(40, 430); c.quadraticCurveTo(180, 260, 330, 90); c.stroke(); c.fillStyle = c2; [[120, 310], [185, 250], [235, 195], [280, 145], [210, 170]].forEach(([x, y]) => { c.beginPath(); c.arc(x, y, 16, 0, Math.PI * 2); c.fill(); }); }
+        else if (idx === 2) { for (let y = 160; y < 440; y += 36) { c.fillStyle = y % 72 ? c1 : c2; c.fillRect(24, y, 336, 22); } c.fillStyle = "#f59e0b"; c.beginPath(); c.arc(192, 102, 42, 0, Math.PI * 2); c.fill(); }
+        else { c.fillStyle = c2; c.fillRect(46, 56, 170, 210); c.fillStyle = c1; c.beginPath(); c.arc(250, 290, 92, 0, Math.PI * 2); c.fill(); c.fillStyle = "#dc2626"; c.fillRect(66, 310, 120, 110); }
+        c.fillStyle = c1; c.font = "900 28px 'Microsoft YaHei',sans-serif"; c.textAlign = "center"; c.fillText(ttl, 192, 456);
+      });
+      box(g, 2.35, 2.85, 0.10, ex, FH + 2.25, -12.18, mats.mDark, false);
+      const pic = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 2.6), new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: new THREE.Color(0xffffff), emissiveIntensity: 0.22, roughness: 0.55 }));
+      pic.position.set(ex, FH + 2.25, -12.10); g.add(pic);
+      box(g, 0.08, 1.85, 0.08, ex - 0.36, FH + 0.90, -8.2, mEasel, false, -0.14); box(g, 0.08, 1.85, 0.08, ex + 0.36, FH + 0.90, -8.2, mEasel, false, -0.14); box(g, 0.08, 1.75, 0.08, ex, FH + 0.85, -8.75, mEasel, false, 0.24);
+      box(g, 1.25, 0.08, 0.14, ex, FH + 0.92, -8.08, mEasel, true);
+      const can = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 1.35), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.72 })); can.position.set(ex, FH + 1.62, -8.14); can.rotation.x = -0.14; g.add(can);
+    });
+    addSimplePerson(g, -4.2, FH, -6.9, Math.PI, 0x2563eb, false); addSimplePerson(g, 4.2, FH, -6.9, Math.PI, 0xe11d48, false);
+  }
+  function getOrBuildVenue(door) {
+    if (venueCache[door.id]) return venueCache[door.id];
+    const INT = window._NBUInt;
+    if (door.id === "dorm") return (venueCache[door.id] = INT.buildDormInterior());
+    if (door.id === "canteen") return (venueCache[door.id] = INT.buildCanteenInterior());
+    if (door.id === "classroom") return (venueCache[door.id] = INT.buildClassroomInterior());
+    if (door.id === "gym") return (venueCache[door.id] = INT.buildGymInterior());
+    const { group: g, mats } = INT.buildShell(door), { FH, box, addArtFrame } = INT;
+    let bellGrp = null;
+    if (door.id === "library") INT.buildLibraryInterior(g, mats);
+    else {
+      const sp = VENUE_SPECS[door.id] || {};
+      (sp.arts || []).forEach(([img, x, y, z, w, h]) => addArtFrame(g, img, x, y, z, 0, w, h));
+      (sp.gears || []).forEach(([r, tn, x, dy, z, spd]) => addGear(g, r, tn, x, FH + dy, z, mats.mGold, mats.mDark, spd));
+      if (door.id === "clock") bellGrp = enhanceClockTower(g, mats, INT);
+      else if (door.id === "auditorium") enhanceAuditorium(g, mats, INT);
+      else if (door.id === "pantianshou") enhancePanTianshou(g, mats, INT);
+    }
+    INT.flushBatch(g);
+    const bounds = { minX: -16.1, maxX: 16.1, minZ: -12.1, maxZ: 12.1, minY: 0, maxY: door.floors * FH + 2.6 };
+    return (venueCache[door.id] = { group: g, obstacles: INT.obstacles, animGears: INT.animGears, elevatorCab: INT.elevatorCab, floorLights: INT.floorLights, bounds, spawn: [0, 0, 6.8], exitZ: 11.0, bellGrp, readyPromise: Promise.allSettled(INT.pendingPromises.slice()).then(() => true) });
+  }
+  function syncInteriorCollision() {
+    window.NBUCollision?.setInteriorObstacles?.(activeEntry?.obstacles || [], activeEntry?.bounds || null);
+  }
+  function computeVenueAction(door, pos) {
+    if (!door || !pos) return null;
+    if (door.id === "library") return { id: "library_study", label: "按 E 扫码借阅/专注自习（真诚图书馆）" };
+    if (door.id === "canteen") return { id: "canteen_meal", label: "按 E 刷卡打饭（宁波海鲜面/铁板炒饭/麻辣香锅/卤肉饭）" };
+    if (door.id === "dorm") {
+      if (pos.x >= 0.25) return { id: "dorm_game", label: "按 E 开黑打游戏（宿舍四黑上分）" };
+      return { id: "dorm_sleep", label: "按 E 躺床切昼夜（切换日光 / 夜景）" };
+    }
+    if (door.id === "clock") return { id: "clock_bell", label: "按 E 敲响 10:29 校史钟（1986–2026）" };
+    if (door.id === "auditorium") return { id: "auditorium_stage", label: "按 E 登台合唱/演讲（林杏琴会堂）" };
+    if (door.id === "pantianshou") return { id: "pantianshou_art", label: "按 E 打卡艺术展（潘天寿水墨与设计展）" };
+    if (door.id === "classroom") return { id: "classroom_checkin", label: "按 E 早八签到（至真楼高数点名）" };
+    if (door.id === "gym") return { id: "gym_shoot", label: "按 E 投篮三分（周奕卿体育馆主场）" };
+    return null;
+  }
+  window.NBUInteriorInteract = function () {
+    if (!activeDoor || !activeEntry) return false;
+    const act = computeVenueAction(activeDoor, window._nbuPlayerPos);
+    if (!act) return false;
+    const fx = window.NBUAudioFX;
+    if (act.id === "library_study") {
+      showInteriorToast("📚 滴！真诚图书馆扫码借阅成功 · 专注自习 +1 小时，学霸能量满格！", 3.6);
+      if (fx && fx.playLevelUp) fx.playLevelUp();
+      if (window.NBURageCore && window.NBURageCore.emit) window.NBURageCore.emit("xp:gain", { amount: 25, reason: "library_study" });
+    } else if (act.id === "canteen_meal") {
+      showInteriorToast(CANTEEN_DISHES[dishIdx++ % CANTEEN_DISHES.length], 3.8);
+      window.NBUMissions?.refillEnergy?.(100, 100);
+      if (window.NBUArcade?.grantMealBuff) window.NBUArcade.grantMealBuff();
+      if (fx && fx.playLevelUp) fx.playLevelUp();
+      if (window.NBURageCore && window.NBURageCore.emit) window.NBURageCore.emit("xp:gain", { amount: 25, reason: "canteen_meal" });
+    } else if (act.id === "dorm_sleep") {
+      const isN = document.body.classList.contains("night-mode");
+      if (typeof window.setWeather === "function") window.setWeather(isN ? 0 : 3);
+      showInteriorToast(isN ? "☀️ 早安宁大！睡醒已切换到晴朗日光！" : "🌙 盖被躺床…一觉睡到宁大璀璨夜景！", 3.6);
+      if (fx && fx.playDoor) fx.playDoor();
+    } else if (act.id === "dorm_game") {
+      showInteriorToast("🎮 宿舍四黑五杀！舍友集体起立欢呼「这波我 C！」", 3.6);
+      const sm = activeEntry.screenMat;
+      if (sm) { sm.emissive.setHex(0x22c55e); (interiorScope?.timeout || setTimeout)(() => { sm.emissive.setHex(0x38bdf8); }, 900); }
+      if (fx && fx.playNaiLaugh) fx.playNaiLaugh({ overlap: false });
+    } else if (act.id === "clock_bell") {
+      bellAnim = 2.6;
+      showInteriorToast("🔔 当——！10:29 校史钟声回荡包玉刚广场（1986–2026）", 4.0);
+      fx?.playClockBell?.(); window.NBURageCore?.emit?.("clock:bell", {});
+    } else if (act.id === "auditorium_stage") {
+      showInteriorToast("🎤 掌声雷动！你在林杏琴会堂登台领唱校歌，全场起立喝彩！", 3.8);
+      if (fx && fx.playLevelUp) fx.playLevelUp();
+      if (window.NBURageCore && window.NBURageCore.emit) window.NBURageCore.emit("xp:gain", { amount: 35, reason: "auditorium_stage" });
+    } else if (act.id === "pantianshou_art") {
+      showInteriorToast("🎨 艺术灵感 +100！打卡潘天寿学院「江海墨韵」特展，收获美育学分！", 3.8);
+      if (fx && fx.playLevelUp) fx.playLevelUp();
+      if (window.NBURageCore && window.NBURageCore.emit) window.NBURageCore.emit("xp:gain", { amount: 30, reason: "pantianshou_art" });
+    } else if (act.id === "classroom_checkin") {
+      showInteriorToast("✓ 至真楼早八签到成功！签到码 1029 · 高数平时分 +5", 3.8);
+      if (fx && fx.playLevelUp) fx.playLevelUp();
+      if (window.NBURageCore && window.NBURageCore.emit) window.NBURageCore.emit("xp:gain", { amount: 30, reason: "classroom_checkin" });
+    } else if (act.id === "gym_shoot") {
+      const p = window._nbuPlayerPos || { x: 0, y: 0, z: 4.6 };
+      shotAnim = { t: 0, dur: 0.95, sx: p.x, sy: 1.85, sz: p.z, ex: 0, ey: 3.10, ez: -9.64, scored: false };
+      if (fx && fx.playLaunch) fx.playLaunch();
+      showInteriorToast("🏀 三分球出手！弧线划破周奕卿体育馆上空…", 2.0);
+    }
+    return true;
+  };
+  function wrapMobileInteractOnce() {
+    if (triggerWrapped || typeof window.triggerInteractAction !== "function") return;
+    triggerWrapped = true;
+    const orig = window.triggerInteractAction;
+    window.triggerInteractAction = function () {
+      if (activeDoor && curVenueAct && curVenueAct.type === "venue") return window.NBUInteriorInteract();
+      return orig.apply(this, arguments);
+    };
+  }
+  NBUKernel.input.bind({ id: "door_entry", code: "KeyE", modes: ["walk"], priority: 620, run: () => {
+    const door = !window._nbuSitting && window.getInteriorDoorNear(window._nbuPlayerPos);
+    if (!door) return false;
+    window.NBUAudioFX?.playDoor?.(); return window.enterBuilding(door.id, window._nbuPlayerPos);
+  } });
+  NBUKernel.input.bind({ id: "indoor", codes: ["KeyE", "Escape", "Digit1", "Digit2", "Digit3"], modes: ["interior"], priority: 710, run: ({ code }) => {
+    if (code === "KeyE" && !curVenueAct) return false;
+    if (code === "KeyE" && curVenueAct.type === "venue") return window.NBUInteriorInteract();
+    window.NBUAudioFX?.playDoor?.();
+    if (code === "Escape" || (code === "KeyE" && curVenueAct.type === "exit")) return window.exitBuilding(window._nbuPlayerPos);
+    window.goInteriorFloor(code === "KeyE" ? curVenueAct.nextFloor : Number(code[5])); return true;
+  } });
+  window.initCampusInteriors = function (scene, campusRoot) {
+    exteriorRoot = campusRoot;
+    const gOut = new THREE.RingGeometry(1.16, 1.30, 48), gIn = new THREE.RingGeometry(0.84, 0.90, 48), gGlow = new THREE.PlaneGeometry(3.4, 3.4);
+    const mOut = new THREE.MeshBasicMaterial({ color: 0xf5b942, side: THREE.DoubleSide, transparent: true, opacity: 0.80, depthWrite: false }), mIn = new THREE.MeshBasicMaterial({ color: 0xfde68a, side: THREE.DoubleSide, transparent: true, opacity: 0.48, depthWrite: false }), tex = getEntryGlowTex();
+    doorMarkers = DOORS.map((d) => {
+      const grp = new THREE.Group(), gy = typeof window._nbuGroundY === "function" ? window._nbuGroundY(d.x, d.z, 0.24) : 0.24;
+      const ring = new THREE.Mesh(gOut, mOut), innerRing = new THREE.Mesh(gIn, mIn), glow = new THREE.Mesh(gGlow, new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.32, depthWrite: false, blending: THREE.AdditiveBlending }));
+      ring.rotation.x = innerRing.rotation.x = glow.rotation.x = -Math.PI * 0.5; glow.position.y = -0.01; grp.add(ring, innerRing, glow);
+      grp.position.set(d.x, gy + 0.05, d.z); grp.visible = doorMarkersAllowed && !activeDoor;
+      grp.userData = { door: d, ring, innerRing, glow, snapped: typeof window._nbuGroundY === "function" }; scene.add(grp); return grp;
+    });
+  };
+  window.setDoorMarkersVisible = (show) => { doorMarkersAllowed = !!show; const vis = doorMarkersAllowed && !activeDoor; doorMarkers.forEach((m) => { const g = (m && m.group) ? m.group : m; if (g) g.visible = vis; }); };
+  const syncFloorButtons = (flIdx) => { if (!activeDoor || flIdx === lastFlIdx) return; lastFlIdx = flIdx; for (let i = 0; i < floorBtns.length; i++) floorBtns[i].classList.toggle("active", i + 1 === flIdx); };
+  function updateInteriorHUD() {
+    document.body.classList.toggle("in-interior", !!activeDoor);
+    const bar = document.getElementById("interior-hud"); if (!bar) return;
+    floorBtns.length = 0; lastFlIdx = -1;
+    if (actBtnEl && actBtnEl.parentNode) { actBtnEl.parentNode.removeChild(actBtnEl); actBtnEl = null; }
+    if (!activeDoor) { bar.style.display = "none"; return; }
+    bar.style.display = "flex"; const t = document.getElementById("int-title"), w = document.getElementById("int-floors");
+    if (t) t.innerText = activeDoor.name;
+    if (w) {
+      w.innerHTML = "";
+      if (activeDoor.floors > 1) {
+        for (let f = 1; f <= activeDoor.floors; f++) { const b = document.createElement("button"); b.className = "mode-btn"; b.id = `btn-fl-${f}`; b.innerText = `${f}F`; b.onclick = () => window.goInteriorFloor(f); w.appendChild(b); floorBtns.push(b); }
+      }
+      const act = computeVenueAction(activeDoor, window._nbuPlayerPos || { x: 0, y: 0, z: 0 });
+      if (act) {
+        actBtnEl = document.createElement("button"); actBtnEl.className = "mode-btn active"; actBtnEl.id = "btn-int-act";
+        actBtnEl.innerText = act.label.replace(/^按 E /, "").split("（")[0];
+        actBtnEl.onclick = () => window.NBUInteriorInteract();
+        w.appendChild(actBtnEl);
+      }
+    }
+  }
+  const kernel = window.NBUKernel, mode = kernel?.mode;
+  let previousDoor, interiorScope;
+  window.enterBuilding = function (doorId, playerPos, _walkYaw, isQuick = false) {
+    if (mode) return mode.request("interior", { force: true, skipTeleport: true, payload: { doorId, playerPos, isQuick } }).ok;
+    return openVenue({ doorId, playerPos, isQuick });
+  };
+  function safeExit(p, door) {
+    const spot = p && window.NBUWorld.safeSpawn(p.x, p.z, { maxR: 8 });
+    return spot?.found ? spot : window.NBUWorld.safeSpawn(door.x, door.z, { maxR: 48 });
+  }
+  function openVenue({ doorId, playerPos, isQuick }) {
+    const d = DOORS.find((x) => x.id === doorId), pos = playerPos || window._nbuPlayerPos; if (!d || !window._nbuScene) return false;
+    interiorScope = kernel.scope("mode:interior");
+    if (!mode && window.NBUMetroTrain?.isRiding?.()) window.NBUMetroTrain.toggleRide(window._nbuCamera, true);
+    if (!mode) window.exitCampusCar?.();
+    if (window.standUpFromBench) window.standUpFromBench();
+    window.NBUWeaponWheel?.closeWheel?.(false);
+    wrapMobileInteractOnce();
+    toastTimer = 0; if (toastEl) toastEl.style.display = "none"; shotAnim = null; bellAnim = 0;
+    if (activeEntry && activeEntry.bellGrp) activeEntry.bellGrp.rotation.z = 0;
+    if (activeEntry && activeEntry.gymBall) activeEntry.gymBall.position.set(1.1, 0.18, 1.4);
+    const INT = window._NBUInt;
+    const rawExt = safeExit(isQuick ? d : pos, d);
+    savedExteriorPos = rawExt?.found ? rawExt : { found: true, x: pos?.x ?? d.x, y: window._nbuGroundY?.(d.x, d.z, 0) || 0, z: pos?.z ?? d.z };
+    if (interiorGroup && activeDoor && activeDoor.id !== d.id) { window._nbuScene.remove(interiorGroup); interiorGroup = null; }
+    activeDoor = d; if (!exteriorRoot) exteriorRoot = window._nbuScene.getObjectByName("NBU_Campus_Root"); if (exteriorRoot) exteriorRoot.visible = false; const osmW = window._nbuScene.getObjectByName("NBU_OSM_Waters_And_Fixes"); if (osmW) osmW.visible = false; const facG = window._nbuScene.getObjectByName("NBU_Real_Photo_Facades"); if (facG) facG.visible = false; doorMarkers.forEach((m) => { m.visible = false; });
+    if (window.setNPCsVisible) window.setNPCsVisible(false); if (window.syncZoneHighlight) window.syncZoneHighlight(d.zone);
+    const e = getOrBuildVenue(d); activeEntry = e;
+    Object.assign(INT, { obstacles: e.obstacles, animGears: e.animGears, elevatorCab: e.elevatorCab, floorLights: e.floorLights, elevatorTargetY: 0, curFloor: 1 });
+    if (e.elevatorCab) e.elevatorCab.position.y = 0; window._nbuInteriorReadyPromise = e.readyPromise;
+    if (interiorGroup !== e.group) { interiorGroup = e.group; window._nbuScene.add(interiorGroup); }
+    const sp = e.spawn || [0, 0, 6.8];
+    if (pos) pos.set(sp[0], sp[1], sp[2]); window._nbuWalkYaw = 0;
+    interiorGroup.visible = true; window._nbuInteriorVenue = activeDoor?.id || null; syncInteriorCollision();
+    if (typeof INT.onFloorChanged === "function") INT.onFloorChanged(1, pos);
+    window._nbuRenderInteriorEntry?.(pos); updateInteriorHUD(); syncFloorButtons(1); return true;
+  }
+  window.exitBuilding = playerPos => mode?.is("interior") ? mode.request("walk", { payload: { playerPos } }).ok : closeVenue(playerPos);
+  function evictVenueLRU(keepId) {
+    const maxKeep = window._nbuIsMobile ? 1 : 2, idx = venueLru.indexOf(keepId);
+    if (idx >= 0) venueLru.splice(idx, 1); if (keepId) venueLru.push(keepId);
+    while (venueLru.length > maxKeep) { const oldId = venueLru.shift(), old = venueCache[oldId]; if (old && oldId !== keepId) { delete venueCache[oldId]; if (old.group) { old.group.userData._disposed = true; window.NBUKernel?.gpu?.disposeObject3D?.(old.group); } } }
+  }
+  function closeVenue(playerPos) {
+    const rawLand = activeDoor && safeExit(savedExteriorPos, activeDoor), landing = activeDoor && (rawLand?.found ? rawLand : { found: true, x: savedExteriorPos?.x ?? activeDoor.x, y: window._nbuGroundY?.(activeDoor.x, activeDoor.z, 0) || 0, z: savedExteriorPos?.z ?? activeDoor.z }), closingId = activeDoor?.id || null;
+    interiorScope?.dispose(); interiorScope = null; activeEntry?.screenMat?.emissive.setHex(0x38bdf8);
+    if (!activeDoor || !window._nbuScene) return false;
+    const pos = playerPos || window._nbuPlayerPos, INT = window._NBUInt;
+    toastTimer = 0; if (toastEl) toastEl.style.display = "none"; shotAnim = null; bellAnim = 0; lastActTxt = "";
+    if (activeEntry?.bellGrp) activeEntry.bellGrp.rotation.z = 0; if (activeEntry?.gymBall) activeEntry.gymBall.position.set(1.1, 0.18, 1.4);
+    if (interiorGroup) { window._nbuScene.remove(interiorGroup); interiorGroup = null; }
+    Object.assign(INT, { animGears: [], obstacles: [], elevatorCab: null, floorLights: [], elevatorTargetY: 0, curFloor: 1 });
+    if (exteriorRoot) exteriorRoot.visible = true; const osmW = window._nbuScene.getObjectByName("NBU_OSM_Waters_And_Fixes"); if (osmW) osmW.visible = true; const facG = window._nbuScene.getObjectByName("NBU_Real_Photo_Facades"); if (facG) facG.visible = true; doorMarkers.forEach((m) => { m.visible = doorMarkersAllowed; });
+    if (window.setNPCsVisible) window.setNPCsVisible(true); if (pos) pos.set(landing.x, landing.y, landing.z);
+    savedExteriorPos = activeDoor = activeEntry = curVenueAct = window._nbuInteriorVenue = null;
+    evictVenueLRU(closingId); syncInteriorCollision(); updateInteriorHUD(); return true;
+  }
+  mode?.define("interior", {
+    canEnter: ({ payload }) => !!window._nbuScene && DOORS.some(d => d.id === payload?.doorId),
+    enter: ({ payload, reason }) => openVenue(reason === "rollback" ? { doorId: previousDoor } : payload),
+    exit: ({ payload }) => { previousDoor = activeDoor?.id; closeVenue(payload?.playerPos); }
+  });
+  window.goInteriorFloor = function (floorNum) {
+    if (!activeDoor || !window._nbuPlayerPos || activeDoor.floors <= 1) return;
+    const INT = window._NBUInt, f = Math.max(1, Math.min(activeDoor.floors, Math.round(floorNum) || 1)), fy = (f - 1) * INT.FH;
+    const sp = (activeEntry && activeEntry.spawn) || [-1.6, 0, 8.4];
+    if (f >= 2) window._nbuPlayerPos.set(-3.2, fy, 6.55); else window._nbuPlayerPos.set(sp[0], 0, sp[2]);
+    window._nbuWalkYaw = 0; INT.elevatorTargetY = fy; INT.curFloor = f; if (INT.elevatorCab) INT.elevatorCab.position.y = fy;
+    syncInteriorCollision(); syncFloorButtons(f); if (typeof INT.onFloorChanged === "function") INT.onFloorChanged(f, window._nbuPlayerPos);
+  };
+  window.isInsideBuilding = () => !!activeDoor;
+  window.getInteriorDoorNear = (pos, maxD = 10.5) => {
+    if (activeDoor || !pos) return null; let best = null, minD = maxD;
+    for (let i = 0; i < DOORS.length; i++) { const d = Math.hypot(DOORS[i].x - pos.x, DOORS[i].z - pos.z); if (d < minD) { minD = d; best = DOORS[i]; } }
+    return best;
+  };
+  window.resolveInteriorMove = function (pos, dx, dz) {
+    if (!activeDoor || !pos) return;
+    const INT = window._NBUInt, FH = INT.FH, curFl = Math.max(0, Math.min(activeDoor.floors - 1, Math.round(pos.y / FH)));
+    const b = (activeEntry && activeEntry.bounds) || { minX: -15.6, maxX: 15.6, minZ: -11.6, maxZ: 11.6 };
+    const pad = activeDoor.id === "dorm" ? 0.38 : 0.55;
+    let nx = Math.max(b.minX + pad, Math.min(b.maxX - pad, pos.x + dx));
+    let nz = Math.max(b.minZ + pad, Math.min(b.maxZ - pad, pos.z + dz));
+    const hasAtrium = activeDoor.floors >= 2;
+    const s1Y = (z) => Math.max(0, Math.min(1, (5.4 - z) / 10.8)) * FH, s2Y = (z) => FH + Math.max(0, Math.min(1, (z + 4.25) / 8.97)) * FH;
+    const inS1 = hasAtrium && nx >= -14.8 && nx <= -11.5 && nz >= -5.6 && nz <= 5.6, inS2 = activeDoor.floors >= 3 && nx >= 11.2 && nx <= 15.2 && nz >= -5.4 && nz <= 4.9;
+    const onS1 = inS1 && Math.abs(s1Y(nz) - pos.y) <= 0.95, onS2 = inS2 && Math.abs(s2Y(nz) - pos.y) <= 0.95;
+    if ((inS1 && !onS1 && pos.y < FH * 1.5) || (inS2 && !onS2 && pos.y >= FH - 0.6)) { const b0 = inS1 ? -14.8 : 11.2, b1 = inS1 ? -11.5 : 15.2; if (pos.x < b0 || pos.x > b1) nx = pos.x; else nz = pos.z; }
+    if (hasAtrium && !onS1 && !onS2 && curFl >= 1 && Math.abs(nx) < 7.9 && Math.abs(nz) < 5.8) { if (Math.abs(pos.x) >= 7.9) nx = pos.x; else if (Math.abs(pos.z) >= 5.8) nz = pos.z; else { nx = pos.x; nz = pos.z; } }
+    const candY = onS1 ? s1Y(nz) : (onS2 ? s2Y(nz) : curFl * FH);
+    const pr = activeDoor.id === "dorm" ? 0.36 : 0.62;
+    const hitObs = (tx, tz, ty) => INT.obstacles.some((o) => tx + pr > o.minX && tx - pr < o.maxX && tz + pr > o.minZ && tz - pr < o.maxZ && ty + 1.6 > o.minY && ty + 0.1 < o.maxY);
+    let moved = false;
+    if (nx !== pos.x && !hitObs(nx, pos.z, candY)) { pos.x = nx; moved = true; }
+    if (nz !== pos.z && !hitObs(pos.x, nz, candY)) { pos.z = nz; moved = true; }
+    if (moved) {
+      const f1 = hasAtrium && pos.x >= -14.8 && pos.x <= -11.5 && pos.z >= -5.6 && pos.z <= 5.6, f2 = activeDoor.floors >= 3 && pos.x >= 11.2 && pos.x <= 15.2 && pos.z >= -5.4 && pos.z <= 4.9;
+      pos.y = (f1 && Math.abs(s1Y(pos.z) - pos.y) <= 0.95) ? s1Y(pos.z) : ((f2 && Math.abs(s2Y(pos.z) - pos.y) <= 0.95) ? s2Y(pos.z) : Math.max(0, Math.min(activeDoor.floors - 1, Math.round(pos.y / FH))) * FH);
+    }
+    const flIdx = Math.min(activeDoor.floors, Math.max(1, Math.round(pos.y / FH) + 1)); INT.elevatorTargetY = (flIdx - 1) * FH; INT.curFloor = flIdx; syncFloorButtons(flIdx);
+  };
+  function segBoxT(ax, ay, az, bx, by, bz, x0, x1, y0, y1, z0, z1) {
+    let t0 = 0, t1 = 1;
+    const cl = (p, d, mn, mx) => { if (Math.abs(d) < 1e-6) return p >= mn && p <= mx; let a = (mn - p) / d, b = (mx - p) / d; if (a > b) { const s = a; a = b; b = s; } t0 = Math.max(t0, a); t1 = Math.min(t1, b); return t0 <= t1; };
+    return (cl(ax, bx - ax, x0, x1) && cl(ay, by - ay, y0, y1) && cl(az, bz - az, z0, z1) && t0 > 0 && t0 < 1) ? t0 : 1;
+  }
+  window.clampInteriorCamera = function (playerPos, camPos) {
+    if (!activeDoor || !playerPos || !camPos) return camPos;
+    const b = (activeEntry && activeEntry.bounds) || { minX: -16.1, maxX: 16.1, minZ: -12.1, maxZ: 12.1, maxY: 16 };
+    camPos.x = Math.max(b.minX + 0.15, Math.min(b.maxX - 0.15, camPos.x));
+    camPos.z = Math.max(b.minZ + 0.15, Math.min(b.maxZ - 0.15, camPos.z));
+    if (activeDoor.floors === 1) {
+      camPos.y = Math.min(b.maxY - 0.35, Math.max(playerPos.y + 0.45, camPos.y));
+      if (window.NBUCollision) window.NBUCollision.resolveCameraSpringArm(playerPos.x, playerPos.y + 1.32, playerPos.z, camPos, 128, true);
+      return camPos;
+    }
+    const FH = window._NBUInt.FH, totalH = activeDoor.floors * FH + 2.8, fl = Math.max(0, Math.min(activeDoor.floors - 1, Math.round(playerPos.y / FH)));
+    const maxCeil = ((Math.abs(camPos.x) < 7.5 && Math.abs(camPos.z) < 5.4) || fl === activeDoor.floors - 1) ? (totalH - 0.55) : ((fl + 1) * FH - 0.55);
+    camPos.y = Math.max(playerPos.y + 0.45, Math.min(maxCeil, camPos.y));
+    const ex = playerPos.x, ey = playerPos.y + 1.32, ez = playerPos.z;
+    let t = segBoxT(ex, ey, ez, camPos.x, camPos.y, camPos.z, -2.15, 2.15, 0, totalH, -12.5, -9.9);
+    if (activeDoor.id === "library") t = Math.min(t, segBoxT(ex, ey, ez, camPos.x, camPos.y, camPos.z, -5.05, 5.05, 0, 4.35, -6.73, -5.67));
+    if (t < 1) { const k = Math.max(0.15, t - 0.04); camPos.set(ex + (camPos.x - ex) * k, ey + (camPos.y - ey) * k, ez + (camPos.z - ez) * k); }
+    if (window.NBUCollision) window.NBUCollision.resolveCameraSpringArm(ex, ey, ez, camPos, 128, true);
+    return camPos;
+  };
+  window.updateCampusInteriors = function (tNow, playerPos, walkMode = true) {
+    const INT = window._NBUInt, FH = INT.FH, nowMs = performance.now(), dt = lastUpdMs > 0 ? Math.min(0.05, Math.max(0.004, (nowMs - lastUpdMs) * 0.001)) : 0.016;
+    lastUpdMs = nowMs;
+    if (toastTimer > 0) { toastTimer -= dt; if (toastTimer <= 0 && toastEl) toastEl.style.display = "none"; }
+    for (let i = 0; i < INT.animGears.length; i++) {
+      const g = INT.animGears[i];
+      if (g.axis === "y") g.mesh.rotation.y = tNow * g.spd; else g.mesh.rotation.z = tNow * g.spd;
+    }
+    if (activeDoor) {
+      const isN = (window._nbuAssetKit && typeof window._nbuAssetKit.isNight === "function") ? window._nbuAssetKit.isNight() : document.body.classList.contains("night-mode");
+      if (INT.syncInteriorWindowNight) INT.syncInteriorWindowNight(isN);
+      if (activeDoor.id === "library" && INT.updateLibScreen) INT.updateLibScreen(tNow, isN);
+      for (let i = 0; i < INT.floorLights.length; i++) {
+        const pl = INT.floorLights[i];
+        const dayI = typeof pl.userData.dayIntensity === "number" ? pl.userData.dayIntensity : 0.0;
+        const nightI = typeof pl.userData.nightIntensity === "number" ? pl.userData.nightIntensity : 0.25;
+        pl.intensity = isN ? nightI : dayI;
+      }
+      if (INT.elevatorCab) INT.elevatorCab.position.y += (INT.elevatorTargetY - INT.elevatorCab.position.y) * (1 - Math.exp(-7.5 * dt));
+      if (bellAnim > 0 && activeEntry && activeEntry.bellGrp) { bellAnim = Math.max(0, bellAnim - dt); activeEntry.bellGrp.rotation.z = Math.sin(bellAnim * 11) * 0.28 * (bellAnim / 2.6); }
+      if (shotAnim && activeEntry && activeEntry.gymBall) {
+        shotAnim.t += dt; const u = Math.min(1, shotAnim.t / shotAnim.dur);
+        if (u < 1) {
+          const bx = shotAnim.sx + (shotAnim.ex - shotAnim.sx) * u, bz = shotAnim.sz + (shotAnim.ez - shotAnim.sz) * u;
+          const by = shotAnim.sy + (shotAnim.ey - shotAnim.sy) * u + Math.sin(u * Math.PI) * 3.1;
+          activeEntry.gymBall.position.set(bx, by, bz); activeEntry.gymBall.rotation.z -= dt * 9;
+        } else {
+          if (!shotAnim.scored) {
+            shotAnim.scored = true; activeEntry.score += 3;
+            if (activeEntry.drawScore) activeEntry.drawScore(activeEntry.score);
+            showInteriorToast(`🏀 唰！空心三分命中！宁大主场得分 +3（NBU ${activeEntry.score} : 82）`, 3.6);
+            if (window.NBUAudioFX && window.NBUAudioFX.playLevelUp) window.NBUAudioFX.playLevelUp();
+          }
+          const d = Math.min(1, (shotAnim.t - shotAnim.dur) / 0.42);
+          activeEntry.gymBall.position.set(shotAnim.ex, Math.max(0.18, shotAnim.ey - d * d * (shotAnim.ey - 0.18)), shotAnim.ez);
+          if (d >= 1) shotAnim = null;
+        }
+      }
+      if (!walkMode || !playerPos) { curVenueAct = null; return null; }
+      const exitZ = (activeEntry && typeof activeEntry.exitZ === "number") ? activeEntry.exitZ : 11.0;
+      const exitR = activeDoor.id === "dorm" ? 1.25 : 1.55;
+      if (Math.hypot(playerPos.x, playerPos.z - exitZ) < exitR && playerPos.y < 1.2) { curVenueAct = { type: "exit", label: `按 E 推门离开「${activeDoor.name}」` }; return curVenueAct; }
+      if (activeDoor.floors >= 2 && Math.hypot(playerPos.x, playerPos.z + 9.2) < 3.0) { const nf = (Math.round(playerPos.y / FH) + 1) % activeDoor.floors + 1; curVenueAct = { type: "elevator", nextFloor: nf, label: `按 E 乘电梯前往 ${nf}F` }; return curVenueAct; }
+      const va = computeVenueAction(activeDoor, playerPos);
+      if (va) { const lbl = va.label.replace(/^按 E /, "").split("（")[0]; if (actBtnEl && lbl !== lastActTxt) { lastActTxt = lbl; actBtnEl.textContent = lbl; } curVenueAct = { type: "venue", id: va.id, label: va.label }; return curVenueAct; }
+      curVenueAct = null; return null;
+    }
+    doorMarkers.forEach((m, i) => { if (!m.userData.snapped && typeof window._nbuGroundY === "function") { const d0 = m.userData.door; m.position.y = window._nbuGroundY(d0.x, d0.z, 0.24) + 0.05; m.userData.snapped = true; } const p = Math.sin(tNow * 2.8 + i * 1.1); m.userData.ring.scale.setScalar(1.0 + p * 0.045); m.userData.innerRing.scale.setScalar(1.0 - p * 0.03); m.userData.glow.material.opacity = 0.24 + p * 0.09; });
+    if (!walkMode || !playerPos) return null;
+    const best = window.getInteriorDoorNear(playerPos, 10.5);
+    return best ? { type: "enter", door: best, label: `按 E 推门进入「${best.name}」（${best.floors}层）` } : null;
+  };
+  kernel?.provide?.("interiors", { enterBuilding: window.enterBuilding, exitBuilding: window.exitBuilding, isInsideBuilding: window.isInsideBuilding, goInteriorFloor: window.goInteriorFloor, getInteriorDoorNear: window.getInteriorDoorNear }, { override: true });
 })();
 ;
 /* === nbu_gta6_gameplay.js === */
@@ -4640,7 +4399,7 @@
     const url = id === "student" ? "assets/hero_ref/fenghua_hero_web.glb?v=r181" : (isHero ? `assets/nai_3d/nai_${id}.glb` : `assets/nai_3d_roster/${id}.glb`);
     if (window.MeshoptDecoder && gltfLoader.setMeshoptDecoder) gltfLoader.setMeshoptDecoder(window.MeshoptDecoder);
     return PARSED_GLB_CACHE[key] || (PARSED_GLB_CACHE[key] = fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null)).then((buf) => {
-      if (!buf || buf.byteLength < 64) return null;
+      if (!buf || buf.byteLength < 64) { delete PARSED_GLB_CACHE[key]; return null; }
       return new Promise((res) => {
         try {
           gltfLoader.parse(buf, "", (gltf) => {
@@ -5084,257 +4843,496 @@
   };
 })();
 ;
-/* === nbu_gta6_destruction.js === */
-/**
- * 宁波大学 3D 校园 · GTA6 肩扛火箭筒外观、实例化爆炸特效池与沙盒轰炸总控（全武器统一路由至 NBUWeaponWheel）
- */
+/* === nbu_nai_family_roster.js === */
+/** 宁波大学 3D 校园 · 奶家族谱 44 员官方图鉴、共享模板真 3D 角色、8大流派技能徽章与大笑合唱引擎 */
 (function () {
-  const MAX_FIRE = 12, MAX_SHOCK = 10, MAX_SMOKE = 96, MAX_RUBBLE = 180, MAX_CRATERS = 28;
-  const RUB_COLS = [0x9a3412, 0xb91c1c, 0x94a3b8, 0x64748b, 0xd6d3d1, 0x475569];
-  let root = null, rpgGrp = null, rpgFlash = null, rpgWarhead = null, initialized = false, activeMode = false, coreBound = false;
-  let hitCount = 0, rpgRecoil = 0, flashTimer = 0, reloadTimer = 0, rpgShowTimer = 0, activeFx = 0;
-  let smokeInst = null, rubInst = null, craterInst = null, craterIdx = 0;
-  const fireballs = [], shocks = [], smokes = [], rubbles = [];
-  const _vA = new THREE.Vector3(), _vB = new THREE.Vector3(), _vFwd = new THREE.Vector3(), _vRight = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
-  const _m4 = new THREE.Matrix4(), _zero = new THREE.Matrix4().makeScale(0, 0, 0), _q = new THREE.Quaternion(), _eul = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _col = new THREE.Color();
-
-  function makeCraterTex() {
-    const c = document.createElement("canvas"); c.width = c.height = 128; const ctx = c.getContext("2d");
-    const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
-    g.addColorStop(0, "rgba(10,10,12,0.92)"); g.addColorStop(0.45, "rgba(28,22,18,0.78)");
-    g.addColorStop(0.75, "rgba(45,36,28,0.32)"); g.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
-    const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; return t;
+  const scope = NBUKernel.scope("nai_roster");
+  const CATALOG_URL = "data/nai_family_catalog.json";
+  const GROUP_META = [["classic", "经典 15 员"], ["atlas_top30", "图鉴 Top30"], ["extra_branch", "扩展分支 14 员"]];
+  const VOICE_BTNS = [["kakatte", "刚刚跌落水"], ["andy", "安迪"], ["ganbadie", "干巴爹"], ["dog", "奶狗叫"]];
+  const VOICE_KEYS = ["kakatte", "andy", "ganbadie", "gagadilaxia", "gajiaosei"];
+  const HERO_IDS = new Set(["founder", "pink", "dog", "egg", "rabbit", "angel", "cat", "sigma"]);
+  const CAMPUS_SPOTS = [
+    ["little", "白鹭林", 0.5, 5.7], ["mouse", "锦绣学生活动中心", -81.2, -226.2], ["pink", "锦绣学生活动中心", -78.4, -226.2], ["hen", "西区餐厅", -950.0, -720.0],
+    ["egg", "西区餐厅", -947.2, -720.0], ["soy", "真诚图书馆", -6.0, 4.0], ["fish", "甬江河畔", 82.5, -150.5], ["bottle", "医学部综合大楼", -811.0, -871.0],
+    ["capybara", "思禹建工楼", -426.0, -315.0], ["tea", "第一餐厅", 90.2, -394.0], ["teabag", "第一餐厅", 87.2, -394.0], ["turtle", "宗瑞航海楼", -420.0, -189.0],
+    ["crab", "宗瑞航海楼", -417.0, -189.0], ["god", "钟楼广场", -241.5, -455.0], ["bird", "逸夫教学楼", -963.0, -496.0], ["penguin", "北区体育馆", 102.0, -712.0],
+    ["big_ears", "叶耀珍楼", -107.0, 5.5], ["bean", "至真楼", -520.0, -607.0], ["elephant", "安中大楼", 51.0, -438.0], ["jumper", "南门广场", -7.2, 101.5],
+    ["lamp", "潘天寿艺术院", -733.5, -371.0], ["burger", "甬江餐厅", 534.5, -184.5], ["sushi", "甬江餐厅", 541.5, -184.5], ["mug", "黄庆苗楼", -5.5, 59.5],
+    ["spirit", "锦绣广场", -84.0, -226.2], ["wheelchair", "东区宿舍群", 584.0, -160.0], ["handle_creature", "绣山工程楼", -327.0, -354.0], ["dog", "林杏琴会堂", -373.2, -584.5],
+    ["poo", "林杏琴会堂", -360.0, -596.0], ["omurice", "南天门广场", -251.0, -148.0], ["tart", "南天门广场", -259.0, -148.0], ["serpent", "龙赛理科楼", -375.0, -144.0],
+    ["shrimp", "宁大文博馆", -100.0, -422.0], ["banana", "李达三楼", -384.0, -288.0], ["scorpion", "逸夫艺术楼", -924.0, -416.0], ["nai_foot", "北区体育场", 40.0, -596.0],
+    ["many_hands", "教师教育实验楼", -840.6, -437.6], ["naixian", "地铁2号线站", -518.0, -806.0], ["long_tail", "东门广场", 351.0, -774.0], ["founder", "南门礼仪轴", -8.5, 92.5]
+  ];
+  const HERO_SPOTS = {
+    founder: ["南门迎宾轴", 6.4, 101.4], pink: ["真诚图书馆", 13.0, 3.0], egg: ["校史馆·钟楼", -245.5, -452.0],
+    rabbit: ["潘天寿艺术院", -746.0, -372.0], angel: ["北门818号", -211.8, -791.75], sigma: ["北区体育场", 34.0, -596.0],
+    cat: ["南门中轴", 16.2, 28.0], dog: ["南门中轴", 6.8, 28.0]
+  };
+  const SPECIES_TO_NAME = { founder: "奶蛙", pink: "奶粉", rabbit: "奶兔", egg: "奶蛋", angel: "奶天使", cat: "奶猫", dog: "奶狗", sigma: "西格玛" };
+  const FALLBACK_CATALOG = { relationships: [
+      { from: "hen", to: "egg", label: "生出", directed: true }, { from: "mouse", to: "pink", label: "欢喜冤家", directed: false },
+      { from: "dog", to: "poo", label: "爱找", directed: true }, { from: "founder", to: "soy", label: "双亲之一", directed: true }
+    ], characters: [
+      { id: "founder", name: "奶蛙", group: "classic", top30_rank: 1, title: "奶家族开创者 · 捧腹大笑之王", personality: "魔性大笑教主", trait_color: "#f59e0b", bio: "绿眼睛、黄皮肤、双手扶腹大笑的奶家族开创者。", catchphrases: ["哈哈哈哈哈哈！扶住我的大肚皮！"], greetings: ["风华路818号南门打卡成功！先跟老祖笑三声再进宁大！"], rain_line: "风大雨大宁大，我肚皮都笑出回音了哈哈哈！", night_line: "夜里的南门校名碑一亮，晚归同学记得笑一个再回寝！", interactions: [{ label: "请教老祖宗的发家史", reply: "弯腰笑两下直接建起了44员大族谱，哈哈哈！", effect: "laugh" }], img_path: "assets/nai_official/founder.png", audio_path: "assets/audio/naiwa_dsh_main.mp3", "3d_species_match": "founder" },
+      { id: "egg", name: "奶蛋", group: "classic", top30_rank: 4, title: "人气掰手腕担当 · 奶鸡亲生", personality: "淡定圆滚顶流", trait_color: "#fbbf24", bio: "光滑卵形、圆滚滚的人气角色，经典口头禅“哦。”。", catchphrases: ["哦。"], greetings: ["哦。刚从西区餐厅滚出来。"], rain_line: "哦。雨水顺着蛋壳滑走，天然防水。", night_line: "哦。奶鸡妈妈快喊我回窝了。", interactions: [{ label: "吐槽只会说哦", reply: "哦。其实我内心戏演完八十集了。", effect: "roast" }], img_path: "assets/nai_official/egg.png", audio_path: "assets/audio/naiwa_dsh_laugh_01.mp3", "3d_species_match": "egg" },
+      { id: "pink", name: "奶粉", group: "classic", top30_rank: 6, title: "叉腰甜酷担当 · 奶鼠欢喜冤家", personality: "叉腰甜酷傲娇", trait_color: "#ec4899", bio: "通体亮粉、双手叉腰气场十足。", catchphrases: ["哼！奶鼠又跑去偷吃零食了是吧！"], greetings: ["通体亮粉就是锦绣门口天生的C位！"], rain_line: "梅雨湿漉漉的差点把粉嫩气场淋塌！", night_line: "锦绣晚上的灯光打在我身上超绝！", interactions: [{ label: "递上草莓零食", reply: "算你懂事！比奶鼠强一百倍！", effect: "cheer" }], img_path: "assets/nai_official/pink.png", audio_path: "assets/audio/naiwa_dsh_clip_03.mp3", "3d_species_match": "pink" },
+      { id: "dog", name: "奶狗", group: "classic", top30_rank: 7, title: "乐观派社交悍匪 · 奶屎头号粉丝", personality: "乐天社交悍匪", trait_color: "#fb923c", bio: "眯眼露齿大笑的乐观派，最爱到处找奶屎玩。", catchphrases: ["汪汪！哈哈哈哈今天也是超开心的一天！"], greetings: ["汪汪哈哈！林杏琴会堂今天又有晚会吗？"], rain_line: "下雨也挡不住本汪开心，甩毛请退后！", night_line: "会堂散场我挨个摇尾巴送大家回寝！", interactions: [{ label: "来两声奶狗开心叫", reply: "汪！汪汪！全宁大含氧量最高的快乐信号！", effect: "bark" }], img_path: "assets/nai_official/dog.png", audio_path: "assets/audio/naigou_bark.mp3", "3d_species_match": "dog" }
+    ] };
+  let ctx = {}, THREE_REF = null, sceneRef = null, catalog = null;
+  let charById = Object.create(null), relById = Object.create(null), greetCursor = Object.create(null), xpClaimed = Object.create(null);
+  let activeChar = FALLBACK_CATALOG.characters[0], rosterNpcs = [], hitTargets = [], spawned = false, initialized = false, rosterLoader = null, loadActive = 0;
+  const loadQueue = [];
+  let rootGroup = null, hitGeo = null, pillGeo = null, shadowGeo = null, shadowMat = null, _placedB = null;
+  let visitScope, sheets = {}, nearRosterNpc = null, openRosterDlgNpc = null;
+  let atlasEl = null, atlasOpen = false, atlasFilter = "all", dlgEl = null, toastEl = null, promptEl = null, toastT = 0;
+  let themeBtnEl = null, themeOn = false, uiInjected = false, clickBound = false, keyBound = false;
+  let clockT = 0, laughPulseT = 0, laughPulseDur = 1.35, _pDownX = 0, _pDownY = 0, voiceCursor = 0;
+  const _laughPulse = { active: false, t: 0, intensity: 0, hopY: 0, leanX: 0, wobbleZ: 0 };
+  const BUBBLE_MAX = 6, bubbles = []; let _projV = null, _ray = null, _ndc = null;
+  const esc = (s) => String(s || "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+  const pickLine = (c) => (c && c.catchphrases && c.catchphrases.length) ? c.catchphrases[Math.floor(Math.random() * c.catchphrases.length)] : "哈哈哈哈哈哈！";
+  const getGroundY = (x, z) => (typeof window._nbuGroundY === "function" ? window._nbuGroundY(x, z, 0) : 0);
+  const getPlayerPos = () => (typeof ctx.getPlayerPos === "function" ? ctx.getPlayerPos() : window._nbuPlayerPos) || null;
+  function getEnvMode() {
+    const ws = window._nbuWeatherState, wl = typeof document !== "undefined" ? document.getElementById("weather-lbl")?.innerText : "";
+    if (ws && (ws === "rain" || ws === 2 || ws.isRain || ws.mode === "rain" || ws.weather === "rain")) return "rain";
+    if (ws && (ws === "night" || ws === 3 || ws.isNight || ws.mode === "night" || ws.weather === "night")) return "night";
+    if (wl === "烟雨") return "rain";
+    return (wl === "夜景" || (typeof document !== "undefined" && document.body.classList.contains("night-mode"))) ? "night" : "day";
   }
-
-  function buildRPGLauncher() {
-    const g = new THREE.Group();
-    const mOlive = new THREE.MeshStandardMaterial({ color: 0x3f4f3c, roughness: 0.48, metalness: 0.42 });
-    const mMetal = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.72 });
-    const mRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.32, metalness: 0.25 });
-    const mWood = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.72, metalness: 0.08 });
-    const addM = (geo, mat, x, y, z, rx = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); if (rx) m.rotation.x = rx; g.add(m); return m; };
-    addM(new THREE.CylinderGeometry(0.085, 0.085, 1.38, 12), mOlive, 0, 0, 0, Math.PI * 0.5);
-    addM(new THREE.CylinderGeometry(0.085, 0.145, 0.28, 12), mMetal, 0, 0, -0.80, Math.PI * 0.5);
-    addM(new THREE.CylinderGeometry(0.115, 0.105, 0.14, 12), mMetal, 0, 0, 0.68, Math.PI * 0.5);
-    addM(new THREE.BoxGeometry(0.06, 0.24, 0.09), mWood, 0, -0.17, 0.18, 0.22);
-    addM(new THREE.BoxGeometry(0.06, 0.20, 0.08), mMetal, 0, -0.15, -0.18);
-    addM(new THREE.BoxGeometry(0.06, 0.12, 0.18), mMetal, -0.07, 0.11, 0.22);
-    const warhead = new THREE.Group(); warhead.position.z = 0.88;
-    const wb = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.115, 0.26, 10), mOlive); wb.rotation.x = Math.PI * 0.5; warhead.add(wb);
-    const wt = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.28, 10), mRed); wt.rotation.x = Math.PI * 0.5; wt.position.z = 0.25; warhead.add(wt);
-    g.add(warhead); rpgWarhead = warhead;
-    rpgFlash = addM(new THREE.IcosahedronGeometry(0.32, 1), new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.92, depthWrite: false }), 0, 0, 1.02);
-    rpgFlash.visible = false; g.visible = false; return g;
+  function pickContextualLine(c) {
+    if (!c) return { text: "哈哈哈哈哈哈！", tag: "" };
+    const env = getEnvMode(), gs = Array.isArray(c.greetings) && c.greetings.length ? c.greetings : (c.catchphrases || ["哈哈哈哈哈哈！"]), pool = [];
+    if (env === "rain" && c.rain_line) pool.push({ text: c.rain_line, tag: "梅雨限定" });
+    else if (env === "night" && c.night_line) pool.push({ text: c.night_line, tag: "夜色限定" });
+    gs.forEach((g) => pool.push({ text: g, tag: "" }));
+    const k = `${c.id}_${env}`, idx = greetCursor[k] || 0; greetCursor[k] = (idx + 1) % pool.length;
+    return pool[idx % pool.length];
   }
-
-  function initInst(geo, mat, count, initHex) {
-    const im = new THREE.InstancedMesh(geo, mat, count);
-    _col.setHex(initHex);
-    for (let i = 0; i < count; i++) { im.setMatrixAt(i, _zero); if (im.setColorAt) im.setColorAt(i, _col); }
-    im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true;
-    im.frustumCulled = false; im.castShadow = false; root.add(im); return im;
+  function showToast(msg) {
+    if (typeof ctx.showToast === "function") { ctx.showToast(msg); return; }
+    ensureStylesAndDom(); if (!toastEl) return;
+    toastEl.textContent = msg; toastEl.style.display = "block"; toastT = 3.0;
   }
-
-  function init(scene) {
-    const sc = scene || window._nbuScene;
-    if (!sc || initialized) return;
-    initialized = true; root = new THREE.Group(); root.name = "GTA6_Destruction_FX"; sc.add(root);
-    rpgGrp = buildRPGLauncher(); root.add(rpgGrp);
-
-    const fireGeo = new THREE.IcosahedronGeometry(1.0, 2);
-    for (let i = 0; i < MAX_FIRE; i++) {
-      const m = new THREE.Mesh(fireGeo, new THREE.MeshBasicMaterial({ color: 0xff6b1a, transparent: true, opacity: 0.92, depthWrite: false }));
-      m.visible = false; root.add(m); fireballs.push({ m, active: false, t: 0, dur: 0.85, maxR: 11 });
+  function showWorldBubble(text, wx, wy, wz, dur = 3.2, isLaugh = false) {
+    if (!isLaugh && openRosterDlgNpc) return;
+    if (typeof ctx.showBubble === "function") { try { ctx.showBubble(text, { x: wx, y: wy, z: wz }, dur); } catch (_) {} }
+    ensureStylesAndDom();
+    let slot = bubbles.find((b) => b.ttl <= 0) || bubbles[0]; if (!slot) return;
+    slot.x = wx; slot.y = wy; slot.z = wz; slot.ttl = dur; slot.maxT = dur; slot.isLaugh = !!isLaugh;
+    slot.el.textContent = text; slot.el.className = isLaugh ? "nbu-nr-bub laugh" : "nbu-nr-bub";
+    slot.vis = !!(ctx.camera || window._nbuCamera); slot.el.style.display = slot.vis ? "block" : "none";
+    if (!(ctx.camera || window._nbuCamera) && isLaugh) showToast(text);
+  }
+  function showPanicBubble(entry, text) {
+    if (!entry) return;
+    entry.emote = "roast"; entry.hopT = 1.3;
+    showWorldBubble(`${entry.name}：${text || "哇啊啊起飞了！"}`, entry.x, entry.y + 2.4, entry.z, 3.0, true);
+  }
+  function ensureStylesAndDom() {
+    if (uiInjected || typeof document === "undefined") return;
+    uiInjected = true; const st = document.createElement("style"); st.id = "nbu-nai-roster-style";
+    st.textContent =
+      ".nbu-nr-bub{position:fixed;left:0;top:0;z-index:21;display:none;pointer-events:none;padding:6px 12px;border-radius:14px;background:rgba(15,23,42,.9);border:1.5px solid rgba(255,255,255,.32);color:#fff;font:700 12.5px/1.35 'Microsoft YaHei',sans-serif;white-space:nowrap;max-width:min(340px,80vw);overflow:hidden;text-overflow:ellipsis;box-shadow:0 8px 22px rgba(0,0,0,.34);will-change:transform}.nbu-nr-bub.laugh{background:linear-gradient(135deg,rgba(245,158,11,.96),rgba(234,88,12,.96));border-color:#fef08a;font-size:13.5px;box-shadow:0 8px 26px rgba(234,88,12,.45)}" +
+      "#nbu-nr-toast{position:fixed;top:94px;left:50%;transform:translateX(-50%);z-index:42;display:none;pointer-events:none;padding:7px 16px;border-radius:999px;background:rgba(15,23,42,.92);border:1px solid rgba(251,191,36,.55);color:#fef3c7;font:700 12.5px/1.3 'Microsoft YaHei',sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.35)}#nbu-nr-prompt{position:fixed;bottom:76px;left:50%;transform:translateX(-50%);z-index:21;display:none;cursor:pointer;padding:7px 16px;border-radius:999px;background:rgba(15,23,42,.92);border:1px solid rgba(251,191,36,.48);color:#fef3c7;font:700 12.5px/1.3 'Microsoft YaHei',sans-serif;box-shadow:0 8px 22px rgba(0,0,0,.28)}" +
+      "#nbu-nai-atlas{position:fixed;inset:0;z-index:45;display:none;align-items:center;justify-content:center;background:rgba(9,15,28,.64);padding:16px}#nbu-nai-atlas.open{display:flex}.na-panel{width:min(1040px,96vw);max-height:88vh;display:flex;flex-direction:column;border-radius:20px;background:var(--dialog-bg,rgba(255,255,255,.97));color:var(--text-main,#0f172a);border:1px solid var(--glass-border,rgba(15,23,42,.12));box-shadow:0 24px 64px rgba(0,0,0,.38);overflow:hidden}" +
+      ".na-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:13px 18px;border-bottom:1px solid var(--divider,rgba(15,23,42,.1))}.na-title{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:900}.na-active-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 4px;border-radius:999px;background:var(--nbu-red-soft,rgba(167,32,44,.12));color:var(--nbu-red,#a7202c);font-size:12px;font-weight:800}.na-active-pill img{width:24px;height:24px;border-radius:50%;object-fit:contain;background:#fff}" +
+      ".na-skill-pill{font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;border:1px solid #fbbf24;color:#fde68a;background:rgba(245,158,11,.18)}" +
+      ".na-quick{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 18px;border-bottom:1px solid var(--divider,rgba(15,23,42,.1));background:rgba(15,23,42,.03)}.na-qbtn{cursor:pointer;border:1px solid var(--glass-border,rgba(15,23,42,.14));background:var(--card-bg,#fff);color:var(--text-main,#0f172a);padding:5px 11px;border-radius:999px;font-size:12px;font-weight:700}.na-qbtn.hot{background:linear-gradient(135deg,#f59e0b,#ea580c);color:#fff;border-color:transparent}.na-qbtn.bgm.on{background:#a7202c;color:#fff;border-color:transparent}" +
+      ".na-tabs{display:flex;flex-wrap:wrap;gap:6px;padding:8px 18px 0}.na-tab{cursor:pointer;border:none;background:transparent;color:var(--text-sub,#475569);padding:6px 12px;border-radius:10px;font-size:12.5px;font-weight:800}.na-tab.active{background:var(--nbu-red,#a7202c);color:#fff}.na-body{flex:1;overflow-y:auto;padding:10px 18px 20px}.na-sec-h{font-size:13px;font-weight:900;color:var(--nbu-red,#a7202c);margin:12px 0 8px;display:flex;align-items:center;gap:8px}.na-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:10px}" +
+      ".na-card{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:14px;background:var(--card-bg,#fff);border:1.5px solid var(--card-border,rgba(15,23,42,.1));box-shadow:0 4px 12px rgba(15,23,42,.06)}.na-card.active{border-color:#f59e0b;box-shadow:0 0 0 2px rgba(245,158,11,.28)}.na-top{display:flex;gap:10px;align-items:flex-start}.na-ava{width:64px;height:64px;border-radius:12px;object-fit:contain;flex-shrink:0;background:linear-gradient(135deg,#fef3c7,#e0f2fe);padding:3px;border:1px solid rgba(15,23,42,.08)}.na-meta{flex:1;min-width:0}.na-name-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.na-name{font-size:14px;font-weight:900}" +
+      ".na-rank{font-size:10px;font-weight:800;padding:1px 6px;border-radius:99px;background:rgba(245,158,11,.18);color:#b45309}.na-trait{font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:99px;border:1px solid currentColor;display:inline-flex;align-items:center;gap:3px;line-height:1.25}.na-lm{font-size:11px;font-weight:800;padding:2px 8px;border-radius:99px;background:rgba(167,32,44,.12);color:var(--nbu-red,#a7202c)}" +
+      ".na-sub{font-size:11px;font-weight:700;color:var(--text-sub,#475569);margin-top:2px}.na-bio-wrap{display:flex;flex-direction:column;gap:4px}.na-bio{font-size:11.5px;line-height:1.45;opacity:.88;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.na-more-info{display:none;font-size:11.5px;opacity:.82;font-style:italic}.na-card.expanded .na-bio{-webkit-line-clamp:unset;display:block;overflow:visible}.na-card.expanded .na-more-info{display:block}.na-exp{align-self:flex-start;border:none;background:transparent;padding:2px 0;font-size:11.5px;font-weight:700;color:var(--nbu-red,#a7202c);text-decoration:underline;cursor:pointer}.na-rels{display:flex;flex-wrap:wrap;gap:4px}.na-rel{font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:99px;background:rgba(56,189,248,.16);color:#0369a1}" +
+      ".na-acts{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-top:auto}.na-abtn{cursor:pointer;border:none;border-radius:8px;padding:6px 4px;font-size:11.5px;font-weight:800;background:var(--dlg-sec-bg,rgba(15,23,42,.08));color:var(--text-main,#0f172a)}.na-abtn.p{background:#a7202c;color:#fff}.na-abtn.l{background:#f59e0b;color:#fff}.na-abtn:disabled{opacity:.42;cursor:not-allowed}.na-close{cursor:pointer;border:none;background:var(--dlg-sec-bg,rgba(15,23,42,.08));color:var(--text-main,#0f172a);width:30px;height:30px;border-radius:50%;font-size:16px;font-weight:900}" +
+      "#nbu-nai-dlg{position:fixed;bottom:76px;left:50%;transform:translateX(-50%);z-index:32;display:none;align-items:flex-start;gap:14px;width:min(650px,95vw);background:var(--dialog-bg,rgba(255,255,255,.97));color:var(--text-main,#0f172a);border:1.5px solid var(--dialog-border,rgba(15,23,42,.14));border-radius:18px;padding:14px 16px;box-shadow:0 18px 44px rgba(15,23,42,.28)}#nbu-nai-dlg img{width:84px;height:84px;border-radius:14px;object-fit:contain;flex-shrink:0;background:linear-gradient(135deg,#fef3c7,#e0f2fe);padding:4px;border:2px solid rgba(245,158,11,.45)}" +
+      ".na-dlg-say{font-size:13px;font-weight:700;line-height:1.45;margin:6px 0 8px;padding:7px 10px;border-radius:11px;background:rgba(245,158,11,.1);border-left:3px solid #f59e0b}.na-env-tag{display:inline-block;font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:6px;background:rgba(15,23,42,.12);margin-right:6px}.na-choices{display:flex;flex-wrap:nowrap;overflow-x:auto;gap:6px;margin-bottom:8px;scrollbar-width:none}.na-choices::-webkit-scrollbar{display:none}.na-chbtn{cursor:pointer;border:1.5px solid rgba(15,23,42,.14);background:var(--card-bg,rgba(255,255,255,.9));color:var(--text-main,#0f172a);padding:5px 10px;border-radius:999px;font-size:12px;font-weight:800;white-space:nowrap;flex-shrink:0}.na-chbtn.picked{color:#fff;border-color:transparent}@media(max-width:680px){.na-grid{grid-template-columns:1fr}.na-panel{max-height:92vh;border-radius:16px}#nbu-nai-dlg{flex-direction:column;gap:8px}#nbu-nai-dlg img{width:64px;height:64px}}";
+    document.head.appendChild(st);
+    toastEl = document.createElement("div"); toastEl.id = "nbu-nr-toast"; document.body.appendChild(toastEl);
+    promptEl = document.createElement("button"); promptEl.id = "nbu-nr-prompt"; promptEl.onclick = () => { if (nearRosterNpc) openRosterDialog(nearRosterNpc); }; document.body.appendChild(promptEl);
+    const wrap = document.getElementById("canvas-wrap") || document.body;
+    for (let i = 0; i < BUBBLE_MAX; i++) { const el = document.createElement("div"); el.className = "nbu-nr-bub"; wrap.appendChild(el); bubbles.push({ el, x: 0, y: 0, z: 0, ttl: 0, maxT: 1, vis: false }); } _placedB = new Float32Array(BUBBLE_MAX * 3);
+    atlasEl = document.createElement("div"); atlasEl.id = "nbu-nai-atlas"; scope.listen(atlasEl, "click", (e) => { if (e.target === atlasEl) closeAtlas(); }); document.body.appendChild(atlasEl);
+    dlgEl = document.createElement("div"); dlgEl.id = "nbu-nai-dlg"; document.body.appendChild(dlgEl);
+  }
+  function indexCatalog(data) {
+    catalog = data && Array.isArray(data.characters) && data.characters.length ? data : FALLBACK_CATALOG;
+    charById = Object.create(null); relById = Object.create(null);
+    for (let i = 0; i < catalog.characters.length; i++) { const c = catalog.characters[i]; charById[c.id] = c; relById[c.id] = []; }
+    (catalog.relationships || []).forEach((r) => {
+      const a = charById[r.from], b = charById[r.to];
+      if (a && b) { relById[a.id].push({ label: r.label, other: b.name, note: r.note || "" }); relById[b.id].push({ label: r.directed ? `${r.label}自` : r.label, other: a.name, note: r.note || "" }); }
+    });
+    activeChar = charById[activeChar.id] || catalog.characters[0];
+  }
+  function makeShadowMat() {
+    if (shadowMat) return shadowMat;
+    const c = document.createElement("canvas"); c.width = c.height = 128;
+    const g2 = c.getContext("2d"), grd = g2.createRadialGradient(64, 64, 8, 64, 64, 58);
+    grd.addColorStop(0, "rgba(6,10,18,0.78)"); grd.addColorStop(0.55, "rgba(8,12,20,0.36)"); grd.addColorStop(1, "rgba(8,12,20,0)");
+    g2.fillStyle = grd; g2.fillRect(0, 0, 128, 128);
+    shadowGeo = new THREE_REF.CircleGeometry(0.62, 24);
+    return (shadowMat = new THREE_REF.MeshBasicMaterial({ map: new THREE_REF.CanvasTexture(c), transparent: true, opacity: 0.56, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+  }
+  function makePillMat(name, sub) {
+    const c = document.createElement("canvas"); c.width = 448; c.height = 112;
+    const g2 = c.getContext("2d"); g2.fillStyle = "rgba(11,18,34,0.88)"; g2.beginPath();
+    if (g2.roundRect) g2.roundRect(8, 10, 432, 92, 46); else g2.rect(8, 10, 432, 92);
+    g2.fill(); g2.strokeStyle = "rgba(251,191,36,0.72)"; g2.lineWidth = 4; g2.stroke();
+    g2.textAlign = "center"; g2.textBaseline = "middle";
+    g2.font = "900 38px 'Microsoft YaHei','PingFang SC',sans-serif"; g2.fillStyle = "#ffffff"; g2.fillText(name, 224, 42);
+    g2.font = "700 22px 'Microsoft YaHei','PingFang SC',sans-serif"; g2.fillStyle = "#fde68a"; g2.fillText(sub.slice(0, 16), 224, 78);
+    const t = new THREE_REF.CanvasTexture(c); t.encoding = THREE_REF.sRGBEncoding; t.minFilter = t.magFilter = THREE_REF.LinearFilter;
+    return new THREE_REF.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, side: THREE_REF.DoubleSide });
+  }
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const ensurePill = (n) => {
+    if (!n || n.pill || !n.mesh || !pillGeo) return;
+    const p = new THREE_REF.Mesh(pillGeo, makePillMat(n.name, n.landmark)); p.position.y = 1.95; p.renderOrder = 20; n.mesh.add(p); n.pill = p;
+  };
+  function pumpLoads() {
+    if (!THREE_REF) return;
+    if (!rosterLoader) { rosterLoader = new THREE_REF.GLTFLoader(); if (window.MeshoptDecoder && rosterLoader.setMeshoptDecoder) rosterLoader.setMeshoptDecoder(window.MeshoptDecoder); }
+    while (loadActive < 2 && loadQueue.length) {
+      const n = loadQueue.shift(); if (!n || n.loaded || n.loading) continue;
+      n.queued = false; n.loading = true; loadActive++; ensurePill(n);
+      const hero = HERO_IDS.has(n.id);
+      (async () => {
+        try {
+          let m = null;
+          if (hero && typeof window._nbuGetNaiTemplate === "function") { const t = await window._nbuGetNaiTemplate(n.id, false); if (t) m = window._nbuCloneNaiTemplate ? window._nbuCloneNaiTemplate(t).scene : t.scene.clone(true); }
+          if (!m) {
+            const url = (hero ? "assets/nai_3d/nai_" : "assets/nai_3d_roster/") + n.id + ".glb";
+            let tmr = null;
+            const gltf = await Promise.race([
+              rosterLoader.loadAsync(url),
+              new Promise((_, rej) => { tmr = setTimeout(() => rej(new Error("roster timeout: " + n.id)), 35000); })
+            ]);
+            clearTimeout(tmr);
+            m = gltf?.scene || null;
+          }
+          if (hero && m) { const b = window._nbuSkinnedBox ? window._nbuSkinnedBox(m) : new THREE_REF.Box3().setFromObject(m), sc = 1.45 / Math.max(0.01, b.max.y - b.min.y); m.scale.multiplyScalar(sc); m.position.y -= b.min.y * sc; }
+          if (m) { m.traverse((o) => { if (o.isMesh) o.castShadow = o.receiveShadow = true; }); n.body.add(m); }
+          n.loaded = true;
+        } catch (err) { n.fails = (n.fails || 0) + 1; if (n.fails >= 2) n.failed = true; console.warn("roster load:", n.id, err?.message || err); }
+        finally { n.loading = false; loadActive--; pumpLoads(); }
+      })();
     }
-    const shockGeo = new THREE.RingGeometry(0.72, 1.0, 28);
-    for (let i = 0; i < MAX_SHOCK; i++) {
-      const m = new THREE.Mesh(shockGeo, new THREE.MeshBasicMaterial({ color: 0xffd166, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false }));
-      m.rotation.x = -Math.PI * 0.5; m.visible = false; root.add(m); shocks.push({ m, active: false, t: 0, dur: 0.65, maxR: 26 });
-    }
-    smokeInst = initInst(new THREE.DodecahedronGeometry(0.85, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.52, depthWrite: false }), MAX_SMOKE, 0x334155);
-    for (let i = 0; i < MAX_SMOKE; i++) smokes.push({ active: false, t: 0, dur: 2.2, x: 0, y: 0, z: 0, vx: 0, vy: 4, vz: 0, s0: 0.8, s1: 5.5 });
-    rubInst = initInst(new THREE.DodecahedronGeometry(0.65, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.08 }), MAX_RUBBLE, 0x94a3b8);
-    for (let i = 0; i < MAX_RUBBLE; i++) {
-      rubInst.setColorAt(i, _col.setHex(RUB_COLS[i % RUB_COLS.length]).convertSRGBToLinear());
-      rubbles.push({ active: false, t: 0, dur: 4.2, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, ax: 0, ay: 0, gy: 0.2, sx: 1, sy: 1, sz: 1 });
-    }
-    if (rubInst.instanceColor) rubInst.instanceColor.needsUpdate = true;
-    const cGeo = new THREE.PlaneGeometry(1, 1); cGeo.rotateX(-Math.PI * 0.5);
-    craterInst = initInst(cGeo, new THREE.MeshBasicMaterial({ map: makeCraterTex(), transparent: true, opacity: 0.9, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }), MAX_CRATERS, 0xffffff);
-    bindCore();
   }
-
-  function bindCore() {
-    if (coreBound || !window.NBURageCore?.on) return;
-    coreBound = true;
-    scope.defer(window.NBURageCore.on("weapon:fire", (p) => {
-      if (p && p.weaponId === "tactical_rpg") {
-        rpgShowTimer = 5.0; rpgRecoil = 0.34; flashTimer = 0.14; reloadTimer = 0.28;
-        if (rpgFlash) rpgFlash.visible = true;
-        if (rpgWarhead) rpgWarhead.visible = false;
-        if (rpgGrp && rpgGrp.visible) {
-          rpgGrp.getWorldDirection(_vB);
-          const rear = _vA.copy(rpgGrp.position).addScaledVector(_vB, -0.95);
-          for (let k = 0; k < 4; k++) spawnSmoke(rear.x, rear.y, rear.z, 0.35, 1.8, 0.55, false);
+  const enqueueLoad = (n, urgent = false) => { if (!n || n.loaded || n.loading || n.queued) return; n.queued = true; urgent ? loadQueue.unshift(n) : loadQueue.push(n); pumpLoads(); };
+  function showSheet(id) {
+    const sheetDlg = document.getElementById("nai-sheet"), i = sheetDlg.querySelector("img");
+    i.src = sheets[id]; i.alt = charById[id].name + " 正面、侧面与背面三视图"; sheetDlg.showModal();
+    if (NBUKernel.modal.trackDialog) window.NBUKernel?.modal?.trackDialog?.(sheetDlg, 'nai_sheet');
+    else scope.listen(sheetDlg, 'close', NBUKernel.modal.push({ id: 'nai_sheet', onEscape: () => sheetDlg.close() }), { once: true });
+  }
+  function spawnCampusFamily() {
+    if (spawned || !sceneRef || !THREE_REF || !catalog) return rosterNpcs;
+    spawned = true;
+    hitGeo = new THREE_REF.CylinderGeometry(0.59, 0.59, 1.56, 12); pillGeo = pillGeo || new THREE_REF.PlaneGeometry(1.34, 0.36);
+    const sMat = makeShadowMat(), proxyMat = new THREE_REF.MeshBasicMaterial({ visible: false }); rootGroup = new THREE_REF.Group(); rootGroup.name = "NBU_NaiFamily_Roster44";
+    for (let i = 0; i < CAMPUS_SPOTS.length; i++) {
+      let [id, landmark, sx, sz] = CAMPUS_SPOTS[i], ch = charById[id]; if (!ch) continue;
+      let gy = getGroundY(sx, sz);
+      if (window.NBUCollision?.findSafeSpot) { let safe = window.NBUCollision.findSafeSpot(sx, sz, gy, 0.55, 1 | 2, 14.0); if (!safe?.found) safe = window.NBUCollision.findSafeSpot(sx, sz, gy, 0.55, 1 | 2, 28.0); if (!safe?.found) continue; sx = safe.x; sz = safe.z; gy = getGroundY(sx, sz); }
+      const grp = new THREE_REF.Group(); grp.position.set(sx, gy, sz);
+      const sh = new THREE_REF.Mesh(shadowGeo, sMat); sh.rotation.x = -Math.PI * 0.5; sh.position.y = 0.018; sh.renderOrder = 4; grp.add(sh);
+      const body = new THREE_REF.Group(), pivot = new THREE_REF.Group();
+      const proxy = new THREE_REF.Mesh(hitGeo, proxyMat);
+      proxy.position.y = 0.78; proxy.visible = false; pivot.add(body, proxy); grp.add(pivot);
+      const entry = { id: ch.id, name: ch.name, landmark, x: sx, z: sz, y: gy, mesh: grp, body, pivot, pill: null, shadow: sh, char: ch, phase: i * 1.13, hopT: 0, emote: "laugh", greetCd: 0, loaded: false, loading: false, queued: false };
+      proxy.userData.rosterNpc = entry; grp.userData.rosterNpc = entry; rosterNpcs.push(entry); hitTargets.push(proxy); rootGroup.add(grp);
+      if (window.NBUCollision?.registerCylinder) window.NBUCollision.registerCylinder("nai_" + ch.id, sx, sz, 0.52, gy - 0.5, gy + 2.2, window.NBUCollision.LAYER.ACTOR);
+    }
+    sceneRef.add(rootGroup);
+    rosterNpcs.slice().sort((a, b) => Math.hypot(a.x, a.z - 82) - Math.hypot(b.x, b.z - 82)).slice(0, 4).forEach((n) => enqueueLoad(n));
+    return rosterNpcs;
+  }
+  function runInteractionEffect(entry, item, idx) {
+    const c = entry.char, fx = item.effect || "cheer", afx = window.NBUAudioFX; entry.emote = fx;
+    if (fx === "laugh") { entry.hopT = 1.15; afx?.playNaiLaugh?.({ strictLaugh: true, charId: c.id, url: c.audio_path, overlap: true }); }
+    else if (fx === "bark") { entry.hopT = 1.2; afx?.playNaiVoice ? afx.playNaiVoice("dog") : afx?.playNaiLaugh?.({ strictLaugh: true, charId: "dog", url: "assets/audio/naigou_bark.mp3", overlap: true }); }
+    else if (fx === "voice") { entry.hopT = 0.95; const vk = VOICE_KEYS[(voiceCursor++) % VOICE_KEYS.length]; afx?.playNaiVoice ? afx.playNaiVoice(vk) : afx?.playNaiLaugh?.({ strictLaugh: true, charId: c.id, url: c.audio_path, overlap: true }); }
+    else if (fx === "xp") {
+      entry.hopT = 1.1; const xk = `${c.id}:${idx}`;
+      if (!xpClaimed[xk]) {
+        xpClaimed[xk] = true; const reason = `${c.name} · ${item.label.slice(0, 12)}`;
+        if (window.NBUWantedProgression?.addXP) window.NBUWantedProgression.addXP(20, reason); else showToast(`+20 XP · ${reason}`);
+        afx?.playBell?.();
+      } else showToast(`已收录「${c.name}」此条宁大见闻`);
+    } else if (fx === "zen") { entry.hopT = 1.5; showToast(`与「${c.name}」进入情绪稳定模式`); }
+    else { entry.hopT = fx === "roast" ? 1.05 : 1.25; afx?.playNaiLaugh?.({ strictLaugh: true, charId: c.id, url: c.audio_path, overlap: true, volume: 0.74 }); }
+    showWorldBubble(`${c.name}：${item.reply}`, entry.x, entry.y + 2.25, entry.z, 4.2, fx === "laugh" || fx === "bark" || fx === "cheer");
+  }
+  const shortChip = (s) => { const t = String(s || "").replace(/[，。！？、：；“”‘’（）()·\s]+/g, "").replace(/^(请问|请教|聊聊|吐槽|递上|来两声|一起|帮我|查看)/, ""); return t.length > 5 ? t.slice(0, 5) : (t || "聊聊"); };
+  const grabbedIds = new Set();
+  function randomGrab() {
+    const pool = rosterNpcs.length ? rosterNpcs : Object.keys(HERO_SPOTS).map((id) => ({ id })); if (!pool.length) return false;
+    let cands = pool.filter((n) => !grabbedIds.has(n.id)); if (!cands.length) { grabbedIds.clear(); cands = pool; }
+    const pick = cands[Math.floor(Math.random() * cands.length)]; grabbedIds.add(pick.id); return gotoCharacter(pick.id);
+  }
+  function openRosterDialog(entry) {
+    if (!entry || !entry.char) return; ensureStylesAndDom();
+    const c = entry.char, ctxLine = pickContextualLine(c), accent = c.trait_color || "#f59e0b", inters = Array.isArray(c.interactions) ? c.interactions.slice(0, 3) : [];
+    if (!openRosterDlgNpc) window.NBUKernel?.modal?.push?.({ id: 'roster_dialog', onEscape: closeRosterDialog });
+    window.NBUMissions?.talk(entry.id); openRosterDlgNpc = entry; entry.emote = "laugh"; entry.hopT = 0.85;
+    for (let i = 0; i < bubbles.length; i++) if (!bubbles[i].isLaugh) { bubbles[i].ttl = 0; bubbles[i].vis = false; bubbles[i].el.style.display = "none"; }
+    window.NBUAudioFX?.playNaiLaugh?.({ charId: c.id, url: c.audio_path, strictLaugh: true, overlap: true });
+    const shortSay = String(ctxLine.text || "").length > 30 ? String(ctxLine.text).slice(0, 28) + "…" : ctxLine.text;
+    const chHtml = inters.length ? `<div class="na-choices">${inters.map((it, i) => `<button type="button" class="na-chbtn" data-idx="${i}" title="${esc(it.label)}">${esc(shortChip(it.label))}</button>`).join("")}</div>` : "";
+    dlgEl.innerHTML = `<img src="${esc(c.img_path)}" alt="${esc(c.name)}" style="border-color:${esc(accent)}88"><div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:6px"><span style="font-size:15px;font-weight:900">${esc(c.name)}</span><span class="na-lm">${esc(entry.landmark)}</span></div><div class="na-dlg-say" id="nbu-dlg-reply" style="border-left-color:${esc(accent)};background:${esc(accent)}16">「${esc(shortSay)}」</div>${chHtml}<div style="display:flex;flex-wrap:nowrap;gap:6px"><button type="button" class="dlg-btn" data-act="laugh">大笑</button><button type="button" class="dlg-btn" data-act="play" style="background:#b45309">变身</button><button type="button" class="dlg-btn secondary" data-act="grab">换人</button><button type="button" class="dlg-btn secondary" data-act="close" aria-label="关闭对话">✕</button></div></div>`;
+    const replyBox = dlgEl.querySelector("#nbu-dlg-reply");
+    dlgEl.querySelectorAll(".na-chbtn").forEach((btn) => { btn.onclick = () => { const idx = Number(btn.getAttribute("data-idx")), it = inters[idx]; if (!it) return; dlgEl.querySelectorAll(".na-chbtn").forEach((b) => { b.classList.remove("picked"); b.style.background = ""; }); btn.classList.add("picked"); btn.style.background = accent; const rTxt = String(it.reply || "").length > 32 ? String(it.reply).slice(0, 30) + "…" : it.reply; if (replyBox) replyBox.innerHTML = `「${esc(rTxt)}」`; runInteractionEffect(entry, it, idx); }; });
+    dlgEl.querySelector('[data-act="laugh"]').onclick = () => triggerNaiLaugh({ charId: c.id, url: c.audio_path });
+    dlgEl.querySelector('[data-act="play"]').onclick = () => { closeRosterDialog(); playAsCharacter(c.id); };
+    dlgEl.querySelector('[data-act="grab"]').onclick = () => { closeRosterDialog(); randomGrab(); };
+    dlgEl.querySelector('[data-act="close"]').onclick = closeRosterDialog; dlgEl.style.display = "flex";
+  }
+  function closeRosterDialog() { window.NBUKernel?.modal?.pop?.('roster_dialog'); openRosterDlgNpc = null; if (dlgEl) dlgEl.style.display = "none"; }
+  function interactNear() { if (!nearRosterNpc) return false; openRosterDialog(nearRosterNpc); return true; }
+  function playAsCharacter(id) {
+    const c = charById[id]; if (!c) return false;
+    activeChar = c; const sp = c["3d_species_match"] || "founder";
+    if (typeof ctx.setSkinBySpecies === "function") ctx.setSkinBySpecies(sp, c);
+    else if (typeof window._nbuSetSkinBySpecies === "function") window._nbuSetSkinBySpecies(sp, c);
+    else { const lbl = document.getElementById("skin-lbl"), targetNm = SPECIES_TO_NAME[sp] || "奶蛙"; if (typeof window.cycleSkin === "function" && lbl) for (let i = 0; i < 8 && lbl.innerText !== targetNm; i++) window.cycleSkin(); }
+    const lbl = document.getElementById("skin-lbl"); if (lbl) lbl.innerText = c.name;
+    const sk = window.NBUArcade?.getArchetype?.(c.id); window.NBUArcade?.refreshSkillBadge?.();
+    showToast(`已真3D变身「${c.name}」${sk ? ` · 被动[${sk.name}] ${sk.badge}` : ""}`);
+    if (atlasOpen) renderAtlas();
+    triggerNaiLaugh({ charId: c.id, url: c.audio_path }); return true;
+  }
+  function findSpotForChar(id) {
+    for (let i = 0; i < rosterNpcs.length; i++) if (rosterNpcs[i].id === id) return rosterNpcs[i];
+    if (HERO_SPOTS[id]) { const [landmark, x, z] = HERO_SPOTS[id]; return { id, landmark, x, z, y: getGroundY(x, z), char: charById[id], isHero: true }; }
+    return null;
+  }
+  const cancelVisit = () => { visitScope?.dispose(); visitScope = null; };
+  scope.defer(NBUKernel.mode.subscribe(({ current }) => { if (current !== 'walk') cancelVisit(); }));
+  function gotoCharacter(id) {
+    cancelVisit(); const spot = findSpotForChar(id); if (!spot) return false;
+    closeAtlas(); closeRosterDialog(); const gy0 = getGroundY(spot.x, spot.z); let tx = spot.x, tz = spot.z + 3.4;
+    if (window.NBUCollision?.findSafeSpot) {
+      const dirs = [[0, 1], [0.7, 0.7], [-0.7, 0.7], [1, 0], [-1, 0], [0, -1]], wm = 1 | 2 | 4 | 8 | 16 | 32 | 64;
+      for (let i = 0; i < dirs.length; i++) {
+        const cx = spot.x + dirs[i][0] * 3.4, cz = spot.z + dirs[i][1] * 3.4, bx = spot.x + dirs[i][0] * 8.2, bz = spot.z + dirs[i][1] * 8.2;
+        if (!window.NBUCollision.hitsSolid(cx, cz, cx, cz, gy0, 0.55, wm) && !window.NBUCollision.hitsSolid(cx, cz, bx, bz, gy0 + 1.4, 0.35, 1)) { tx = cx; tz = cz; break; }
+      }
+      let s = window.NBUCollision.findSafeSpot(tx, tz, gy0, 0.52, wm, 12.0);
+      if (!s?.found) s = window.NBUCollision.findSafeSpot(spot.x, spot.z, gy0, 0.52, wm, 24.0);
+      if (!s?.found) { showToast(`「${spot.landmark}」周边暂被遮挡，无法安全传送`); return false; }
+      tx = s.x; tz = s.z;
+    }
+    const yaw = Math.atan2(tx - spot.x, tz - spot.z); if (typeof ctx.teleportTo === "function") { if (ctx.teleportTo(tx, tz, yaw, spot) === false) return false; }
+    else { if (window.exitCampusCar) window.exitCampusCar(); if (window.standUpFromBench) window.standUpFromBench(); if (window.isInsideBuilding?.() && window.exitBuilding) window.exitBuilding(getPlayerPos()); if (!window._nbuWalkMode && typeof window.setMode === "function") window.setMode("walk"); const pp = getPlayerPos(); if (pp?.set) pp.set(tx, getGroundY(tx, tz), tz); window._nbuWalkYaw = yaw; }
+    const c = spot.char || charById[id]; showToast(`已抵达「${spot.landmark}」拜访 ${c ? c.name : id}！`);
+    if (spot.mesh) { enqueueLoad(spot, true); spot.emote = "cheer"; spot.hopT = 1.1; spot.greetCd = 18.0; visitScope = window.NBUKernel?.scope?.('roster:visit');
+      visitScope?.timeout(() => { cancelVisit(); if (NBUKernel.mode.is('walk') && !NBUKernel.modal?.blocked?.() && !window.isInsideBuilding?.() && !window.NBUPhotoShare?.isOpen?.()) openRosterDialog(spot); }, 240); }
+    if (c) { window.NBUAudioFX?.playNaiLaugh?.({ charId: c.id, url: c.audio_path, strictLaugh: true, overlap: true }); if (!spot.mesh) showWorldBubble(`${c.name}：${pickContextualLine(c).text}`, spot.x, getGroundY(spot.x, spot.z) + 2.25, spot.z, 3.8, true); }
+    return true;
+  }
+  function triggerNaiLaugh(opts) {
+    const o = typeof opts === "string" ? { charId: opts } : (opts || {});
+    const ch = (o.charId && charById[o.charId]) || activeChar || FALLBACK_CATALOG.characters[0];
+    const sk = window.NBUArcade?.getActiveSkill?.();
+    if (sk?.scareGuards) window.NBUAudioFX?.playNaiVoice?.("dog");
+    else window.NBUAudioFX?.playNaiLaugh?.({ charId: ch.id, url: o.url || ch.audio_path, strictLaugh: true, overlap: !!o.overlap });
+    window.NBUMissions?.laugh(); laughPulseT = laughPulseDur;
+    const pp = getPlayerPos(), line = pickLine(ch);
+    if (pp) showWorldBubble(`哈哈哈嘎嘎嘎！${line}`, pp.x, (pp.y || 0) + 2.18, pp.z, 3.6, true);
+    else showToast(`${ch.name}：哈哈哈嘎嘎嘎！${line}`);
+    if (sk?.energyMul) window.NBUMissions?.refillEnergy?.(45, 45);
+    if (!pp) { window.NBUArcade?.onLaughChorus?.(1); return true; }
+    if (sk?.guardStun) window.NBUWantedProgression?.stunGuardsByLaugh?.(pp, 32, sk.guardStun);
+    if (sk?.scareGuards) window.NBUWantedProgression?.scareGuardsAndEmpDrones?.(pp, 28, sk.barkEmp || 4.5);
+    const rad = 26.0 * (sk?.laughR || 1.0), cands = [];
+    for (let i = 0; i < rosterNpcs.length; i++) { const n = rosterNpcs[i], d = Math.hypot(n.x - pp.x, n.z - pp.z); if (d <= rad) cands.push({ d, npc: n, char: n.char, x: n.x, y: n.y, z: n.z }); }
+    const heroes = Array.isArray(window._nbuNpcMeshes) ? window._nbuNpcMeshes : [];
+    for (let i = 0; i < heroes.length; i++) { const hm = heroes[i], n = hm && hm.userData && hm.userData.npc; if (!hm || !n) continue; const d = Math.hypot(hm.position.x - pp.x, hm.position.z - pp.z); if (d <= rad) cands.push({ d, char: charById[n.fam] || activeChar, name: n.name, x: hm.position.x, y: hm.position.y, z: hm.position.z }); }
+    cands.sort((a, b) => a.d - b.d);
+    const maxChorus = sk?.laughR > 1 ? 6 : 3, delays = [200, 420, 650, 840, 1020, 1180];
+    for (let k = 0; k < Math.min(maxChorus, cands.length); k++) {
+      const item = cands[k];
+      scope.timeout(() => {
+        if (window.isInsideBuilding?.() || window.NBUPhotoShare?.isOpen?.()) return;
+        if (item.npc) { item.npc.emote = "laugh"; item.npc.hopT = 1.15; }
+        const c2 = item.char;
+        window.NBUAudioFX?.playNaiLaugh?.({ charId: c2.id, strictLaugh: true, overlap: true, worldPos: { x: item.x, y: item.y, z: item.z }, listenerPos: getPlayerPos() || pp });
+        showWorldBubble(`${item.name || c2.name}：${pickLine(c2)}`, item.x, item.y + 2.25, item.z, 3.2, true);
+      }, delays[k] || 300);
+    }
+    window.NBUArcade?.onLaughChorus?.(Math.min(maxChorus, cands.length)); return true;
+  }
+  function renderAtlas() {
+    if (!atlasEl) return;
+    const chars = (catalog && catalog.characters) || FALLBACK_CATALOG.characters, cur = activeChar || chars[0], curSk = window.NBUArcade?.getArchetype?.(cur.id);
+    const groupsHtml = GROUP_META.filter(([g]) => atlasFilter === "all" || atlasFilter === g).map(([g, label]) => {
+      const list = chars.filter((c) => c.group === g).sort((a, b) => (a.top30_rank ?? 999) - (b.top30_rank ?? 999)); if (!list.length) return "";
+      const cards = list.map((c) => {
+        const rels = relById[c.id] || [], spot = findSpotForChar(c.id), isCur = cur && cur.id === c.id, tc = c.trait_color || "#b45309", sk = window.NBUArcade?.getArchetype?.(c.id);
+        const traitTag = c.personality ? `<span class="na-trait" style="color:${esc(tc)};background:${esc(tc)}18;border-color:${esc(tc)}55">${esc(c.personality)}</span>` : "";
+        const skTag = sk ? `<span class="na-skill-pill" style="border-color:${sk.color}">${esc(sk.name)}·${esc(sk.badge)}</span>` : "";
+        const bioTxt = String(c.bio || ""), quote = Array.isArray(c.catchphrases) && c.catchphrases[0] ? c.catchphrases[0] : "";
+        return `<div class="na-card${isCur ? " active" : ""}"><div class="na-top"><img class="na-ava" decoding="sync" src="${esc(c.img_path)}" alt="${esc(c.name)}">` +
+          `<div class="na-meta"><div class="na-name-row"><span class="na-name">${esc(c.name)}</span>${c.top30_rank ? `<span class="na-rank">Top ${c.top30_rank}</span>` : ""}${traitTag}</div>` +
+          `<div style="margin-top:3px">${skTag}</div>${spot ? `<div class="na-sub" style="color:var(--nbu-red,#a7202c)">${esc(spot.landmark)}</div>` : ""}</div></div>` +
+          `<div class="na-bio-wrap"><div class="na-bio">${esc(bioTxt)}</div>${quote ? `<div class="na-more-info">「${esc(quote)}」</div>` : ""}${bioTxt.length > 34 || quote ? `<button type="button" class="na-exp" aria-expanded="false">展开详情</button>` : ""}</div>${rels.length ? `<div class="na-rels">${rels.map((r) => `<span class="na-rel">${esc(r.label)} · ${esc(r.other)}</span>`).join("")}</div>` : ""}` +
+          `<div class="na-acts">${sheets[c.id] ? `<button type="button" class="na-abtn sheet" data-sheet="${esc(c.id)}">3D三视图</button>` : ""}<button type="button" class="na-abtn p" data-play="${esc(c.id)}">扮演此角</button>` +
+          `<button type="button" class="na-abtn l" data-laugh="${esc(c.id)}">奶蛙大笑</button>` +
+          `<button type="button" class="na-abtn" data-goto="${esc(c.id)}"${spot ? "" : " disabled"}>去校园找TA</button></div></div>`;
+      }).join("");
+      return `<div class="na-sec-h">${esc(label)} <span style="opacity:.6;font-weight:700">(${list.length})</span></div><div class="na-grid">${cards}</div>`;
+    }).join("");
+    atlasEl.innerHTML =
+      `<div class="na-panel" role="dialog" aria-modal="true" aria-label="奶家族谱 44 员官方图鉴"><div class="na-head"><div class="na-title"><span>奶家族谱 · ${chars.length} 员全图鉴</span>` +
+      `<span class="na-active-pill"><img src="${esc(cur.img_path)}" alt="">当前：${esc(cur.name)}</span>${curSk ? `<span class="na-skill-pill" style="border-color:${curSk.color}">${esc(curSk.name)} · ${esc(curSk.badge)}</span>` : ""}</div><button type="button" class="na-close" data-close="1" aria-label="关闭">×</button></div>` +
+      `<div class="na-quick"><button type="button" class="na-qbtn hot" data-q="laugh">全场大笑 (G)</button>` +
+      `<button type="button" class="na-qbtn bgm${themeOn ? " on" : ""}" data-q="bgm">${themeOn ? "族谱之歌播放中" : "奶家人族谱之歌"}</button>` +
+      VOICE_BTNS.map(([k, lbl]) => `<button type="button" class="na-qbtn" data-voice="${k}">${lbl}</button>`).join("") + `</div>` +
+      `<div class="na-tabs" role="tablist">${[["all", `全部 (${chars.length})`], ...GROUP_META].map(([k, l]) => `<button type="button" role="tab" aria-selected="${atlasFilter === k}" class="na-tab${atlasFilter === k ? " active" : ""}" data-tab="${k}">${esc(l)}</button>`).join("")}</div>` +
+      `<div class="na-body">${groupsHtml}</div></div>`;
+    atlasEl.querySelectorAll(".na-exp").forEach((b) => { b.onclick = () => { const card = b.closest(".na-card"); const ex = card.classList.toggle("expanded"); b.setAttribute("aria-expanded", String(ex)); b.textContent = ex ? "收起" : "展开详情"; }; });
+    atlasEl.querySelectorAll("[data-sheet]").forEach((b) => { b.onclick = () => showSheet(b.dataset.sheet); });
+    themeBtnEl = atlasEl.querySelector('[data-q="bgm"]');
+    atlasEl.querySelector("[data-close]").onclick = closeAtlas;
+    atlasEl.querySelector('[data-q="laugh"]').onclick = () => triggerNaiLaugh();
+    if (themeBtnEl) themeBtnEl.onclick = () => { if (window.NBUAudioFX?.toggleNaiThemeSong) themeOn = !!window.NBUAudioFX.toggleNaiThemeSong(); themeBtnEl.classList.toggle("on", themeOn); themeBtnEl.textContent = themeOn ? "族谱之歌播放中" : "奶家人族谱之歌"; };
+    atlasEl.querySelectorAll("[data-voice]").forEach((b) => { b.onclick = () => window.NBUAudioFX?.playNaiVoice?.(b.getAttribute("data-voice")); });
+    atlasEl.querySelectorAll("[data-tab]").forEach((b) => { b.onclick = () => { atlasFilter = b.getAttribute("data-tab"); renderAtlas(); }; });
+    atlasEl.querySelectorAll("[data-play]").forEach((b) => { b.onclick = () => playAsCharacter(b.getAttribute("data-play")); });
+    atlasEl.querySelectorAll("[data-laugh]").forEach((b) => { b.onclick = () => { const c = charById[b.getAttribute("data-laugh")]; if (c) { window.NBUAudioFX?.playNaiLaugh?.({ charId: c.id, url: c.audio_path, strictLaugh: true, overlap: true }); showToast(`${c.name}：${pickContextualLine(c).text}`); } }; });
+    atlasEl.querySelectorAll("[data-goto]").forEach((b) => { b.onclick = () => gotoCharacter(b.getAttribute("data-goto")); });
+  }
+  function openAtlas() {
+    ensureStylesAndDom();
+    if (!atlasOpen) window.NBUKernel?.modal?.push?.({ id: 'atlas', onEscape: closeAtlas });
+    atlasOpen = true; renderAtlas(); atlasEl.classList.add('open'); atlasEl.querySelector('.na-close').focus();
+  }
+  function closeAtlas() { window.NBUKernel?.modal?.pop?.('atlas'); atlasOpen = false; if (atlasEl) atlasEl.classList.remove("open"); }
+  function toggleAtlas() { if (atlasOpen) closeAtlas(); else openAtlas(); return atlasOpen; }
+  function bindGlobalInputs() {
+    if (!keyBound && typeof window !== "undefined") {
+      keyBound = true;
+      const bind = opts => scope.defer(NBUKernel.input.bind(opts));
+      bind({ id: "nai_laugh", code: "KeyG", priority: 460, run: () => { triggerNaiLaugh(); return true; } });
+      bind({ id: "nai_close", code: "Escape", priority: 890, allowInModal: true, run: () => {
+        if (NBUKernel.modal.top() || document.querySelector("dialog[open]")) return false;
+        if (atlasOpen) closeAtlas(); else if (openRosterDlgNpc) closeRosterDialog(); else return false;
+        return true;
+      } });
+      bind({ id: "nai_interact", code: "KeyE", priority: 590, modes: ["walk"], run: e => {
+        if (e.defaultPrevented || window._nbuSitting || openRosterDlgNpc) return false;
+        return interactNear();
+      } });
+    }
+    if (!clickBound && typeof document !== "undefined") {
+      const wrap = document.getElementById("canvas-wrap"); if (!wrap) return;
+      clickBound = true;
+      scope.listen(wrap, "pointerdown", (e) => { _pDownX = e.clientX; _pDownY = e.clientY; }, { passive: true });
+      scope.listen(wrap, "pointerup", (e) => {
+        if (!rootGroup?.visible || !hitTargets.length || atlasOpen || Math.hypot(e.clientX - _pDownX, e.clientY - _pDownY) > 6) return;
+        const cam = ctx.camera || window._nbuCamera; if (!cam) return;
+        if (!_ray) { _ray = new THREE_REF.Raycaster(); _ndc = new THREE_REF.Vector2(); }
+        _ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+        _ray.setFromCamera(_ndc, cam);
+        const hits = _ray.intersectObjects(hitTargets.filter((m) => m.userData.rosterNpc.mesh.visible), false);
+        if (hits.length && hits[0].object.userData.rosterNpc) { window._nbuLastClickHitNpc = performance.now(); openRosterDialog(hits[0].object.userData.rosterNpc); }
+      }, { passive: true });
+    }
+  }
+  function update(dt, playerPos, camPos, camera) {
+    const step = (typeof dt === "number" && dt > 0) ? Math.min(dt, 0.05) : 0.016; clockT += step;
+    if (toastT > 0) { toastT -= step; if (toastT <= 0 && toastEl) toastEl.style.display = "none"; }
+    if (camera) ctx.camera = camera;
+    const pPos = playerPos || getPlayerPos(), cPos = camPos || (camera ? camera.position : window._nbuCamPos);
+    if (laughPulseT > 0) {
+      laughPulseT = Math.max(0, laughPulseT - step);
+      const u = 1 - laughPulseT / laughPulseDur, env = Math.sin(u * Math.PI);
+      _laughPulse.active = laughPulseT > 0; _laughPulse.t = u; _laughPulse.intensity = env;
+      _laughPulse.hopY = Math.abs(Math.sin(u * Math.PI * 4)) * 0.28 * env; _laughPulse.leanX = 0.24 * env; _laughPulse.wobbleZ = Math.sin(u * Math.PI * 8) * 0.14 * env;
+    } else if (_laughPulse.active) { _laughPulse.active = false; _laughPulse.t = _laughPulse.intensity = _laughPulse.hopY = _laughPulse.leanX = _laughPulse.wobbleZ = 0; }
+    const inside = !!(window.isInsideBuilding && window.isInsideBuilding());
+    if ((inside || NBUKernel.mode.is("metro")) && openRosterDlgNpc) closeRosterDialog();
+    if (rootGroup) rootGroup.visible = !inside;
+    nearRosterNpc = null; let bestD = 5.5;
+    if (!inside && cPos) {
+      const cx = cPos.x, cz = cPos.z, loadR2 = (window._nbuIsMobile || window.innerWidth <= 920) ? 13225 : 25600;
+      for (let i = 0; i < rosterNpcs.length; i++) {
+        const n = rosterNpcs[i], dxC = cx - n.x, dzC = cz - n.z, d2 = dxC * dxC + dzC * dzC, vis = d2 < 67600;
+        if (!n.loaded && !n.loading && !n.queued && !n.failed && d2 < loadR2) enqueueLoad(n);
+        if (n.mesh.visible !== vis) n.mesh.visible = vis; if (!vis) continue;
+        const yaw = Math.atan2(dxC, dzC);
+        if (pPos && Math.hypot(pPos.x - n.x, pPos.z - n.z) < 18) {
+          const angle = Math.atan2(pPos.x - n.x, pPos.z - n.z) - n.pivot.rotation.y;
+          n.pivot.rotation.y += Math.atan2(Math.sin(angle), Math.cos(angle)) * (1 - Math.exp(-step * 6));
+        }
+        if (n.pill) { const d = Math.sqrt(d2), focal = camera?.projectionMatrix.elements[5] || 2.4;
+          n.pill.rotation.y = yaw; n.pill.visible = d > 1.6 && d < 68;
+          n.pill.scale.setScalar(Math.min(1, d * Math.min(132, innerWidth * .34) / (.67 * innerHeight * focal)));
+          n.pill.material.opacity = THREE_REF.MathUtils.smoothstep(d, 1.6, 4);
+        }
+        let hopY = 0, tiltZ = 0, sq = 0;
+        if (n.hopT > 0) {
+          n.hopT = Math.max(0, n.hopT - step);
+          if (n.emote === "zen") { hopY = Math.sin(n.hopT * 3.2) * 0.14 + 0.14; tiltZ = Math.sin(n.hopT * 2.6) * 0.06; }
+          else if (n.emote === "roast") { hopY = Math.abs(Math.sin(n.hopT * 10.0)) * 0.24; tiltZ = Math.sin(n.hopT * 28.0) * 0.24; sq = 0.05; }
+          else if (n.emote === "cheer" || n.emote === "xp") { hopY = Math.abs(Math.sin(n.hopT * 14.0)) * 0.56; tiltZ = Math.sin(n.hopT * 16.0) * 0.12; sq = 0.04; }
+          else { hopY = Math.abs(Math.sin(n.hopT * 12.5)) * 0.42; tiltZ = Math.sin(n.hopT * 19.0) * 0.15; }
+        }
+        const breath = reduced.matches ? 0 : Math.sin(clockT * 2.4 + n.phase);
+        if (reduced.matches) hopY = tiltZ = sq = 0;
+        n.pivot.position.y = hopY; n.body.rotation.z = tiltZ;
+        n.body.rotation.y = !reduced.matches && n.emote === "cheer" ? Math.min(1, n.hopT / 0.75) * Math.PI * 2 : 0;
+        if (n.pill) n.pill.position.y = 1.95 + hopY; n.body.scale.set(1 - breath * 0.014 + sq, 1 + breath * 0.018 - sq * 0.5, 1);
+        if (n.greetCd > 0) n.greetCd -= step;
+        if (pPos) {
+          const dp = Math.hypot(pPos.x - n.x, pPos.z - n.z);
+          if (dp < bestD) { bestD = dp; nearRosterNpc = n; }
+          if (dp < 4.8 && n.greetCd <= 0 && window._nbuWalkMode) { n.greetCd = 16.0; n.emote = "cheer"; n.hopT = 0.75; showWorldBubble(`${n.name}：${pickContextualLine(n.char).text}`, n.x, n.y + 2.25, n.z, 3.4, false); }
         }
       }
-    }));
-    scope.defer(window.NBURageCore.on("combat:hit", (p) => {
-      hitCount++; syncHud();
-      if (p && p.pos && (p.weaponId === "tactical_rpg" || p.weaponId === "fireworks_mortar")) {
-        spawnBlastFX(p.pos, p.hitObj, p.weaponId === "tactical_rpg" ? 1.0 : 0.62);
-      }
-    }));
-  }
-
-  function syncHud() {
-    document.body.classList.toggle("missile-mode", activeMode);
-    const btn = document.getElementById("btn-blast"), hud = document.getElementById("missile-hud"), cross = document.getElementById("missile-crosshair");
-    if (btn) btn.classList.toggle("active", activeMode);
-    if (hud) hud.style.display = activeMode ? "flex" : "none";
-    if (cross) cross.style.display = activeMode ? "block" : "none";
-    const cntEl = document.getElementById("missile-count");
-    if (cntEl) cntEl.textContent = `命中 ${hitCount}`;
-  }
-
-  function spawnSmoke(x, y, z, s0, s1, dur, dark) {
-    if (!initialized) init(window._nbuScene);
-    let idx = smokes.findIndex((p) => !p.active); if (idx < 0) idx = 0;
-    const s = smokes[idx]; if (!s) return;
-    if (!s.active) activeFx++;
-    s.active = true; s.t = 0; s.dur = dur; s.s0 = s0; s.s1 = s1; s.x = x; s.y = y; s.z = z;
-    s.vx = (Math.random() - 0.5) * 3.0; s.vy = 2.4 + Math.random() * 4.0; s.vz = (Math.random() - 0.5) * 3.0;
-    if (smokeInst) { smokeInst.setColorAt(idx, _col.setHex(dark ? 0x1e293b : 0x94a3b8)); if (smokeInst.instanceColor) smokeInst.instanceColor.needsUpdate = true; }
-  }
-
-  function spawnBlastFX(pos, hitObj, scale = 1.0) {
-    if (!pos) return;
-    if (!initialized) init(window._nbuScene);
-    const gy = (typeof window._nbuGroundY === "function") ? window._nbuGroundY(pos.x, pos.z, 0.1) : 0.1;
-    const sc = Math.max(0.4, Math.min(1.5, scale || 1.0));
-    const fb = fireballs.find((f) => !f.active) || fireballs[0];
-    if (fb) { if (!fb.active) activeFx++; fb.active = true; fb.t = 0; fb.dur = 0.85 * sc; fb.maxR = 11.2 * sc; fb.m.position.copy(pos); fb.m.scale.setScalar(0.8); fb.m.material.color.setHex(0xfff1a8); fb.m.material.opacity = 0.95; fb.m.visible = true; }
-    const sh = shocks.find((s) => !s.active) || shocks[0];
-    if (sh) { if (!sh.active) activeFx++; sh.active = true; sh.t = 0; sh.dur = 0.68; sh.maxR = 26 * sc; sh.m.position.set(pos.x, Math.max(gy + 0.35, pos.y * 0.4), pos.z); sh.m.scale.setScalar(1); sh.m.material.opacity = 0.85; sh.m.visible = true; }
-    for (let i = 0, n = Math.round(10 * sc); i < n; i++) spawnSmoke(pos.x + (Math.random() - 0.5) * 4, pos.y + Math.random() * 3, pos.z + (Math.random() - 0.5) * 4, 1.2 * sc, (6.5 + Math.random() * 4) * sc, 2.0 + Math.random() * 1.2, sc >= 0.85);
-    for (let i = 0, spawned = 0, maxRub = Math.round(24 * sc); i < rubbles.length && spawned < maxRub; i++) {
-      const r = rubbles[i]; if (r.active) continue;
-      const ang = Math.random() * Math.PI * 2, spd = (6 + Math.random() * 14) * sc, bsc = (0.5 + Math.random() * 1.2) * sc;
-      activeFx++; r.active = true; r.t = 0; r.dur = 3.6 + Math.random() * 1.4; r.gy = gy + 0.35;
-      r.x = pos.x + (Math.random() - 0.5) * 2.6; r.y = pos.y + 0.8; r.z = pos.z + (Math.random() - 0.5) * 2.6;
-      r.vx = Math.cos(ang) * spd; r.vy = (7 + Math.random() * 13) * sc; r.vz = Math.sin(ang) * spd;
-      r.rx = r.ry = 0; r.ax = (Math.random() - 0.5) * 9; r.ay = (Math.random() - 0.5) * 9;
-      r.sx = bsc * (0.7 + Math.random() * 0.7); r.sy = bsc * (0.6 + Math.random() * 0.7); r.sz = bsc; spawned++;
     }
-    if (sc >= 0.85 && craterInst) {
-      const sz = 10 + Math.random() * 5;
-      craterInst.setMatrixAt(craterIdx++ % MAX_CRATERS, _m4.compose(_p.set(pos.x, gy + 0.14, pos.z), _q.setFromEuler(_eul.set(0, Math.random() * Math.PI * 2, 0)), _s.set(sz, 1, sz)));
-      craterInst.instanceMatrix.needsUpdate = true;
+    if (promptEl) {
+      const hp = document.getElementById("npc-prompt"), sb = document.getElementById("nbu-social-bar");
+      const busy = openRosterDlgNpc || atlasOpen || (hp && hp.style.display !== "none") || (sb && sb.style.display !== "none");
+      if (nearRosterNpc && window._nbuWalkMode && !inside && !busy) {
+        const trait = nearRosterNpc.char?.personality ? ` [${nearRosterNpc.char.personality}]` : "", mob = !!(window._nbuIsMobile || window.innerWidth <= 920);
+        const txt = mob ? `点击与「${nearRosterNpc.name}」${trait}对话 · 点 😂 大笑` : `按 E 或点击与「${nearRosterNpc.name}」${trait}对话 · 按 G 一起大笑`;
+        if (promptEl.textContent !== txt) promptEl.textContent = txt; promptEl.style.display = "block";
+      } else if (promptEl.style.display !== "none") promptEl.style.display = "none";
+    }
+    const cam = camera || ctx.camera || window._nbuCamera, W = window.innerWidth, H = window.innerHeight, wheelUp = !!window.NBUWeaponWheel?.isWheelOpen?.();
+    if (THREE_REF && !_projV) _projV = new THREE_REF.Vector3();
+    let placedN = 0;
+    for (let i = 0; i < bubbles.length; i++) {
+      const b = bubbles[i]; if (b.ttl <= 0) continue;
+      b.ttl -= step;
+      if (b.ttl <= 0 || !cam || !_projV || wheelUp || (openRosterDlgNpc && !b.isLaugh)) { if (b.vis) { b.el.style.display = "none"; b.vis = false; } continue; }
+      _projV.set(b.x, b.y, b.z).project(cam);
+      if (_projV.z < -1 || _projV.z > 1) { if (b.vis) { b.el.style.display = "none"; b.vis = false; } continue; }
+      if (!b.vis) { b.el.style.display = "block"; b.vis = true; }
+      const halfW = Math.min(170, Math.max(85, (b.el.textContent.length * 7 + 14)));
+      const sx = Math.max(halfW + 12, Math.min(W - halfW - 12, (_projV.x * 0.5 + 0.5) * W));
+      let sy = Math.max(96, Math.min(H - 155, (-_projV.y * 0.5 + 0.5) * H));
+      for (let p = 0; p < placedN; p++) { const o = p * 3; if (Math.abs(sx - _placedB[o]) < (halfW + _placedB[o + 2] + 10) && Math.abs(sy - _placedB[o + 1]) < 40) sy = _placedB[o + 1] - 42; }
+      sy = Math.max(96, sy); _placedB[placedN * 3] = sx; _placedB[placedN * 3 + 1] = sy; _placedB[placedN * 3 + 2] = halfW; placedN++;
+      b.el.style.transform = `translate3d(${sx.toFixed(1)}px,${sy.toFixed(1)}px,0) translate(-50%,-100%)`;
+      b.el.style.opacity = (Math.min(1, b.ttl / .45) * THREE_REF.MathUtils.smoothstep(cam.position.distanceTo(_projV.set(b.x, b.y, b.z)), 1.4, 3.8)).toFixed(2);
     }
   }
-
-  function updateRPGPose(dt) {
-    if (!rpgGrp) return;
-    if (rpgShowTimer > 0) rpgShowTimer = Math.max(0, rpgShowTimer - dt);
-    const aw = window.NBUWeaponWheel?.getActiveWeapon?.();
-    const show = !!window._nbuWalkMode && !window.isInsideBuilding?.() && !window.NBUVehicles?.isDriving?.() && !!window._nbuPlayerPos && aw?.id === "tactical_rpg" && (activeMode || rpgShowTimer > 0);
-    rpgGrp.visible = show; if (!show) return;
-    const p = window._nbuPlayerPos, yaw = window._nbuWalkYaw || 0;
-    _vFwd.set(-Math.sin(yaw), 0, -Math.cos(yaw)); _vRight.set(Math.cos(yaw), 0, -Math.sin(yaw));
-    rpgRecoil = Math.max(0, rpgRecoil - dt * 1.6);
-    if (flashTimer > 0) { flashTimer -= dt; if (rpgFlash) { rpgFlash.visible = flashTimer > 0; rpgFlash.scale.setScalar(0.9 + Math.random() * 0.6); } }
-    if (reloadTimer > 0) { reloadTimer -= dt; if (rpgWarhead) rpgWarhead.visible = reloadTimer <= 0; }
-    const bob = Math.sin(performance.now() * 0.005) * 0.025;
-    rpgGrp.position.set(p.x + _vRight.x * 0.46 + _vFwd.x * (0.14 - rpgRecoil), p.y + 1.06 + bob, p.z + _vRight.z * 0.46 + _vFwd.z * (0.14 - rpgRecoil));
-    rpgGrp.lookAt(_vA.copy(rpgGrp.position).addScaledVector(_vFwd, 10).addScaledVector(_up, 0.35));
+  function init(userCtx) {
+    ctx = Object.assign({}, ctx, userCtx || {});
+    THREE_REF = ctx.THREE || window.THREE || null; sceneRef = ctx.scene || window._nbuScene || null;
+    ensureStylesAndDom(); bindGlobalInputs();
+    if (!initialized) {
+      initialized = true; indexCatalog(FALLBACK_CATALOG);
+      fetch("assets/nai_turnarounds/manifest.json").then((r) => (r.ok ? r.json() : null)).then((data) => { if (data) { sheets = data; if (atlasOpen) renderAtlas(); } }).catch(() => {});
+      fetch(CATALOG_URL).then((r) => (r.ok ? r.json() : null)).then((data) => { if (data?.characters?.length) { indexCatalog(data); window.dispatchEvent(new Event('nbu:roster-loaded')); } spawnCampusFamily(); if (atlasOpen) renderAtlas(); }).catch(() => { spawnCampusFamily(); });
+    } else if (!spawned && sceneRef && catalog) spawnCampusFamily();
+    return window.NBUNaiFamilyRoster;
   }
-
-  function fireActiveWeapon(cx, cy, sceneOpt, cameraOpt) {
-    const sc = sceneOpt || window._nbuScene, cam = cameraOpt || window._nbuCamera;
-    if (!cam || !sc) return false;
-    if (!initialized) init(sc);
-    return window.NBUWeaponWheel ? window.NBUWeaponWheel.fire(cam, sc.getObjectByName("NBU_Campus_Root") || sc, sc, cx, cy) : false;
-  }
-
-  function update(dt) {
-    if (!coreBound) bindCore();
-    if (!initialized) { if ((activeMode || hitCount > 0) && window._nbuScene) init(window._nbuScene); else return; }
-    updateRPGPose(dt);
-    if (activeFx <= 0) return;
-    for (let i = 0; i < fireballs.length; i++) {
-      const f = fireballs[i]; if (!f.active) continue;
-      f.t += dt / f.dur; if (f.t >= 1) { f.active = false; f.m.visible = false; activeFx--; continue; }
-      const e = 1 - Math.pow(1 - f.t, 3); f.m.scale.setScalar(0.8 + e * f.maxR);
-      f.m.material.opacity = (1 - f.t) * 0.92; f.m.material.color.setHex(f.t < 0.25 ? 0xfff3b0 : (f.t < 0.6 ? 0xff6b1a : 0x991b1b));
-    }
-    for (let i = 0; i < shocks.length; i++) {
-      const s = shocks[i]; if (!s.active) continue;
-      s.t += dt / s.dur; if (s.t >= 1) { s.active = false; s.m.visible = false; activeFx--; continue; }
-      s.m.scale.setScalar(1 + (1 - Math.pow(1 - s.t, 2)) * s.maxR); s.m.material.opacity = (1 - s.t) * 0.85;
-    }
-    let sDirty = false, rDirty = false;
-    for (let i = 0; i < smokes.length; i++) {
-      const s = smokes[i]; if (!s.active) continue; sDirty = true;
-      s.t += dt / s.dur; if (s.t >= 1) { s.active = false; activeFx--; smokeInst.setMatrixAt(i, _zero); continue; }
-      s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
-      const sc = (s.s0 + (s.s1 - s.s0) * s.t) * (1 - s.t * 0.45);
-      smokeInst.setMatrixAt(i, _m4.compose(_p.set(s.x, s.y, s.z), _q.identity(), _s.setScalar(sc)));
-    }
-    if (sDirty) smokeInst.instanceMatrix.needsUpdate = true;
-    for (let i = 0; i < rubbles.length; i++) {
-      const r = rubbles[i]; if (!r.active) continue; rDirty = true;
-      r.t += dt / r.dur; if (r.t >= 1) { r.active = false; activeFx--; rubInst.setMatrixAt(i, _zero); continue; }
-      r.vy -= 22.0 * dt; r.x += r.vx * dt; r.y += r.vy * dt; r.z += r.vz * dt;
-      if (r.y < r.gy) { r.y = r.gy; r.vy = Math.abs(r.vy) * 0.32; r.vx *= 0.68; r.vz *= 0.68; }
-      r.rx += r.ax * dt; r.ry += r.ay * dt;
-      const fade = r.t > 0.78 ? Math.max(0.05, 1 - (r.t - 0.78) / 0.22) : 1;
-      rubInst.setMatrixAt(i, _m4.compose(_p.set(r.x, r.y, r.z), _q.setFromEuler(_eul.set(r.rx, r.ry, 0)), _s.set(r.sx * fade, r.sy * fade, r.sz * fade)));
-    }
-    if (rDirty) rubInst.instanceMatrix.needsUpdate = true;
-  }
-
-  function resetAll() {
-    fireballs.forEach((p) => { p.active = false; p.m.visible = false; });
-    shocks.forEach((p) => { p.active = false; p.m.visible = false; });
-    smokes.forEach((p, i) => { p.active = false; if (smokeInst) smokeInst.setMatrixAt(i, _zero); });
-    rubbles.forEach((p, i) => { p.active = false; if (rubInst) rubInst.setMatrixAt(i, _zero); });
-    if (craterInst) { for (let i = 0; i < MAX_CRATERS; i++) craterInst.setMatrixAt(i, _zero); craterInst.instanceMatrix.needsUpdate = true; }
-    if (smokeInst) smokeInst.instanceMatrix.needsUpdate = true;
-    if (rubInst) rubInst.instanceMatrix.needsUpdate = true;
-    activeFx = 0;
-    window.NBUCombatFeel?.resetAll?.(); window.NBUWeaponWheel?.reset?.(); window.NBURageCore?.reset?.();
-    hitCount = 0; syncHud();
-  }
-
-  window.NBUDestruction = { init, fire: (sc, cam, cx, cy) => (activeMode ? fireActiveWeapon(cx, cy, sc, cam) : false), spawnBlastFX, update, resetAll, isActive: () => activeMode };
-  window.resetCampusDestruction = resetAll;
-  function leaveSandbox() {
-    activeMode = false; window.NBUWeaponWheel?.disarm(); syncHud();
-  }
-  window.toggleBlastMode = (slotIdx) => {
-    if (activeMode && !Number.isInteger(slotIdx)) return leaveSandbox();
-    const mode = window.NBUKernel.mode;
-    if (!mode.is("walk")) window.setMode?.("walk");
-    if (!mode.is("walk") || !window.NBUWeaponWheel?.selectSlot(Number.isInteger(slotIdx) ? slotIdx : 1)) return;
-    activeMode = true;
-    if (!initialized && window._nbuScene) init(window._nbuScene);
-    syncHud();
-  };
-  window.fireActiveWeapon = (cx, cy) => fireActiveWeapon(cx, cy);
-  window.fireCampusBlast = (sc, cam, cx, cy) => (activeMode ? fireActiveWeapon(cx, cy, sc, cam) : false);
-  const scope = window.NBUKernel.scope('destruction');
-  scope.defer(window.NBUKernel.mode.subscribe(({ current }) => {
-    if (activeMode && current !== "walk") leaveSandbox();
-  }));
-  scope.defer(window.NBUKernel.input.bind({ id: 'destruction_reset', code: 'KeyR', priority: 300, run(e) {
-    if ((!activeMode && hitCount <= 0) || (window.NBUWeaponWheel?.getActiveSlot?.() >= 0 && !e?.shiftKey)) return false;
-    resetAll(); return true;
-  }}));
-  scope.defer(window.NBUKernel.input.bind({ id: 'destruction_escape', code: 'Escape', priority: 650, run() {
-    if (!activeMode) return false;
-    leaveSandbox(); return true;
-  }}));
+  function syncActiveCharacter(id, charObj) { if (!id) return activeChar; activeChar = charById[id] || charObj || { id, name: SPECIES_TO_NAME[id] || id, img_path: "assets/nai_official/founder.png" }; if (atlasOpen) renderAtlas(); return activeChar; }
+  window.NBUNaiFamilyRoster = { init, spawnCampusFamily, openAtlas, closeAtlas, toggleAtlas, closeRosterDialog, openDialog: openRosterDialog, interactNear, triggerNaiLaugh, playAsCharacter, syncActiveCharacter, gotoCharacter, randomGrab, showPanicBubble, getLaughPulse: () => _laughPulse, getActiveCharacter: () => activeChar, getAllNPCs: () => rosterNpcs, getNearNPC: () => nearRosterNpc, update };
 })();
 ;
 /* === nbu_web_shaders.js === */
@@ -5411,8 +5409,8 @@
     const mkHdSign = (bg, fg, main, sub) => { const c = document.createElement("canvas"); c.width = 1024; c.height = 256; const x = c.getContext("2d"); x.fillStyle = bg; x.fillRect(0, 0, 1024, 256); x.strokeStyle = "#d4af37"; x.lineWidth = 10; x.strokeRect(10, 10, 1004, 236); x.textAlign = "center"; x.textBaseline = "middle"; x.fillStyle = fg; x.font = "900 84px 'Microsoft YaHei',sans-serif"; x.fillText(main, 512, 108); x.font = "700 34px 'Segoe UI',sans-serif"; x.fillStyle = "#e2e8f0"; x.fillText(sub, 512, 192); const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.flipY = false; t.anisotropy = aniso; return t; };
     const drawWrapped = (ctx, w, x, y, fn) => { fn(x, y); if (x < w * 0.25) fn(x + w, y); if (x > w * 0.75) fn(x - w, y); };
 
-    // 桌面 1024×512 等距柱状高清天空+立体真积云烘焙 RenderTarget（移动端严格零FBO：skyRT=null）
-    const skyRT = isMobile ? null : new THREE.WebGLRenderTarget(1024, 512, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping, format: THREE.RGBAFormat, type: canHF ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: false, stencilBuffer: false, generateMipmaps: false });
+    // 桌面 512×256 等距柱状高清天空+立体真积云烘焙 RenderTarget（16x 提速消除 360 帧烘焙卡顿；移动端严格零FBO：skyRT=null）
+    const skyRT = isMobile ? null : new THREE.WebGLRenderTarget(512, 256, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping, format: THREE.RGBAFormat, type: canHF ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: false, stencilBuffer: false, generateMipmaps: false });
     const skyBakeCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), skyBakeScene = new THREE.Scene();
     const skyBakeMat = new THREE.ShaderMaterial({
       depthTest: false, depthWrite: false, fog: false,
@@ -5428,12 +5426,12 @@
           vec3 zenD = mix(mix(vec3(0.10, 0.30, 0.68), vec3(0.18, 0.24, 0.44), uSunset), vec3(0.36, 0.42, 0.50), uRain);
           vec3 gndD = mix(vec3(0.18, 0.22, 0.19), vec3(0.38, 0.42, 0.38), smoothstep(-0.55, 0.02, d.y)), dayCol = mix(gndD, mix(horD, mix(midD, zenD, smoothstep(0.14, 0.78, ey)), smoothstep(0.0, 0.24, ey)), smoothstep(-0.06, 0.025, d.y)), cAccum = vec3(0.0); float cTrans = 1.0;
           if (d.y > 0.004 && uCloudCov > 0.001) {
-            float t0 = _nbuShellT(eyEff, 1.8), t1 = _nbuShellT(eyEff, 3.8), ign = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * 0.28;
-            for (int i = 0; i < 12; i++) {
-              float hf = clamp((float(i) + 0.5 + ign) / 12.0, 0.01, 0.99), tStep = mix(t0, t1, hf); vec2 p = d.xz * (tStep * 0.21) + vec2(uTime * 0.0024, -uTime * 0.0016); float den = _nbuVolD(p, hf) * exp(-tStep * 0.024) * uCloudCov;
+            float t0 = _nbuShellT(eyEff, 1.8), t1 = _nbuShellT(eyEff, 3.8), ign = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * 0.32;
+            for (int i = 0; i < 6; i++) {
+              float hf = clamp((float(i) + 0.5 + ign) / 6.0, 0.01, 0.99), tStep = mix(t0, t1, hf); vec2 p = d.xz * (tStep * 0.21) + vec2(uTime * 0.0024, -uTime * 0.0016); float den = _nbuVolD(p, hf) * exp(-tStep * 0.024) * uCloudCov;
               if (den > 0.004) {
-                float stepA = 1.0 - exp(-den * 0.58);
-                if (uNight < 0.99) { float sOcc = 0.0; for (int j = 1; j <= 2; j++) { float sj = float(j); sOcc += _nbuVolD(p + sDir.xz * (sj * 0.14), min(0.99, hf + max(0.14, sDir.y * 0.58) * sj)) * 0.72; } float beer = exp(-sOcc * 2.95), powder = 1.0 - exp(-den * 2.8), silver = pow(sunC, 6.0) * 0.58 + min(hg * 0.46, 0.88); vec3 baseC = mix(mix(vec3(0.13, 0.19, 0.31), vec3(0.26, 0.37, 0.56), hf * 0.68), mix(vec3(0.26, 0.20, 0.32), vec3(0.46, 0.28, 0.34), hf * 0.68), uSunset), sunCld = mix(vec3(1.52, 1.38, 1.18), vec3(1.64, 1.02, 0.56), uSunset) * beer * (0.42 + 0.58 * powder) * (0.72 + silver * 0.65) + mix(vec3(0.56, 0.44, 0.28), vec3(0.92, 0.52, 0.26), uSunset) * min(hg * 0.38, 0.68) * beer; cAccum += cTrans * (baseC * mix(0.96, 0.26, beer) + sunCld) * stepA; }
+                float stepA = 1.0 - exp(-den * 1.12);
+                if (uNight < 0.99) { float sOcc = _nbuVolD(p + sDir.xz * 0.18, min(0.99, hf + max(0.18, sDir.y * 0.65))) * 1.38; float beer = exp(-sOcc * 2.95), powder = 1.0 - exp(-den * 2.8), silver = pow(sunC, 6.0) * 0.58 + min(hg * 0.46, 0.88); vec3 baseC = mix(mix(vec3(0.13, 0.19, 0.31), vec3(0.26, 0.37, 0.56), hf * 0.68), mix(vec3(0.26, 0.20, 0.32), vec3(0.46, 0.28, 0.34), hf * 0.68), uSunset), sunCld = mix(vec3(1.52, 1.38, 1.18), vec3(1.64, 1.02, 0.56), uSunset) * beer * (0.42 + 0.58 * powder) * (0.72 + silver * 0.65) + mix(vec3(0.56, 0.44, 0.28), vec3(0.92, 0.52, 0.26), uSunset) * min(hg * 0.38, 0.68) * beer; cAccum += cTrans * (baseC * mix(0.96, 0.26, beer) + sunCld) * stepA; }
                 cTrans *= (1.0 - stepA); if (cTrans < 0.02) break;
               }
             }
@@ -5809,29 +5807,16 @@
         };
       }
       if (window.NBURage9Lookdev?.createDesktopPostPipeline) return window.NBURage9Lookdev.createDesktopPostPipeline(renderer, w, h, { canHF, atmoUniforms, gradeUniforms, getLookdevExposure });
-      const gl = renderer.getContext();
-      let msaaSamples = 0; if (isGL2 && gl.getInternalformatParameter) { try { const arr = gl.getInternalformatParameter(gl.RENDERBUFFER, canHF ? gl.RGBA16F : gl.RGBA8, gl.SAMPLES); if (arr && arr.length) msaaSamples = Math.min(2, arr[0]); } catch (_) {} }
-      const rtType = canHF ? THREE.HalfFloatType : THREE.UnsignedByteType, dpr = renderer.getPixelRatio(), pw = Math.max(2, Math.floor(w * dpr)), ph = Math.max(2, Math.floor(h * dpr));
-      const mkRT = (rw, rh, depth, msaa) => new THREE.WebGLRenderTarget(rw, rh, Object.assign({ minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, format: THREE.RGBAFormat, type: rtType, depthBuffer: depth, stencilBuffer: false }, msaa && msaaSamples ? { samples: msaaSamples } : {}));
-      const rtScene = mkRT(pw, ph, true, true), ds = [1, 2, 3].map((s) => mkRT(Math.max(1, pw >> s), Math.max(1, ph >> s), false, false)), us = [1, 2].map((s) => mkRT(Math.max(1, pw >> s), Math.max(1, ph >> s), false, false));
-      const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), fullV = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`, mkSM = (uniforms, fragmentShader) => new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms, vertexShader: fullV, fragmentShader });
-      const brightMat = mkSM({ tScene: { value: rtScene.texture }, uTexel: { value: new THREE.Vector2(1 / pw, 1 / ph) }, uThresh: { value: 1.24 } }, `uniform sampler2D tScene; uniform vec2 uTexel; uniform float uThresh; varying vec2 vUv; float kw(vec3 c){ return 1.0 / (1.0 + dot(c, vec3(0.2126, 0.7152, 0.0722))); } void main(){ vec3 c0 = min(texture2D(tScene, vUv + uTexel * vec2(-1.0,-1.0)).rgb, vec3(8.0)), c1 = min(texture2D(tScene, vUv + uTexel * vec2(1.0,-1.0)).rgb, vec3(8.0)), c2 = min(texture2D(tScene, vUv + uTexel * vec2(-1.0, 1.0)).rgb, vec3(8.0)), c3 = min(texture2D(tScene, vUv + uTexel * vec2(1.0, 1.0)).rgb, vec3(8.0)); float w0 = kw(c0), w1 = kw(c1), w2 = kw(c2), w3 = kw(c3); vec3 karis = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) / max(w0 + w1 + w2 + w3, 0.0005), c = min(mix((c0 + c1 + c2 + c3) * 0.25, karis, 0.15), vec3(8.0)); float lum = dot(c, vec3(0.2126, 0.7152, 0.0722)), knee = uThresh * 0.42, soft = clamp(lum - uThresh + knee, 0.0, 2.0 * knee); gl_FragColor = vec4(c * (max(lum - uThresh, (soft * soft) / max(4.0 * knee, 0.0005)) / max(lum, 0.0005)), 1.0); }`);
-      const downMat = mkSM({ tIn: { value: null }, uTexel: { value: new THREE.Vector2(1, 1) } }, `uniform sampler2D tIn; uniform vec2 uTexel; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(tIn, vUv).rgb * 0.50 + (texture2D(tIn, vUv + uTexel * vec2(-1.,-1.)).rgb + texture2D(tIn, vUv + uTexel * vec2(1.,-1.)).rgb + texture2D(tIn, vUv + uTexel * vec2(-1.,1.)).rgb + texture2D(tIn, vUv + uTexel * vec2(1.,1.)).rgb) * 0.125, 1.0); }`);
-      const upMat = mkSM({ tLow: { value: null }, tHigh: { value: null }, uTexel: { value: new THREE.Vector2(1, 1) }, uGain: { value: 0.80 } }, `uniform sampler2D tLow, tHigh; uniform vec2 uTexel; uniform float uGain; varying vec2 vUv; void main(){ vec2 d = uTexel * 2.2; vec3 u = texture2D(tLow, vUv).rgb * 0.25 + (texture2D(tLow, vUv + vec2(d.x,0.)).rgb + texture2D(tLow, vUv - vec2(d.x,0.)).rgb + texture2D(tLow, vUv + vec2(0.,d.y)).rgb + texture2D(tLow, vUv - vec2(0.,d.y)).rgb) * 0.125 + (texture2D(tLow, vUv + d).rgb + texture2D(tLow, vUv + vec2(-d.x,d.y)).rgb + texture2D(tLow, vUv + vec2(d.x,-d.y)).rgb + texture2D(tLow, vUv - d).rgb) * 0.0625; gl_FragColor = vec4(texture2D(tHigh, vUv).rgb * uGain + u, 1.0); }`);
-      const compMat = mkSM({ tScene: { value: rtScene.texture }, tBloom: { value: us[0].texture }, uTexel: { value: new THREE.Vector2(1 / pw, 1 / ph) }, uTime: atmoUniforms.uTime, uBloom: { value: 0.11 }, uExposure: { value: 1.01 }, uHDR: { value: canHF ? 1.0 : 0.0 }, uShadowTint: gradeUniforms.uShadowTint, uHighTint: gradeUniforms.uHighTint, uSat: gradeUniforms.uSat, uContrast: gradeUniforms.uContrast, uGrain: gradeUniforms.uGrain, uVig: gradeUniforms.uVig, uChroma: gradeUniforms.uChroma }, `uniform sampler2D tScene, tBloom; uniform vec2 uTexel; uniform vec3 uShadowTint, uHighTint; uniform float uTime, uBloom, uExposure, uHDR, uSat, uContrast, uGrain, uVig, uChroma; varying vec2 vUv; vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); } float grain(vec2 uv, float t){ return fract(sin(dot(uv * vec2(1293.1, 783.7) + vec2(t * 37.3, t * 19.1), vec2(12.9898, 78.233))) * 43758.5453) - 0.5; } void main(){ float rad = length((vUv - 0.5) * vec2(1.16, 1.0)); vec3 col; if (rad > 0.35 && uChroma > 0.0001) { vec2 caD = (vUv - 0.5) * smoothstep(0.35, 0.95, rad) * uChroma; col = vec3(texture2D(tScene, vUv + caD).r, texture2D(tScene, vUv).g, texture2D(tScene, vUv - caD).b); } else { col = texture2D(tScene, vUv).rgb; } col += texture2D(tBloom, vUv).rgb * uBloom; if (uHDR > 0.5) col = pow(max(aces(col * uExposure), vec3(0.0)), vec3(1.0 / 2.2)); float luma = dot(col, vec3(0.2126, 0.7152, 0.0722)); col = mix(vec3(luma), col, uSat); col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0); col += mix(uShadowTint, uHighTint, smoothstep(0.14, 0.82, luma)) * (1.0 - abs(luma - 0.5) * 0.75); col *= 1.0 - smoothstep(0.34, 0.95, rad) * uVig; col += grain(vUv, uTime) * uGrain * (0.50 + 0.50 * (1.0 - luma)); gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0); }`);
-      const fsScene = new THREE.Scene(), fsQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), compMat), gains = [0.74, 0.86]; fsScene.add(fsQuad);
-      return { canHF, render(mainScene, mainCam, isNight, inside, exposure) {
-        const effExp = gradeUniforms.uExposure.value > 0 ? gradeUniforms.uExposure.value : (exposure || getLookdevExposure(isNight, inside)), ldTh = gradeUniforms.uThresh.value > 0 ? gradeUniforms.uThresh.value : (inside ? 1.25 : (isNight ? 0.68 : 1.24)), ldBl = gradeUniforms.uBloom.value > 0 ? gradeUniforms.uBloom.value : (inside ? 0.10 : (isNight ? 0.36 : 0.11));
-        renderer.toneMapping = canHF ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = effExp; renderer.setRenderTarget(rtScene); renderer.render(mainScene, mainCam);
-        brightMat.uniforms.uThresh.value = canHF ? ldTh : Math.min(ldTh, isNight ? 0.70 : 0.98); fsQuad.material = brightMat; renderer.setRenderTarget(ds[0]); renderer.render(fsScene, postCam); fsQuad.material = downMat;
-        for (let i = 1; i < 3; i++) { downMat.uniforms.tIn.value = ds[i - 1].texture; downMat.uniforms.uTexel.value.set(1 / ds[i - 1].width, 1 / ds[i - 1].height); renderer.setRenderTarget(ds[i]); renderer.render(fsScene, postCam); }
-        fsQuad.material = upMat; for (let i = 1; i >= 0; i--) { const lowRT = i === 1 ? ds[2] : us[i + 1]; upMat.uniforms.tLow.value = lowRT.texture; upMat.uniforms.tHigh.value = ds[i].texture; upMat.uniforms.uTexel.value.set(1 / lowRT.width, 1 / lowRT.height); upMat.uniforms.uGain.value = gains[i]; renderer.setRenderTarget(us[i]); renderer.render(fsScene, postCam); }
-        compMat.uniforms.uBloom.value = ldBl; compMat.uniforms.uExposure.value = effExp; fsQuad.material = compMat; renderer.setRenderTarget(null); renderer.render(fsScene, postCam);
-      }, resize(nw, nh) {
-        const ndpr = renderer.getPixelRatio(), npw = Math.max(2, Math.floor(nw * ndpr)), nph = Math.max(2, Math.floor(nh * ndpr)); rtScene.setSize(npw, nph);
-        for (let i = 0; i < 3; i++) ds[i].setSize(Math.max(1, npw >> (i + 1)), Math.max(1, nph >> (i + 1))); for (let i = 0; i < 2; i++) us[i].setSize(Math.max(1, npw >> (i + 1)), Math.max(1, nph >> (i + 1)));
-        brightMat.uniforms.uTexel.value.set(1 / npw, 1 / nph); compMat.uniforms.uTexel.value.set(1 / npw, 1 / nph);
-      } };
+      return {
+        canHF: false,
+        render(mainScene, mainCam, isNight, inside, exposure) {
+          renderer.setRenderTarget(null);
+          renderer.toneMapping = THREE.ACESFilmicToneMapping;
+          renderer.toneMappingExposure = gradeUniforms.uExposure.value > 0 ? gradeUniforms.uExposure.value : (exposure || getLookdevExposure(isNight, inside));
+          renderer.render(mainScene, mainCam);
+        },
+        resize() {}
+      };
     }
     SH = { atmoUniforms, gradeUniforms, MAPS, leafTex, northBoulderTex, southBoulderTex, skylineTex, lampPoolTex, realWaterMat, floodHeadMat, criticalTexPromises, skyRT, skyTex: fallbackSky, SKY_UNIFORM, updateSkyRT, seeded, createSkyDome, buildDaySkyAndEnv, buildNightSkyAndEnv, createNightStarDome, applyWorldBoxUV, softenFoliageNormals, injectWorldWeathering, upgradeCampusMaterial, getLookdevExposure, createPostPipeline };
     window.NBUWebShaders = SH; try { updateSkyRT(renderer, true); } catch (_) {} return SH;
@@ -6416,7 +6401,9 @@
         if (isSak) sakInst.setMatrixAt(si++, dum.matrix); else ginInst.setMatrixAt(gi++, dum.matrix);
       });
       fill(sakPts, true); fill(ginPts, false);
-      [trInst, sakInst, ginInst].forEach((m, k) => { m.castShadow = k === 0 || !window._nbuIsMobile; m.receiveShadow = true; m.instanceMatrix.needsUpdate = true; m.frustumCulled = false; m.matrixAutoUpdate = false; rootGrp.add(m); });
+      const fitPts = (pts, pXZ, pY) => { const b = new THREE.Box3(), v = new THREE.Vector3(); for (let i = 0; i < pts.length; i++) { const y = groundY(pts[i][0], pts[i][1], 0.12); b.expandByPoint(v.set(pts[i][0] - pXZ, y - 1, pts[i][1] - pXZ)); b.expandByPoint(v.set(pts[i][0] + pXZ, y + pY, pts[i][1] + pXZ)); } return [b, b.getBoundingSphere(new THREE.Sphere())]; };
+      const [gBB, gBS] = fitPts(allPts, 6, 12);
+      [trInst, sakInst, ginInst].forEach((m, k) => { m.castShadow = k === 0 || !window._nbuIsMobile; m.receiveShadow = true; m.instanceMatrix.needsUpdate = true; m.boundingBox = gBB.clone(); m.boundingSphere = gBS.clone(); m.frustumCulled = true; m.matrixAutoUpdate = false; rootGrp.add(m); });
       if (window.NBUCollision && window.NBUCollision.registerTreesBulk) window.NBUCollision.registerTreesBulk(allPts, 0.30, 6.5);
     }
 
@@ -6449,7 +6436,7 @@
         bb.expandByPoint(new THREE.Vector3(x - 6, y, z - 6)); bb.expandByPoint(new THREE.Vector3(x + 6, y + 12, z + 6));
       });
       const bs = bb.getBoundingSphere(new THREE.Sphere());
-      [bTr, bCr].forEach((m, k) => { m.castShadow = k === 0 || !window._nbuIsMobile; m.receiveShadow = true; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; m.boundingBox = bb.clone(); m.boundingSphere = bs.clone(); m.frustumCulled = false; m.matrixAutoUpdate = false; rootGrp.add(m); });
+      [bTr, bCr].forEach((m, k) => { m.castShadow = k === 0 || (di === 0 && !window._nbuIsMobile); m.receiveShadow = true; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; m.boundingBox = bb.clone(); m.boundingSphere = bs.clone(); m.frustumCulled = true; m.matrixAutoUpdate = false; rootGrp.add(m); });
     });
     if (allTreePts.length && window.NBUCollision?.registerTreesBulk) window.NBUCollision.registerTreesBulk(allTreePts, 0.42, 9.0);
 
@@ -6476,12 +6463,10 @@
       const wilMat = mkCrownMat(["#2e5a22", "#3e722c", "#508a38", "#659f44", "#366426"], 202614);
       const wTr = new THREE.InstancedMesh(wilTrunkGeo, trunkMat, willowPts.length), wCr = new THREE.InstancedMesh(wilCrownGeo, wilMat, willowPts.length);
       window.NBUSeasons?.register?.("willow", wilMat, wCr);
-      willowPts.forEach(([x, z], idx) => {
-        const y = groundY(x, z, 0.12) - 0.14, s = 0.96 + (idx % 3) * 0.12;
-        dum.position.set(x, y, z); dum.rotation.set(0.04, idx * 1.1, 0); dum.scale.setScalar(s); dum.updateMatrix();
-        wTr.setMatrixAt(idx, dum.matrix); wCr.setMatrixAt(idx, dum.matrix);
-      });
-      [wTr, wCr].forEach((m, k) => { m.castShadow = k === 0 || !window._nbuIsMobile; m.receiveShadow = true; m.instanceMatrix.needsUpdate = true; m.frustumCulled = false; m.matrixAutoUpdate = false; rootGrp.add(m); });
+      const wBB = new THREE.Box3(), wV = new THREE.Vector3();
+      willowPts.forEach(([x, z], idx) => { const y = groundY(x, z, 0.12) - 0.14, s = 0.96 + (idx % 3) * 0.12; dum.position.set(x, y, z); dum.rotation.set(0.04, idx * 1.1, 0); dum.scale.setScalar(s); dum.updateMatrix(); wTr.setMatrixAt(idx, dum.matrix); wCr.setMatrixAt(idx, dum.matrix); wBB.expandByPoint(wV.set(x - 6, y, z - 6)); wBB.expandByPoint(wV.set(x + 6, y + 11, z + 6)); });
+      const wBS = wBB.getBoundingSphere(new THREE.Sphere());
+      [wTr, wCr].forEach((m, k) => { m.castShadow = k === 0; m.receiveShadow = true; m.instanceMatrix.needsUpdate = true; m.boundingBox = wBB.clone(); m.boundingSphere = wBS.clone(); m.frustumCulled = true; m.matrixAutoUpdate = false; rootGrp.add(m); });
       if (window.NBUCollision && window.NBUCollision.registerTreesBulk) window.NBUCollision.registerTreesBulk(willowPts, 0.36, 7.0);
     }
     window.NBUEngineAux?.addHeroGrassTufts?.(rootGrp, groundY);
@@ -6489,11 +6474,13 @@
     if (reedPts.length) {
       const rInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.75, 1.45), mkLeaf(makeReedTex(), 0xffffff, 0.34), reedPts.length * 2);
       let ri = 0;
+      const rBB = new THREE.Box3(), rV = new THREE.Vector3();
       reedPts.forEach(([x, z], idx) => {
         const y = groundY(x, z, 0.08), s = 0.85 + (idx % 3) * 0.18;
+        rBB.expandByPoint(rV.set(x - 2, y, z - 2)); rBB.expandByPoint(rV.set(x + 2, y + 2, z + 2));
         for (let k = 0; k < 2; k++) { dum.position.set(x, y + 0.62 * s, z); dum.rotation.set(0, k * 1.57 + idx * 0.7, 0); dum.scale.setScalar(s); dum.updateMatrix(); rInst.setMatrixAt(ri++, dum.matrix); }
       });
-      rInst.instanceMatrix.needsUpdate = true; rInst.frustumCulled = false; rInst.matrixAutoUpdate = false; rootGrp.add(rInst);
+      rInst.instanceMatrix.needsUpdate = true; rInst.boundingBox = rBB; rInst.boundingSphere = rBB.getBoundingSphere(new THREE.Sphere()); rInst.frustumCulled = true; rInst.matrixAutoUpdate = false; rootGrp.add(rInst);
     }
 
     // 校园四季花丛与自然立体灌木
@@ -6510,8 +6497,11 @@
       for (let k = 0; k < 2; k++) { const ang = k * 2.1 + idx * 0.4, r = k ? 0.55 : 0.0, sc = 0.88 + ((idx + k) % 3) * 0.14; dum.position.set(x + Math.cos(ang) * r, y, z + Math.sin(ang) * r); dum.rotation.set(0, ang, 0); dum.scale.setScalar(sc); dum.updateMatrix(); shInst.setMatrixAt(sbi++, dum.matrix); }
       for (let k = 0; k < 6; k++) { const ang = k * 1.047 + idx * 0.5, r = 0.48 + (k % 3) * 0.42, sc = 0.85 + ((idx + k) % 3) * 0.16; dum.position.set(x + Math.cos(ang) * r, y + 0.34 * sc, z + Math.sin(ang) * r); dum.rotation.set(0, ang + 0.6, 0); dum.scale.set(sc, sc * 0.75, sc); dum.updateMatrix(); flwInst.setMatrixAt(fi, dum.matrix); flwInst.setColorAt(fi, palette[(idx + k) % palette.length]); fi++; }
     });
+    const fBB = new THREE.Box3(), fV = new THREE.Vector3();
+    bedAnchors.forEach(([x, z]) => { fBB.expandByPoint(fV.set(x - 2, 0, z - 2)); fBB.expandByPoint(fV.set(x + 2, 2.5, z + 2)); });
+    const fBS = fBB.getBoundingSphere(new THREE.Sphere());
     shInst.castShadow = false; shInst.receiveShadow = true; flwInst.receiveShadow = true;
-    [shInst, flwInst].forEach((m) => { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; m.frustumCulled = false; m.matrixAutoUpdate = false; rootGrp.add(m); });
+    [shInst, flwInst].forEach((m) => { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; m.boundingBox = fBB.clone(); m.boundingSphere = fBS.clone(); m.frustumCulled = true; m.matrixAutoUpdate = false; rootGrp.add(m); });
   }
 
   function rigStudentModel(stu) {
@@ -6634,29 +6624,19 @@
     addMottoStele(16.0, 42.0, -0.35);
     addSeasonalGroves(); addDeliveryBotsAndScooters(); addEgrets(); addTrackRunners();
 
-    const rCnt = 1600, rPos = new Float32Array(rCnt * 6);
-    for (let i = 0; i < rCnt; i++) { const rx = (Math.random() - 0.5) * 78, ry = Math.random() * 40, rz = (Math.random() - 0.5) * 78; rPos[i * 6] = rx; rPos[i * 6 + 1] = ry; rPos[i * 6 + 2] = rz; rPos[i * 6 + 3] = rx - 0.16; rPos[i * 6 + 4] = ry - 0.92; rPos[i * 6 + 5] = rz; }
-    const rGeo = new THREE.BufferGeometry(); rGeo.setAttribute("position", new THREE.BufferAttribute(rPos, 3));
-    rainSys = new THREE.LineSegments(rGeo, new THREE.LineBasicMaterial({ color: 0xb8cde0, transparent: true, opacity: 0.30, depthWrite: false }));
+    const rCnt = 1600, rPos = new Float32Array(rCnt * 6), rDrop = new Float32Array(rCnt * 2);
+    for (let i = 0; i < rCnt; i++) { const rx = (Math.random() - 0.5) * 78, ry = Math.random() * 44, rz = (Math.random() - 0.5) * 78; rPos[i * 6] = rPos[i * 6 + 3] = rx; rPos[i * 6 + 1] = rPos[i * 6 + 4] = ry; rPos[i * 6 + 2] = rPos[i * 6 + 5] = rz; rDrop[i * 2] = 0; rDrop[i * 2 + 1] = 1; }
+    const rGeo = new THREE.BufferGeometry(); rGeo.setAttribute("position", new THREE.BufferAttribute(rPos, 3)); rGeo.setAttribute("aTail", new THREE.BufferAttribute(rDrop, 1));
+    rainSys = new THREE.LineSegments(rGeo, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { uTime: { value: 0 }, uCol: { value: new THREE.Color(0xb8cde0) } }, vertexShader: "attribute float aTail; uniform float uTime; void main(){ vec3 p = position; p.y = mod(p.y - uTime * 38.0, 44.0); p.x -= aTail * 0.16; p.y -= aTail * 0.92; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }", fragmentShader: "uniform vec3 uCol; void main(){ gl_FragColor = vec4(uCol, 0.30); }" }));
     rainSys.visible = false; rainSys.frustumCulled = false; rootGrp.add(rainSys);
   }
-
-  function setRain(active) {
-    rainActive = !!active;
-    if (rainSys) rainSys.visible = rainActive;
-    for (let i = 0; i < runners.length; i++) if (runners[i].umb) runners[i].umb.visible = rainActive;
-  }
-
-  function update(t, dt, isNight, inside, camPos) {
+  function setRain(active) { rainActive = !!active; if (rainSys) rainSys.visible = rainActive; for (let i = 0; i < runners.length; i++) if (runners[i].umb) runners[i].umb.visible = rainActive; }
+  function update(t, rawDt, isNight, inside, camPos) {
     if (!initialized || !rootGrp) return;
+    const dt = Number.isFinite(rawDt) ? Math.min(0.05, Math.max(0, rawDt)) : 0.016;
     rootGrp.visible = !inside;
     if (inside) { const col = window.NBUCollision; if (col) { if (col.upsertDynamicCyl) for (let i = 0; i < runners.length; i++) if (runners[i]._colOn) { runners[i]._colOn = false; col.upsertDynamicCyl("track_runner_" + i, 0, 0, 0.1, -5, -4, col.LAYER.ACTOR, true); } if (col.upsertDynamicOBB) { for (let i = 0; i < bots.length; i++) if (bots[i]._colOn) { bots[i]._colOn = false; col.upsertDynamicOBB("cainiao_bot_" + i, 0, 0, 1, 1, 0, -5, -4, col.LAYER.VEHICLE, true); } for (let i = 0; i < scooters.length; i++) if (scooters[i]._colOn) { scooters[i]._colOn = false; col.upsertDynamicOBB("escooter_" + i, 0, 0, 1, 1, 0, -5, -4, col.LAYER.VEHICLE, true); } } } return; }
-    if (rainSys && rainActive && camPos) {
-      rainSys.visible = true; rainSys.position.set(camPos.x, Math.max(0, camPos.y - 16), camPos.z);
-      const arr = rainSys.geometry.attributes.position.array, drop = dt * 38;
-      for (let i = 0; i < arr.length; i += 6) { arr[i + 1] -= drop; arr[i + 4] -= drop; if (arr[i + 1] < 0) { arr[i + 1] += 44; arr[i + 4] += 44; } }
-      rainSys.geometry.attributes.position.needsUpdate = true;
-    } else if (rainSys) rainSys.visible = false;
+    if (rainSys && rainActive && camPos) { rainSys.visible = true; rainSys.position.set(camPos.x, Math.max(0, camPos.y - 16), camPos.z); rainSys.material.uniforms.uTime.value = t; } else if (rainSys) rainSys.visible = false;
 
     const rScale = rainActive ? 0.62 : 1.0, yOff = rainActive ? -5.0 : 0.0, flapMul = rainActive ? 1.45 : 1.0, cx0 = camPos ? camPos.x : 0, cz0 = camPos ? camPos.z : 82;
     for (let i = 0; i < egrets.length; i++) {
@@ -6864,9 +6844,28 @@
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(ptsPos, 3));
-    ptsMat = new THREE.PointsMaterial({
-      map: tex, color: 0xffb7cc, size: 0.34, transparent: true, opacity: 0.9,
-      depthWrite: false, sizeAttenuation: true
+    geo.setAttribute("aSeed", new THREE.BufferAttribute(ptsSeed, 3));
+    // GPU Vertex-Shader seasonal petals/leaves/snow (zero CPU loop, zero buffer upload -> >100x speedup)
+    ptsMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      uniforms: {
+        uMap: { value: tex }, uColor: { value: new THREE.Color(0xffb7cc) }, uTime: { value: 0 },
+        uFall: { value: 1.55 }, uSway: { value: 1.35 }, uSize: { value: 0.34 }, uOp: { value: 0.92 },
+        uScale: { value: Math.min(2, window.devicePixelRatio || 1) * 240.0 }
+      },
+      vertexShader: `attribute vec3 aSeed; uniform float uTime, uFall, uSway, uSize, uScale;
+        void main(){
+          vec3 p = position;
+          float ph = aSeed.x, spd = aSeed.y, drift = aSeed.z;
+          p.x = mod(p.x + sin(uTime * 1.4 + ph) * uSway * 1.2 + drift * uTime * 0.35 + 34.0, 68.0) - 34.0;
+          p.y = mod(p.y - uTime * uFall * spd, 24.0) + 0.3;
+          p.z = mod(p.z + cos(uTime * 1.1 + ph) * uSway + 34.0, 68.0) - 34.0;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = clamp((uSize * uScale) / max(1.0, -mv.z), 2.0, 34.0);
+        }`,
+      fragmentShader: `uniform sampler2D uMap; uniform vec3 uColor; uniform float uOp;
+        void main(){ vec4 t = texture2D(uMap, gl_PointCoord); if (t.a < 0.04) discard; gl_FragColor = vec4(uColor * t.rgb, t.a * uOp); }`
     });
     ptsMesh = new THREE.Points(geo, ptsMat);
     ptsMesh.name = "NBU_Season_Particles";
@@ -6882,9 +6881,12 @@
     baseLeafMats.forEach(({ kind, mat, orig }) => applyMatTint(kind, mat, s, orig));
     ensureParticles();
     if (ptsMat && ptsMesh) {
-      ptsMat.color.setHex(s.particle.color);
-      ptsMat.size = s.particle.size;
-      ptsMat.opacity = s.particle.op;
+      const u = ptsMat.uniforms;
+      u.uColor.value.setHex(s.particle.color);
+      u.uSize.value = s.particle.size;
+      u.uFall.value = s.particle.fall;
+      u.uSway.value = s.particle.sway;
+      u.uOp.value = s.particle.op;
       ptsMesh.geometry.setDrawRange(0, window._nbuIsMobile ? Math.round(s.particle.count * 0.45) : s.particle.count);
     }
     const lbl = document.getElementById("season-lbl");
@@ -6893,28 +6895,16 @@
     if (notify) window.NBUGTAPhoneMap?.showZoneBanner?.(s.title);
   }
 
-  function tick(dt) {
-    if (!ptsMesh || !ptsPos) return;
+  function tick(rawDt) {
+    if (!ptsMesh || !ptsMat) return;
     const inside = !!(window.isInsideBuilding && window.isInsideBuilding()), cam = window._nbuCamera;
     const hideParticles = inside || (cam && cam.position.y > 48);
     ptsMesh.visible = !hideParticles;
     if (hideParticles) return;
-    const cx = cam ? cam.position.x : 0, cz = cam ? cam.position.z : 82;
-    ptsMesh.position.set(cx, 0, cz);
-    const s = SEASONS[curIdx].particle, n = window._nbuIsMobile ? Math.round(s.count * 0.45) : s.count;
-    clockT += Math.min(0.05, dt || 0.016);
-    for (let i = 0; i < n; i++) {
-      const o = i * 3, ph = ptsSeed[o], spd = ptsSeed[o + 1], drift = ptsSeed[o + 2];
-      ptsPos[o] += (Math.sin(clockT * 1.4 + ph) * s.sway + drift * 0.35) * dt;
-      ptsPos[o + 1] -= s.fall * spd * dt;
-      ptsPos[o + 2] += Math.cos(clockT * 1.1 + ph) * s.sway * 0.8 * dt;
-      if (ptsPos[o + 1] < 0.2) {
-        ptsPos[o] = (Math.random() - 0.5) * 64;
-        ptsPos[o + 1] = 18 + Math.random() * 8;
-        ptsPos[o + 2] = (Math.random() - 0.5) * 64;
-      }
-    }
-    ptsMesh.geometry.attributes.position.needsUpdate = true;
+    const dt = Number.isFinite(rawDt) ? Math.min(0.05, Math.max(0, rawDt)) : 0.016;
+    clockT += dt;
+    ptsMat.uniforms.uTime.value = clockT;
+    if (cam) ptsMesh.position.set(cam.position.x, 0, cam.position.z);
   }
 
   function cycleSeason() { applySeason(curIdx + 1, true); }
@@ -6926,6 +6916,507 @@
       applySeason(curIdx, false);
     }, 520);
   }, { once: true });
+})();
+;
+/* === nbu_metro_train.js === */
+/**
+ * 宁波大学 3D 校园 · 地铁 2 号线高架弯道可乘坐 6 节列车 + 367/541 路宁波公交 + 真实 OSM 路牌 + 全校 LED 路灯
+ */
+(function () {
+  let rootGrp = null, initialized = false, isNight = false, splineBound = false, animT = 0;
+  let spline = null, lastCam = null, riding = false, rideTrainIdx = 0, rideSideView = false, rideCamInit = false;
+  let rideHudEl = null, rideSpdEl = null, promptEl = null, lastRideTxt = "", lastPromptVis = false, stationPos = { x: -521, z: -848.0 };
+  const trains = [], buses = [], commuters = [], glowMats = [], lampPools = [];
+  const CAR_LEN = 19.2, CAR_GAP = 0.75, CAR_PITCH = CAR_LEN + CAR_GAP, TRACK_Y = 11.78, PLATFORM_Y = 11.38;
+  const _camTgt = new THREE.Vector3(), _lookTgt = new THREE.Vector3(), _ridePos = new THREE.Vector3(), _rideLook = new THREE.Vector3();
+  const _pA = { x: 0, z: 0 }, _pB = { x: 0, z: 0 }, _pC = { x: 0, z: 0 }, _trPose = {}, _rPose = {}, _rLookPose = new THREE.Vector3();
+  const srgb = (h) => new THREE.Color(h).convertSRGBToLinear();
+  const groundY = (x, z, fb = 0.12) => (typeof window._nbuGroundY === "function" ? window._nbuGroundY(x, z, fb) : fb);
+
+  function buildSpline(rawPts) {
+    const src = (Array.isArray(rawPts) && rawPts.length >= 2) ? rawPts : [[-1520, -848.0], [-521, -848.0], [0, -848.0], [960, -848.0]];
+    const pts = src.map((p) => [p[0], p[1]]), cum = [0];
+    let total = 0;
+    for (let i = 1; i < pts.length; i++) { total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); cum.push(total); }
+    let bestS = total * 0.35, bestD = 1e9;
+    for (let s = 0; s <= total; s += 2) { const q = sampleRaw({ pts, cum, total }, s, _pA), d = Math.abs(q.x + 521); if (d < bestD) { bestD = d; bestS = s; } }
+    const stP = sampleRaw({ pts, cum, total }, bestS, _pA); stationPos = { x: stP.x, z: stP.z };
+    return { pts, cum, total, stationS: bestS };
+  }
+  function sampleRaw(sp, s, out) {
+    const cs = Math.max(0, Math.min(sp.total, s)), cum = sp.cum, pts = sp.pts;
+    let lo = 0, hi = cum.length - 2;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (cum[mid] <= cs) lo = mid; else hi = mid - 1; }
+    const t = (cs - cum[lo]) / Math.max(1e-5, cum[lo + 1] - cum[lo]);
+    out.x = pts[lo][0] + (pts[lo + 1][0] - pts[lo][0]) * t; out.z = pts[lo][1] + (pts[lo + 1][1] - pts[lo][1]) * t;
+    return out;
+  }
+  function sampleSplinePose(sp, s, latOff, dir, out) {
+    sampleRaw(sp, s, _pC); sampleRaw(sp, s - 8, _pA); sampleRaw(sp, s + 8, _pB);
+    let tx = _pB.x - _pA.x, tz = _pB.z - _pA.z; const len = Math.hypot(tx, tz) || 1;
+    tx /= len; tz /= len; const nx = -tz, nz = tx;
+    out.x = _pC.x + nx * latOff; out.z = _pC.z + nz * latOff;
+    out.tx = tx * dir; out.tz = tz * dir; out.nx = nx; out.nz = nz; out.ry = -Math.atan2(out.tz, out.tx);
+    return out;
+  }
+  function makeCanvasTex(w, h, fn) {
+    const c = document.createElement("canvas"); c.width = w; c.height = h; fn(c.getContext("2d"), w, h);
+    const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = 8; return t;
+  }
+  function makeRoadSignTex(cn, en) {
+    return makeCanvasTex(512, 192, (ctx) => {
+      ctx.fillStyle = "#0f3d7a"; ctx.fillRect(0, 0, 512, 132); ctx.fillStyle = "#f8fafc"; ctx.fillRect(0, 132, 512, 60);
+      ctx.strokeStyle = "#e2e8f0"; ctx.lineWidth = 6; ctx.strokeRect(4, 4, 504, 184); ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillStyle = "#ffffff"; ctx.font = "900 58px 'Microsoft YaHei', sans-serif"; ctx.fillText(cn, 256, 68);
+      ctx.fillStyle = "#0f3d7a"; ctx.font = "700 28px 'Segoe UI', sans-serif"; ctx.fillText(en, 256, 162);
+    });
+  }
+
+  function buildMetroTrain(dir) {
+    const grp = new THREE.Group();
+    const mBody = new THREE.MeshStandardMaterial({ color: srgb(0xf1f5f9), roughness: 0.28, metalness: 0.32 });
+    const mRed = new THREE.MeshStandardMaterial({ color: srgb(0xb00e30), roughness: 0.34, metalness: 0.22 });
+    const mRoof = new THREE.MeshStandardMaterial({ color: srgb(0x64748b), roughness: 0.50, metalness: 0.42 });
+    const mDark = new THREE.MeshStandardMaterial({ color: srgb(0x141b26), roughness: 0.24, metalness: 0.52 });
+    const mWin = new THREE.MeshStandardMaterial({ color: srgb(0x1a2b3d), emissive: srgb(0x364c62), emissiveIntensity: 0.18, roughness: 0.12, metalness: 0.25 });
+    const mHead = new THREE.MeshStandardMaterial({ color: srgb(0xfffbeb), emissive: srgb(0xfff4c2), emissiveIntensity: 2.0, roughness: 0.1 });
+    const mTail = new THREE.MeshStandardMaterial({ color: srgb(0xff3333), emissive: srgb(0xff1e1e), emissiveIntensity: 1.6, roughness: 0.1 });
+    const ledTex = makeCanvasTex(256, 64, (c) => {
+      c.fillStyle = "#0b111c"; c.fillRect(0, 0, 256, 64); c.fillStyle = "#c8102e"; c.fillRect(4, 4, 46, 56);
+      c.fillStyle = "#fff"; c.font = "900 34px sans-serif"; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText("2", 27, 33);
+      c.fillStyle = "#fbbf24"; c.font = "bold 24px 'Microsoft YaHei',sans-serif"; c.fillText(dir > 0 ? "往 清水浦" : "往 栎社机场", 152, 33);
+    });
+    const mLed = new THREE.MeshStandardMaterial({ map: ledTex, emissiveMap: ledTex, emissive: new THREE.Color(0xffffff), emissiveIntensity: 0.9, roughness: 0.2 });
+    glowMats.push(mWin, mLed);
+    const gBody = new THREE.BoxGeometry(CAR_LEN, 3.10, 2.86), gRed = new THREE.BoxGeometry(CAR_LEN + 0.04, 0.44, 2.90);
+    const gTop = new THREE.BoxGeometry(CAR_LEN - 0.2, 0.14, 2.88), gRoof = new THREE.BoxGeometry(CAR_LEN - 0.8, 0.30, 2.42);
+    const gWin = new THREE.BoxGeometry(CAR_LEN - 1.8, 1.06, 2.91), gBog = new THREE.BoxGeometry(2.6, 0.56, 2.28), gDoor = new THREE.BoxGeometry(1.38, 2.05, 2.89), gBel = new THREE.BoxGeometry(CAR_GAP + 0.24, 2.60, 2.34);
+    const gAC = new THREE.BoxGeometry(3.65, 0.32, 1.94), gVent = new THREE.BoxGeometry(2.72, 0.05, 1.46);
+    const gPost = new THREE.BoxGeometry(0.13, 1.1, 2.93), cars = [], couplers = [];
+    for (let i = 0; i < 6; i++) {
+      const car = new THREE.Group();
+      const body = new THREE.Mesh(gBody, mBody); body.position.y = 2.12; body.castShadow = true; body.receiveShadow = true; car.add(body);
+      const stripe = new THREE.Mesh(gRed, mRed); stripe.position.y = 1.48; car.add(stripe);
+      const topR = new THREE.Mesh(gTop, mRed); topR.position.y = 3.56; car.add(topR);
+      const roof = new THREE.Mesh(gRoof, mRoof); roof.position.y = 3.80; car.add(roof);
+      const win = new THREE.Mesh(gWin, mWin); win.position.y = 2.44; car.add(win);
+      for (const x of [-5.6, 5.6]) {
+        const ac = new THREE.Mesh(gAC, mBody), vent = new THREE.Mesh(gVent, mDark);
+        ac.position.set(x, 4.09, 0); vent.position.set(x, 4.27, 0); car.add(ac, vent);
+      }
+      for (const x of [-6.1, -4.7, -0.7, 0.7, 4.7, 6.1]) { const post = new THREE.Mesh(gPost, mDark); post.position.set(x, 2.44, 0); car.add(post); }
+      [-5.4, 0, 5.4].forEach((dx) => { const d = new THREE.Mesh(gDoor, mRoof); d.position.set(dx, 1.72, 0); car.add(d); });
+      [-5.8, 5.8].forEach((bx) => { const b = new THREE.Mesh(gBog, mDark); b.position.set(bx, 0.34, 0); car.add(b); });
+      if (i === 1 || i === 4) { const pan = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.48, 1.35), mDark); pan.position.set(0, 4.18, 0); car.add(pan); }
+      if (i === 0 || i === 5) {
+        const end = i === 0 ? 1 : -1, nx = end * (CAR_LEN * 0.5);
+        const nose = new THREE.Mesh(new THREE.BoxGeometry(1.85, 2.68, 2.74), mBody); nose.position.set(nx + end * 0.72, 1.94, 0); nose.rotation.z = end * 0.22; car.add(nose);
+        const noseR = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.42, 2.78), mRed); noseR.position.set(nx + end * 0.76, 1.44, 0); noseR.rotation.z = end * 0.16; car.add(noseR);
+        const wind = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.46, 2.36), mDark); wind.position.set(nx + end * 1.62, 2.46, 0); wind.rotation.z = end * 0.22; car.add(wind);
+        const dest = new THREE.Mesh(new THREE.PlaneGeometry(1.65, 0.38), mLed); dest.position.set(nx + end * 1.61, 3.16, 0); dest.rotation.y = end > 0 ? Math.PI * 0.5 : -Math.PI * 0.5; car.add(dest);
+        const lMat = i === 0 ? mHead : mTail;
+        [-0.86, 0.86].forEach((lz) => { const lm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 0.42), lMat); lm.position.set(nx + end * 1.87, 1.18, lz); car.add(lm); });
+      }
+      grp.add(car); cars.push(car);
+      if (i < 5) { const bel = new THREE.Mesh(gBel, mDark); bel.position.y = 2.08; grp.add(bel); couplers.push(bel); }
+    }
+    return { group: grp, cars, couplers, dir };
+  }
+
+  function buildCityBus(routeNum, subtitle, bodyHex, accentHex) {
+    const g = new THREE.Group();
+    const mBody = new THREE.MeshStandardMaterial({ color: srgb(bodyHex), roughness: 0.32, metalness: 0.22 });
+    const mAcc = new THREE.MeshStandardMaterial({ color: srgb(accentHex), roughness: 0.36, metalness: 0.20 });
+    const mDark = new THREE.MeshStandardMaterial({ color: srgb(0x18202c), roughness: 0.35, metalness: 0.45 });
+    const mWin = new THREE.MeshStandardMaterial({ color: srgb(0x1e2e40), emissive: srgb(0xffe1a8), emissiveIntensity: 0.30, roughness: 0.15 });
+    const mHead = new THREE.MeshStandardMaterial({ color: srgb(0xfffbeb), emissive: srgb(0xfff3c4), emissiveIntensity: 1.5 });
+    const mTail = new THREE.MeshStandardMaterial({ color: srgb(0xff3333), emissive: srgb(0xff2222), emissiveIntensity: 1.3 });
+    const sTex = makeCanvasTex(256, 64, (c) => { c.fillStyle = "#0b111c"; c.fillRect(0, 0, 256, 64); c.fillStyle = "#f59e0b"; c.font = "900 32px 'Microsoft YaHei',sans-serif"; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText(`${routeNum} ${subtitle}`, 128, 34); });
+    const mLed = new THREE.MeshStandardMaterial({ map: sTex, emissiveMap: sTex, emissive: new THREE.Color(0xffffff), emissiveIntensity: 0.9 });
+    glowMats.push(mWin, mLed);
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(10.8, 2.75, 2.52), mBody); hull.position.y = 1.72; hull.castShadow = true; hull.receiveShadow = true; g.add(hull);
+    const band = new THREE.Mesh(new THREE.BoxGeometry(10.84, 0.72, 2.55), mAcc); band.position.y = 0.88; g.add(band);
+    const wins = new THREE.Mesh(new THREE.BoxGeometry(9.6, 1.12, 2.56), mWin); wins.position.y = 2.15; g.add(wins);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.24, 1.85), mBody); roof.position.y = 3.20; g.add(roof);
+    const fWin = new THREE.Mesh(new THREE.BoxGeometry(0.10, 1.48, 2.26), mWin); fWin.position.set(5.42, 2.02, 0); g.add(fWin);
+    const fLed = new THREE.Mesh(new THREE.PlaneGeometry(1.65, 0.34), mLed); fLed.position.set(5.46, 2.86, 0); fLed.rotation.y = Math.PI * 0.5; g.add(fLed);
+    [-3.4, 3.4].forEach((wx) => [-1.22, 1.22].forEach((wz) => { const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 0.28, 12), mDark); wh.rotation.x = Math.PI * 0.5; wh.position.set(wx, 0.48, wz); g.add(wh); }));
+    [-0.86, 0.86].forEach((lz) => { const hl = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.22, 0.32), mHead); hl.position.set(5.42, 0.88, lz); g.add(hl); const tl = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.24, 0.28), mTail); tl.position.set(-5.42, 1.05, lz); g.add(tl); });
+    return g;
+  }
+
+  let commuterSeq = 0;
+  function addWaitingCommuter(parent, x, y, z, ry, shirtHex, ph, isStation, stIdx) {
+    const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = ry; parent.add(g);
+    const kit = window._nbuAssetKit, idx = isStation ? stIdx : commuterSeq++, h = 1.64 + (idx % 4) * 0.03;
+    if (kit && kit.DISK_SHADOW && kit.MAT_LIFE_SHADOW) {
+      const sh = new THREE.Mesh(kit.DISK_SHADOW, kit.MAT_LIFE_SHADOW); sh.scale.setScalar(0.42); sh.rotation.x = -Math.PI * 0.5; sh.position.y = 0.018; g.add(sh);
+    }
+    if (kit && kit.loadGLB) {
+      kit.loadGLB("assets/external_3d/packed/student_real.glb").then((stu) => {
+        if (!stu || !g.parent) return;
+        stu.scale.setScalar(h / 1.72); stu.rotation.y = Math.PI;
+        if (kit.applyStudentOutfit) kit.applyStudentOutfit(stu, idx);
+        g.add(stu);
+      });
+    }
+    const col = window.NBUCollision;
+    if (col) {
+      if (isStation && col.upsertDynamicCyl) col.upsertDynamicCyl("metro_st_comm_" + stIdx, x, z, 0.38, y, y + 1.75, col.LAYER.ACTOR, false);
+      else if (col.registerCylinder) col.registerCylinder("metro_comm_" + idx, x, z, 0.38, y, y + 1.75, col.LAYER.ACTOR);
+    }
+    commuters.push({ g, x, z, baseY: y, baseRy: ry, ph, isStation: !!isStation });
+  }
+
+  function addStationCommuters(parent) {
+    const old = parent.getObjectByName("Metro_Station_Commuters"); if (old) parent.remove(old);
+    for (let i = commuters.length - 1; i >= 0; i--) if (commuters[i].isStation) commuters.splice(i, 1);
+    const grp = new THREE.Group(); grp.name = "Metro_Station_Commuters";
+    const cols = [0x2563eb, 0xdc2626, 0x0f766e, 0xd97706, 0x7c3aed, 0x334155, 0xe11d48, 0x0284c7], pose = {};
+    // North covered platform lat=-7.6 (Z=-855.6, face south ry=0) & South covered platform lat=+7.6 (Z=-840.4, face north ry=PI)
+    for (let i = 0; i < 8; i++) {
+      const north = i < 4, lat = north ? -7.6 : 7.6;
+      sampleSplinePose(spline, spline.stationS + ((i % 4) - 1.5) * 9.0, lat, 1, pose);
+      addWaitingCommuter(grp, pose.x, PLATFORM_Y, pose.z, north ? 0 : Math.PI, cols[i], i * 1.3, true, i);
+    }
+    sampleSplinePose(spline, spline.stationS, 0, 1, pose);
+    const stTex = makeRoadSignTex("2号线 · 宁波大学站", "METRO LINE 2 · NINGBO UNIVERSITY");
+    const stMat = new THREE.MeshStandardMaterial({ map: stTex, emissiveMap: stTex, emissive: new THREE.Color(0xffffff), emissiveIntensity: 0.45, roughness: 0.3 }); glowMats.push(stMat);
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(6.8, 1.35, 0.22), stMat); sign.position.set(pose.x, TRACK_Y + 5.6, pose.z); sign.rotation.y = pose.ry; grp.add(sign);
+    parent.add(grp);
+  }
+
+  function addCampusRoadSignsAndBusStops(parent, infra) {
+    const poleMat = new THREE.MeshStandardMaterial({ color: srgb(0x475569), roughness: 0.40, metalness: 0.72 });
+    ((infra && infra.road_signs) || []).forEach((s) => {
+      const y = groundY(s.x, s.z, 0.14), g = new THREE.Group();
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 3.2, 8), poleMat); pole.position.y = 1.6; pole.castShadow = true; g.add(pole);
+      const fm = new THREE.MeshStandardMaterial({ map: makeRoadSignTex(s.name, s.en), roughness: 0.34, metalness: 0.14 }); glowMats.push(fm);
+      const board = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.56, 0.05), poleMat); board.position.set(0.45, 2.82, 0); g.add(board);
+      const f1 = new THREE.Mesh(new THREE.PlaneGeometry(1.50, 0.52), fm); f1.position.set(0.45, 2.82, 0.03); g.add(f1);
+      const f2 = new THREE.Mesh(new THREE.PlaneGeometry(1.50, 0.52), fm); f2.position.set(0.45, 2.82, -0.03); f2.rotation.y = Math.PI; g.add(f2);
+      g.position.set(s.x, y, s.z); g.rotation.y = s.ry || 0; g.updateMatrixWorld(true); g.traverse((o) => { o.matrixAutoUpdate = false; }); parent.add(g);
+    });
+    const shelterMat = new THREE.MeshStandardMaterial({ color: srgb(0x1e293b), roughness: 0.38, metalness: 0.68 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: srgb(0x64748b), roughness: 0.15, metalness: 0.2, transparent: true, opacity: 0.45 });
+    const cols = [0x3b82f6, 0xf97316, 0x10b981, 0xec4899, 0x6366f1];
+    [[-340, -826, 0], [-145, -826, 0]].forEach(([bx, bz, bry], idx) => {
+      const y = groundY(bx, bz, 0.18), g = new THREE.Group();
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.14, 2.0), shelterMat); roof.position.set(0, 2.62, 0); roof.castShadow = true; g.add(roof);
+      [-2.8, 0, 2.8].forEach((px) => { const p = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.6, 0.12), shelterMat); p.position.set(px, 1.3, -0.78); p.castShadow = true; g.add(p); });
+      const back = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.9, 0.06), glassMat); back.position.set(0, 1.45, -0.78); g.add(back);
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.10, 0.45), shelterMat); bench.position.set(0, 0.48, -0.35); g.add(bench);
+      const bMat = new THREE.MeshStandardMaterial({ map: makeRoadSignTex("宁波大学公交站", "BUS STOP · 367 / 390 / 541"), roughness: 0.3 }); glowMats.push(bMat);
+      const panel = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 0.78), bMat); panel.position.set(0, 1.65, -0.73); g.add(panel);
+      g.position.set(bx, y, bz); g.rotation.y = bry; g.updateMatrixWorld(true); g.traverse((o) => { o.matrixAutoUpdate = false; }); parent.add(g);
+      if (window.NBUCollision && window.NBUCollision.registerOBB) window.NBUCollision.registerOBB("bus_stop_" + idx, bx, bz - 0.55, 3.2, 0.55, bry, y, y + 2.8, window.NBUCollision.LAYER.PROP);
+      for (let k = 0; k < 4; k++) addWaitingCommuter(parent, bx - 1.9 + k * 1.25, y, bz + 0.45, 0, cols[(idx * 3 + k) % cols.length], idx * 4 + k);
+    });
+  }
+
+  function addModernCampusLamps(parent, infra) {
+    const reg = window.NBUCampusRegistry;
+    const isClear = (x, z) => !(reg && reg.isTreeBlocked && reg.isTreeBlocked(x, z)) && !(x >= -18 && x <= 98 && z >= -782 && z <= -600) && !(x >= -18 && x <= 18 && z >= -44 && z <= -22);
+    const valid = [], tooClose = (x, z, d2) => valid.some((v) => (v[0] - x) * (v[0] - x) + (v[1] - z) * (v[1] - z) < d2);
+    const segs = (infra && Array.isArray(infra.road_segs)) ? infra.road_segs : [];
+    [[-540, 260, -812, -565, 28], [80, 370, -565, 90, 28], [-1040, -540, -812, -230, 36], [340, 680, -450, 155, 28]].forEach(([x0, x1, z0, z1, cap]) => {
+      let cnt = 0;
+      for (let i = 0; i < segs.length && cnt < cap; i++) {
+        const s = segs[i], dx = s[2] - s[0], dz = s[3] - s[1], L = Math.hypot(dx, dz); if (L < 16) continue;
+        const ux = dx / L, uz = dz / L, nx = -uz, nz = ux, off = (s[4] || 3.6) + 1.85;
+        for (let t = 12; t < L - 10 && cnt < cap; t += 44) {
+          const side = (Math.floor(t / 44) % 2 === 0) ? 1 : -1, lx = s[0] + ux * t + nx * off * side, lz = s[1] + uz * t + nz * off * side;
+          if (lx < x0 || lx > x1 || lz < z0 || lz > z1 || !isClear(lx, lz) || tooClose(lx, lz, 1024)) continue;
+          valid.push([lx, lz, Math.atan2(nz * side, -nx * side)]); cnt++;
+        }
+      }
+    });
+    const fb = [];
+    for (let x = -960; x <= -540; x += 48) fb.push([x, -242, 0], [x, -518, Math.PI]);
+    for (let z = -790; z <= -450; z += 48) fb.push([-942, z, Math.PI * 0.5], [-854, z, -Math.PI * 0.5]);
+    for (let z = -540; z <= -160; z += 52) fb.push([184, z, Math.PI * 0.5], [278, z, -Math.PI * 0.5]);
+    for (let x = -460; x <= 240; x += 58) fb.push([x, -582, 0]);
+    fb.forEach(([x, z, ry]) => { if (isClear(x, z) && !tooClose(x, z, 900)) valid.push([x, z, ry]); });
+    if (!valid.length) return;
+    const mPole = new THREE.MeshStandardMaterial({ color: srgb(0x334155), roughness: 0.42, metalness: 0.72 });
+    const mBulb = new THREE.MeshStandardMaterial({ color: srgb(0xfff4d6), emissive: srgb(0xffcf70), emissiveIntensity: 0.0, roughness: 0.2 }); glowMats.push(mBulb);
+    const iPole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.06, 0.11, 6.2, 6), mPole, valid.length);
+    const iArm = new THREE.InstancedMesh(new THREE.BoxGeometry(1.35, 0.09, 0.10), mPole, valid.length);
+    const iHead = new THREE.InstancedMesh(new THREE.BoxGeometry(0.55, 0.10, 0.26), mBulb, valid.length);
+    const dum = new THREE.Object3D();
+    valid.forEach(([x, z, ry], idx) => {
+      const y = groundY(x, z, 0.10);
+      dum.position.set(x, y + 3.1, z); dum.rotation.set(0, ry, 0); dum.scale.set(1, 1, 1); dum.updateMatrix(); iPole.setMatrixAt(idx, dum.matrix);
+      dum.position.set(x + Math.cos(ry) * 0.62, y + 6.15, z - Math.sin(ry) * 0.62); dum.updateMatrix(); iArm.setMatrixAt(idx, dum.matrix);
+      dum.position.set(x + Math.cos(ry) * 1.15, y + 6.08, z - Math.sin(ry) * 1.15); dum.updateMatrix(); iHead.setMatrixAt(idx, dum.matrix);
+      if (window.NBUCollision && window.NBUCollision.registerCylinder) window.NBUCollision.registerCylinder("led_lamp_" + idx, x, z, 0.22, y, y + 6.2, window.NBUCollision.LAYER.TREE);
+    });
+    [iPole, iArm, iHead].forEach((m) => { m.instanceMatrix.needsUpdate = true; m.frustumCulled = false; m.castShadow = false; m.receiveShadow = true; m.matrixAutoUpdate = false; m.updateMatrix(); parent.add(m); });
+    lampPools.push(mBulb); window.__NBU_LAMP_POSITIONS__ = window.__NBU_LAMP_POSITIONS__ || [];
+    valid.forEach(([x, z]) => window.__NBU_LAMP_POSITIONS__.push([x, groundY(x, z, 0.10), z]));
+    if (typeof window.__NBU_SYNC_LAMP_POOLS__ === "function") window.__NBU_SYNC_LAMP_POOLS__();
+  }
+
+  // GLB crosswalk south edge is at z=-834. Keep the paving clear of the bus lanes.
+  const plazaX = -485, plazaZ = -830;
+  let plazaY = 0.26, concrete;
+  function cleanPiers(scene) {
+    concrete ||= new THREE.MeshStandardMaterial({ name: "Metro_FairFace", color: srgb(0xbec2c1), roughness: 0.91 });
+    scene.traverse(mesh => {
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const pier = /Metro_R4_(Piers|Plinths|Capitals)|(?:metro|viaduct).*pier/i.test(mesh.name + " " + mesh.parent?.name);
+      const clean = m => pier || /^Concrete_Weathered/i.test(m?.name) ? concrete : m;
+      if (!pier && !mats.some(m => clean(m) === concrete)) return;
+      mesh.material = Array.isArray(mesh.material) ? mats.map(clean) : concrete;
+      mesh.receiveShadow = false;
+    });
+  }
+  function buildForecourt(scene) {
+    cleanPiers(scene);
+    plazaY = Math.max(plazaY, (window._nbuGroundY?.(plazaX, plazaZ, 0.22) ?? 0.22) + 0.04);
+    const tiles = makeCanvasTex(1024, 512, (c, w, h) => {
+      c.fillStyle = "#757c80"; c.fillRect(0, 0, w, h);
+      for (let i = 0; i < 16; i++) for (let j = 0; j < 8; j++) {
+        c.fillStyle = i === 0 || i === 15 ? "#727e86" : (i + j) % 3 ? "#c6c6bf" : "#bdbfb9";
+        c.fillRect(i * 64, j * 64, 63, 63);
+      }
+      c.fillStyle = "#dfa43e"; c.fillRect(632, 0, 24, h);
+      c.translate(512, 365); c.rotate(Math.PI); c.fillStyle = "#283a4a"; c.fillRect(-122, -31, 244, 62);
+      c.fillStyle = "#fff"; c.font = "bold 36px sans-serif"; c.textAlign = "center"; c.fillText("↑  出站  EXIT", 0, 13);
+    });
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(20, 0.36, 8.1), new THREE.MeshStandardMaterial({ map: tiles, roughness: 0.88 }));
+    slab.name = "Metro_Station_Plaza"; slab.position.set(plazaX, plazaY - 0.18, plazaZ); slab.receiveShadow = true;
+    rootGrp.add(slab); slab.updateMatrixWorld(true);
+    if (typeof walkGrid !== "undefined") walkGrid.add({ mesh: slab }, -495, -475, -834.05, -825.95);
+    if (typeof groundCache !== "undefined") groundCache.clear();
+  }
+  function landOnPlaza() {
+    const col = window.NBUCollision;
+    // The nearest plinth edge is at z=-845.32. Keep every candidate inside the slab.
+    for (const dz of [0, 2, -2]) for (const dx of [0, -5, 5, -8, 8]) {
+      const spot = col?.findSafeSpot(plazaX + dx, plazaZ + dz, plazaY, 0.85, 127, 1);
+      if (!spot?.found || col.isInWater(spot.x, spot.z) || col.hitsSolid(spot.x, spot.z, spot.x, spot.z, plazaY, 0.55, 127)) continue;
+      window._nbuPlayerPos.set(spot.x, plazaY, spot.z); return;
+    }
+  }
+  function ensureMetroUI() {
+    if (rideHudEl || typeof document === "undefined") return;
+    const st = document.createElement("style");
+    st.textContent = "#nbu-metro-prompt{position:fixed;bottom:124px;left:50%;transform:translateX(-50%);z-index:25;display:none;align-items:center;gap:8px;padding:8px 16px;border-radius:99px;background:rgba(15,23,42,.92);border:1.5px solid rgba(200,16,46,.78);color:#fff;font:700 13px/1 'Microsoft YaHei',sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.35)}#nbu-metro-prompt:hover{background:rgba(200,16,46,.9)}#nbu-metro-hud{position:fixed;bottom:78px;left:50%;transform:translateX(-50%);z-index:27;display:none;align-items:center;gap:10px;padding:8px 14px;border-radius:16px;background:rgba(15,23,42,.92);border:1.5px solid rgba(200,16,46,.75);color:#f8fafc;font:700 12.5px/1.2 'Microsoft YaHei',sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.4)}#nbu-metro-hud .mb{cursor:pointer;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.12);color:#fff;padding:5px 11px;border-radius:9px;font:700 12px 'Microsoft YaHei',sans-serif}#nbu-metro-hud .mb.exit{background:#c8102e;border-color:#f87171}";
+    document.head.appendChild(st);
+    promptEl = document.createElement("button"); promptEl.id = "nbu-metro-prompt"; promptEl.type = "button";
+    promptEl.innerText = "乘坐宁波地铁 2 号线高架观光 (按 T)"; promptEl.onclick = () => toggleRide(lastCam); document.body.appendChild(promptEl);
+    rideHudEl = document.createElement("div"); rideHudEl.id = "nbu-metro-hud"; rideSpdEl = document.createElement("span");
+    const bView = document.createElement("button"); bView.type = "button"; bView.className = "mb"; bView.innerText = "切换窗景视角";
+    bView.onclick = () => { rideSideView = !rideSideView; rideCamInit = false; bView.innerText = rideSideView ? "切换车头视角" : "切换窗景视角"; };
+    const bExit = document.createElement("button"); bExit.type = "button"; bExit.className = "mb exit"; bExit.innerText = "下车"; bExit.onclick = () => toggleRide(lastCam);
+    rideHudEl.append(rideSpdEl, bView, bExit); document.body.appendChild(rideHudEl);
+  }
+
+  const kernel = window.NBUKernel, mode = kernel?.mode;
+  let rideScope;
+  function toggleRide(camera, skipTeleport = false) {
+    if (camera) lastCam = camera;
+    if (!trains.length) return false;
+    if (mode) {
+      mode.request(riding ? "walk" : "metro", { skipTeleport });
+      return riding;
+    }
+    if (!riding) {
+      if (window.isInsideBuilding?.()) window.exitBuilding?.(window._nbuPlayerPos);
+      window.exitCampusCar?.();
+      if (!window._nbuWalkMode) window.setMode?.("3d");
+    }
+    return setRiding(!riding, skipTeleport);
+  }
+  function setRiding(wantRide, skipTeleport) {
+    if (wantRide === riding) return riding;
+    if (wantRide) window.standUpFromBench?.();
+    if (!wantRide) { rideScope?.dispose(); rideScope = null; }
+    riding = wantRide; rideCamInit = false; ensureMetroUI();
+    document.body.classList.toggle("metro-active", riding);
+    if (riding) {
+      window.applyViewMode?.("metro"); window.NBUWeaponWheel?.closeWheel?.(false);
+      rideSideView = false; rideHudEl.querySelector(".mb").innerText = "切换窗景视角";
+      rideScope = kernel.scope("mode:metro");
+      rideScope.defer(kernel.input.bind({ id: "metro_exit", codes: ["Escape", "KeyT"], modes: ["metro"], priority: 700,
+        run: () => { toggleRide(lastCam); return true; }
+      }));
+      // Pick a train cleanly on open campus viaduct X[-980, +160] (avoid station canopy X[-603,-439] and east cluster X[185,365])
+      let bestI = 0, bestScore = 1e9;
+      for (let i = 0; i < trains.length; i++) {
+        const tr0 = trains[i], ds = tr0.s - spline.stationS;
+        sampleRaw(spline, tr0.s, _pA);
+        const bad = Math.abs(_pA.x + 521) <= 105 || (_pA.x >= 165 && _pA.x <= 370) || _pA.x < -1020 || tr0.s < 80 || tr0.s > spline.total - 80;
+        const score = Math.abs(ds - 240) + (bad ? 2500 : 0) + (tr0.dir < 0 ? 120 : 0);
+        if (score < bestScore) { bestScore = score; bestI = i; }
+      }
+      rideTrainIdx = bestI;
+      const tr = trains[rideTrainIdx];
+      if (tr) {
+        sampleRaw(spline, tr.s, _pA);
+        if (Math.abs(_pA.x + 521) <= 105 || (_pA.x >= 165 && _pA.x <= 370) || _pA.x < -1020 || tr.s < 80 || tr.s > spline.total - 80) {
+          tr.s = Math.max(80, Math.min(spline.total - 80, spline.stationS + (tr.dir > 0 ? 220 : -220)));
+          tr.dwell = 0; tr.curSpd = tr.spd; layoutTrainOnSpline(tr);
+        }
+      }
+      if (rideHudEl) rideHudEl.style.display = "flex"; if (promptEl) promptEl.style.display = "none"; lastPromptVis = false;
+      if (window.NBUAudioFX && window.NBUAudioFX.playBell) window.NBUAudioFX.playBell();
+    } else {
+      if (rideHudEl) rideHudEl.style.display = "none";
+      if (!skipTeleport && window._nbuPlayerPos) landOnPlaza();
+    }
+    return riding;
+  }
+  function isRiding() { return riding; }
+
+  function updateRideCam(camera) {
+    if (camera) lastCam = camera;
+    if (!riding || !camera || !trains.length || !spline) return false;
+    const tr = trains[rideTrainIdx] || trains[0];
+    const leadS = Math.max(20, Math.min(spline.total - 20, tr.s));
+    sampleSplinePose(spline, leadS, tr.latOff, tr.dir, _rPose);
+    const p = _rPose;
+    if (rideSideView) {
+      // Unobstructed south-side aerial panorama (strictly south of station canopy Z=-832.8; clears east cluster Y=33.5)
+      const eastBlk = (p.x >= 185 && p.x <= 360) ? 14 : 0;
+      _camTgt.set(p.x - p.tx * 6, 26 + eastBlk, p.z + 32);
+      _lookTgt.set(p.x + p.tx * 28, TRACK_Y + 2.0, p.z + 6);
+    } else {
+      // Unobstructed panoramic cab-nose view: Y=14.33 sits strictly below station canopy (20.8m) and above sound barrier (14.2m)
+      _camTgt.set(p.x + p.tx * 16.5, TRACK_Y + 2.55, p.z);
+      _lookTgt.set(p.x + p.tx * 85, TRACK_Y + 1.6, p.z + 7);
+    }
+    if (_ridePos.distanceToSquared(_camTgt) > 10000) rideCamInit = false;
+    if (!rideCamInit) { _ridePos.copy(_camTgt); _rideLook.copy(_lookTgt); rideCamInit = true; }
+    else { if (rideSideView) _ridePos.lerp(_camTgt, 0.14); else _ridePos.copy(_camTgt); _rideLook.lerp(_lookTgt, 0.28); }
+    camera.position.copy(_ridePos); camera.lookAt(_rideLook);
+    if (rideSpdEl) {
+      const kmh = Math.round(tr.curSpd * 3.6), stTxt = tr.dwell > 0 ? "宁大站停靠中" : (tr.dir > 0 ? "开往清水浦" : "开往栎社国际机场");
+      const txt = `2号线 · ${stTxt} · ${kmh} km/h`;
+      if (txt !== lastRideTxt) { rideSpdEl.textContent = txt; lastRideTxt = txt; }
+    }
+    return true;
+  }
+
+  mode?.define("metro", {
+    canEnter: () => !!spline && trains.length > 0,
+    enter: () => setRiding(true),
+    exit: ({ skipTeleport }) => setRiding(false, skipTeleport)
+  });
+  const board = () => {
+    if (riding || kernel?.modal?.blocked() || promptEl?.style.display !== "flex") return false;
+    return toggleRide(lastCam);
+  };
+  kernel.input.bind({ id: "metro_board", code: "KeyT", priority: 320, run: board });
+
+  function layoutTrainOnSpline(tr) {
+    for (let i = 0; i < tr.cars.length; i++) {
+      const sc = tr.s - i * tr.dir * CAR_PITCH;
+      sampleSplinePose(spline, Math.max(0, Math.min(spline.total, sc)), tr.latOff, tr.dir, _trPose);
+      tr.cars[i].position.set(_trPose.x, TRACK_Y, _trPose.z); tr.cars[i].rotation.y = _trPose.ry;
+      tr.cars[i].visible = (sc >= -8 && sc <= spline.total + 8);
+      if (i < tr.couplers.length) {
+        const sm = tr.s - (i + 0.5) * tr.dir * CAR_PITCH;
+        sampleSplinePose(spline, Math.max(0, Math.min(spline.total, sm)), tr.latOff, tr.dir, _trPose);
+        tr.couplers[i].position.set(_trPose.x, TRACK_Y + 2.08, _trPose.z); tr.couplers[i].rotation.y = _trPose.ry;
+        tr.couplers[i].visible = (sm >= -6 && sm <= spline.total + 6);
+      }
+    }
+  }
+
+  function init(scene) {
+    if (!scene || initialized) return;
+    initialized = true;
+    rootGrp = new THREE.Group(); rootGrp.name = "NBU_Metro_And_Street_Infra"; scene.add(rootGrp);
+    const reg = window.NBUCampusRegistry, infra = reg ? reg.getInfra() : null;
+    spline = buildSpline(infra && infra.metro_spline);
+    splineBound = !!(infra && Array.isArray(infra.metro_spline) && infra.metro_spline.length >= 2);
+    const tEast = buildMetroTrain(1), tWest = buildMetroTrain(-1); rootGrp.add(tEast.group, tWest.group);
+    trains.push(
+      { cars: tEast.cars, couplers: tEast.couplers, dir: 1, latOff: 2.65, s: spline.stationS + 190, spd: 25, curSpd: 25, dwell: 0 },
+      { cars: tWest.cars, couplers: tWest.couplers, dir: -1, latOff: -2.65, s: spline.stationS - 230, spd: 25, curSpd: 25, dwell: 0 }
+    );
+    addStationCommuters(rootGrp); buildForecourt(scene);
+    const b367 = buildCityBus("367路", "宁大-江北", 0xf8fafc, 0x059669), b541 = buildCityBus("541路", "招宝山-火车站", 0xf8fafc, 0x0284c7);
+    rootGrp.add(b367, b541);
+    buses.push(
+      { mesh: b367, dir: -1, x: 180, z: -821.6, minX: -1040, maxX: 560, spd: 11.5, curSpd: 11.5, stops: [-145, -340], lastStop: -9999, dwell: 0, hornCd: 0 },
+      { mesh: b541, dir: 1, x: -720, z: -815.4, minX: -1040, maxX: 560, spd: 11.5, curSpd: 11.5, stops: [-340, -145], lastStop: -9999, dwell: 0, hornCd: 0 }
+    );
+    addCampusRoadSignsAndBusStops(rootGrp, infra); addModernCampusLamps(rootGrp, infra); ensureMetroUI();
+    if (!splineBound && reg && reg.ready) {
+      reg.ready.then((res) => {
+        if (!res || !res.infra || !Array.isArray(res.infra.metro_spline)) return;
+        spline = buildSpline(res.infra.metro_spline); splineBound = true;
+        trains[0].s = Math.min(spline.total - 120, spline.stationS + 190); trains[1].s = Math.max(120, spline.stationS - 230);
+        trains[0]._laidOut = trains[1]._laidOut = false;
+        addStationCommuters(rootGrp);
+      });
+    }
+  }
+
+  function update(dt, nightFlag, inside) {
+    if (!initialized || !rootGrp) return;
+    rootGrp.visible = !inside;
+    if (inside) { if (riding) toggleRide(lastCam, true); if (promptEl) promptEl.style.display = "none"; if (window.NBUCollision?.upsertDynamicOBB) for (let i = 0; i < buses.length; i++) if (buses[i]._colOn) { buses[i]._colOn = false; window.NBUCollision.upsertDynamicOBB("city_bus_" + i, 0, 0, 1, 1, 0, -5, -4, window.NBUCollision.LAYER.VEHICLE, true); } return; }
+    if (typeof nightFlag === "boolean" && nightFlag !== isNight) setNight(nightFlag);
+    animT += dt;
+    const camP = window._nbuCamera ? window._nbuCamera.position : null;
+    for (let i = 0; i < trains.length; i++) {
+      const tr = trains[i]; let moved = false;
+      if (tr.dwell > 0) { tr.dwell -= dt; tr.curSpd = 0; }
+      else {
+        const distSt = (spline.stationS - tr.s) * tr.dir;
+        let targetSpd = (distSt > 0 && distSt < 130) ? Math.max(2.0, tr.spd * (distSt / 130)) : tr.spd;
+        if (distSt > 0 && distSt <= 1.2 && tr.curSpd < 6.0) { tr.s = spline.stationS; tr.dwell = 7.5; tr.curSpd = 0; moved = true; }
+        else { tr.curSpd += (targetSpd - tr.curSpd) * Math.min(1, dt * 2.4); tr.s += tr.dir * tr.curSpd * dt; moved = true; }
+        if (tr.dir > 0 && tr.s > spline.total + 130) tr.s = -130;
+        if (tr.dir < 0 && tr.s < -130) tr.s = spline.total + 130;
+      }
+      if (moved || !tr._laidOut) { tr._laidOut = true; layoutTrainOnSpline(tr); }
+    }
+    const pPos = window._nbuPlayerPos;
+    for (let i = 0; i < buses.length; i++) {
+      const b = buses[i]; if (b.hornCd > 0) b.hornCd -= dt;
+      let playerAhead = false;
+      if (pPos && !riding) {
+        const fx = (pPos.x - b.x) * b.dir, fz = Math.abs(pPos.z - b.z);
+        if (fx > 4.2 && fx < 13.5 && fz < 2.4) { playerAhead = true; if (b.hornCd <= 0) { b.hornCd = 4.5; if (window.NBUAudioFX && window.NBUAudioFX.playHorn) window.NBUAudioFX.playHorn(); } }
+      }
+      if (playerAhead) b.curSpd += (0 - b.curSpd) * Math.min(1, dt * 7.5);
+      else if (b.dwell > 0) { b.dwell -= dt; b.curSpd = 0; }
+      else {
+        let targetSpd = b.spd, hitStop = null;
+        for (let k = 0; k < b.stops.length; k++) {
+          const sx = b.stops[k], ds = (sx - b.x) * b.dir;
+          if (sx !== b.lastStop && ds > 0 && ds < 42) targetSpd = Math.min(targetSpd, Math.max(1.4, b.spd * (ds / 42)));
+          if (sx !== b.lastStop && Math.abs(ds) <= 1.1 && b.curSpd < 4.5) hitStop = sx;
+        }
+        if (hitStop !== null) { b.x = hitStop; b.lastStop = hitStop; b.dwell = 6.2; b.curSpd = 0; }
+        else { b.curSpd += (targetSpd - b.curSpd) * Math.min(1, dt * 3.0); b.x += b.dir * b.curSpd * dt; }
+        if (b.dir > 0 && b.x > b.maxX) { b.x = b.minX; b.lastStop = -9999; }
+        if (b.dir < 0 && b.x < b.minX) { b.x = b.maxX; b.lastStop = -9999; }
+      }
+      const bVis = !camP || ((b.x - camP.x) ** 2 + (b.z - camP.z) ** 2) < 90000, nearCol = !!(window.NBUCollision?.upsertDynamicOBB && (!pPos || ((b.x - pPos.x) ** 2 + (b.z - pPos.z) ** 2) < 14400));
+      b.mesh.visible = bVis;
+      const by = (bVis || nearCol) ? groundY(b.x, b.z, 0.16) : 0.16;
+      if (bVis) { b.mesh.position.set(b.x, by, b.z); b.mesh.rotation.y = b.dir > 0 ? 0 : Math.PI; }
+      if (nearCol) { b._colOn = true; window.NBUCollision.upsertDynamicOBB("city_bus_" + i, b.x, b.z, 5.4, 1.32, 0, by, by + 3.2, window.NBUCollision.LAYER.VEHICLE, false); }
+      else if (b._colOn && window.NBUCollision?.upsertDynamicOBB) { b._colOn = false; window.NBUCollision.upsertDynamicOBB("city_bus_" + i, 0, 0, 1, 1, 0, -5, -4, window.NBUCollision.LAYER.VEHICLE, true); }
+    }
+    for (let i = 0; i < commuters.length; i++) {
+      const c = commuters[i], cVis = !camP || ((c.x - camP.x) ** 2 + (c.z - camP.z) ** 2) < 19600;
+      c.g.visible = cVis;
+      if (cVis) { c.g.position.y = c.baseY + Math.abs(Math.sin(animT * 1.8 + c.ph)) * 0.03; c.g.rotation.y = c.baseRy + Math.sin(animT * 0.8 + c.ph) * 0.16; }
+    }
+    if (promptEl && !riding) { const ref = pPos || (lastCam && lastCam.position), showP = !!(ref && Math.hypot(ref.x - stationPos.x, ref.z - stationPos.z) < 62); if (showP !== lastPromptVis) { promptEl.style.display = showP ? "flex" : "none"; lastPromptVis = showP; } }
+  }
+
+  function setNight(flag) { isNight = !!flag; glowMats.forEach((m) => { m.emissiveIntensity = isNight ? 1.25 : 0.30; }); lampPools.forEach((m) => { m.emissiveIntensity = isNight ? 3.2 : 0.0; }); }
+  window.NBUMetroTrain = { init, cleanPiers, update, setNight, toggleRide, isRiding, updateRideCam, setSideView: (flag) => { rideSideView = !!flag; rideCamInit = false; } };
+  kernel?.provide?.("metro", window.NBUMetroTrain, { override: true });
 })();
 ;
 /* === nbu_audio_fx.js === */
@@ -7066,9 +7557,9 @@
   function setSlowMo(active) { slowMoOn = !!active; syncMasterLPF(); }
 
   function playToneTo(dest, f0, f1, dur, type, vol, delay = 0) {
-    if (!ctx || !dest || vol <= 0.0002) return;
-    const t0 = ctx.currentTime + delay, osc = ctx.createOscillator(), g = ctx.createGain();
-    osc.type = type; osc.frequency.setValueAtTime(Math.max(20, f0), t0);
+    if (!ctx || !dest || !Number.isFinite(f0) || !Number.isFinite(f1) || !Number.isFinite(dur) || dur <= 0 || !Number.isFinite(vol) || vol <= 0.0002) return;
+    const t0 = ctx.currentTime + (Number.isFinite(delay) ? Math.max(0, delay) : 0), osc = ctx.createOscillator(), g = ctx.createGain();
+    osc.type = typeof type === "string" ? type : "sine"; osc.frequency.setValueAtTime(Math.max(20, f0), t0);
     if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
     g.gain.setValueAtTime(0.0001, t0);
     g.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.014, dur * 0.22));
@@ -7255,6 +7746,7 @@
     try {
       let a, drop = null;
       if (overlap) {
+        if (activeAudios.size >= 6) { const old = activeAudios.values().next().value; if (old) { try { old.pause(); } catch (_) {} activeAudios.delete(old); } }
         a = new Audio(url); activeAudios.add(a);
         drop = () => { activeAudios.delete(a); const n = routedNodes.get(a); if (n) { try { n.disconnect(); } catch (_) {} routedNodes.delete(a); } };
         a.addEventListener("ended", drop, { once: true }); a.addEventListener("error", drop, { once: true });
@@ -7782,16 +8274,22 @@
       else if (v._colOn && col?.upsertDynamicOBB) { v._colOn = false; col.upsertDynamicOBB("gate_veh_" + i, 0, 0, 1, 1, 0, -5, -4, col.LAYER.VEHICLE, true); }
     }
 
-    const nightBit = isNight ? 1 : 0;
+    const nightBit = isNight ? 1 : 0, vehApi = window.NBUVehicles, isDrv = !!(vehApi?.isDriving?.()), drvSpd = isDrv ? Math.abs(vehApi.getSpeed?.() || 0) : 0, pGateZ = isDrv ? Math.min(22, 11.5 + drvSpd * 0.72) : 6.2;
     for (let i = 0; i < barrierGates.length; i++) {
-      const g = barrierGates[i];
-      if (gateLockdown) { g.openTimer = 0; g.targetAngle = 0; } else if (g.openTimer <= 0) g.targetAngle = 0;
-      g.angle += (g.targetAngle - g.angle) * Math.min(1, dt * (g.targetAngle > g.angle ? 4.6 : 3.6)); g.pivot.rotation.z = g.dirX * g.angle;
-      const gr = !gateLockdown && (g.openTimer > 0 || g.angle > 0.25), stC = (gr ? 2 : 0) | nightBit;
-      if (col && col.upsertDynamicOBB) {
-        const closed = gateLockdown || g.angle < 0.75;
-        if (closed !== g._lastClosed) { g._lastClosed = closed; col.upsertDynamicOBB("gate_" + g.id, g.laneX, g.z, g.armLen * 0.5, 0.38, 0, 0, 2.2, col.LAYER.GATE, !closed); }
+      const g = barrierGates[i], pNear = !!(pPos && Math.abs(pPos.x - g.laneX) <= g.armLen * 0.72 + 2.6 && Math.abs(pPos.z - g.z) <= pGateZ);
+      if (pNear) {
+        if (!gateLockdown) {
+          if (!g._pAck || (now - g._pAck) > 7500) { g._pAck = now; window.NBUAudioFX?.playTone?.(988, 988, 0.08, "sine", 0.055); window.NBUAudioFX?.playTone?.(1318, 1318, 0.12, "sine", 0.05, 0.085); if (isDrv) window.showToast?.("车牌识别通过（浙B·NBU86）· 抬杆放行", 2400); }
+          g.targetAngle = 1.43; g.openTimer = Math.max(g.openTimer, 1.8);
+        } else if (isDrv && drvSpd > 10.5) {
+          g.angle = 1.42; g.targetAngle = 1.43; g.openTimer = Math.max(g.openTimer, 2.2); g._pRamUntil = now + 2200;
+          if (!g._pRam || (now - g._pRam) > 5000) { g._pRam = now; window.NBUCombatFeel?.addTrauma?.(0.32); window.showToast?.("强行冲卡！闸机抬杆突破", 2400); }
+        } else if (!g._pLock || (now - g._pLock) > 6000) { g._pLock = now; window.showToast?.("保卫处通缉封控 · 闸机已落杆（全速可冲卡）", 2600); }
       }
+      if (gateLockdown && !(g._pRamUntil && now < g._pRamUntil) && !(isDrv && drvSpd > 10.5 && pNear)) { g.openTimer = 0; g.targetAngle = 0; } else if (g.openTimer <= 0) g.targetAngle = 0;
+      g.angle += (g.targetAngle - g.angle) * Math.min(1, dt * (g.targetAngle > g.angle ? (pNear ? 7.8 : 4.6) : 3.6)); g.pivot.rotation.z = g.dirX * g.angle;
+      const gr = (!gateLockdown || g.angle > 0.8) && (g.openTimer > 0 || g.angle > 0.25), stC = (gr ? 2 : 0) | nightBit;
+      if (col?.upsertDynamicOBB) { const closed = (gateLockdown && g.angle < 0.85) || (!pNear && g.angle < 0.75) || (pNear && !gateLockdown && g.angle < 0.28); if (closed !== g._lastClosed) { g._lastClosed = closed; col.upsertDynamicOBB("gate_" + g.id, g.laneX, g.z, g.armLen * 0.5, 0.38, 0, 0, 2.2, col.LAYER.GATE, !closed); } }
       if (stC !== g.lastState) { g.lastState = stC; g.beaconMat.color.copy(gr ? COL_GREEN : COL_RED); g.beaconMat.emissive.copy(gr ? EM_GREEN : EM_RED); g.beaconMat.emissiveIntensity = isNight ? (gr ? 2.6 : 1.8) : (gr ? 1.5 : 0.9); }
     }
 
@@ -8247,1287 +8745,970 @@
   window.NBUMobileControls = { init, syncMode, isTouchMobile, adaptObjectiveCopy };
 })();
 ;
-/* === nbu_campus_missions.js === */
+/* === nbu_social_ai.js === */
 /**
- * 宁波大学 3D 校园 · 五章故事、真体力/氮气/$Cash经济、微任务面板与地标护照
+ * 宁波大学 3D 校园 · 动态社交 AI（6位Hero奶蛙+34名步行学生+40全校奶蛙联动反应FSM、发光手机拍抖音、RDR2五向互动条与5大微任务）
  */
 (function () {
-  const STORE_KEY = "nbu_campus_passport_v2";
-  const STAMPS = window.NBUWorld?.stamps?.() || [];
-  const sc = window.NBUKernel?.scope?.('missions');
-  const schedule = (fn, ms) => sc ? sc.timeout(fn, ms) : setTimeout(fn, ms);
-  function cancelTimer(timer) {
-    if (typeof timer === "function") timer();
-    else clearTimeout(timer);
-  }
-
-  const byId = (id) => document.getElementById(id);
-  const isMobileUI = () => !!(window._nbuIsMobile || window.innerWidth <= 920);
-  const adaptCopy = (s) => isMobileUI() ? String(s).replace("按 G 大笑", "点 😂大笑").replace("按 E 进楼", "点 ✋互动进楼").replace("漫步左键开火", "漫步点 🔥开火") : s;
-  const libraryDoor = window.NBUWorld.anchor("library", "door");
-  const chapters = [
-    ["南门迎新大暴走", "南门合唱 · 按 G 大笑", 0, 82, 0],
-    ["甬江干饭王争霸", "甬江餐厅 · 与奶汉堡或奶寿司对话", 538, -184, 17],
-    ["真诚图书馆秘闻", "走到图书馆正门按 E 进楼", libraryDoor[0], libraryDoor[2], 1],
-    ["热力武器试炼", "漫步左键开火或获得通缉星", 0, 82, 0],
-    ["宁大百景狂飙", "驾驶载具或集齐 3 枚印章", -255, -148, 2]
-  ];
-  const visited = new Set();
-  const stateKey = "nbu_story_v88";
-  let chapter = 0, cash = 500, roam = true, beacon, ring, last = 0, bannerTimer, toastTimer;
-  let stamina = 100, nitro = 100, staminaExhausted = false, nitroDepleted = false, nextCheck = 0, shown = "";
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  try {
-    const stamps = JSON.parse(localStorage.getItem(STORE_KEY));
-    for (const s of STAMPS) if (Array.isArray(stamps) && stamps.includes(s.id)) visited.add(s.id);
-    const data = JSON.parse(localStorage.getItem(stateKey));
-    if (Number.isInteger(data?.chapter) && data.chapter >= 0 && data.chapter <= 5) {
-      chapter = data.chapter; cash = Math.max(0, Number(data.cash) || 0);
-    }
-  } catch {}
-  function save() {
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify([...visited]));
-      localStorage.setItem(stateKey, JSON.stringify({ chapter, cash }));
-    } catch {}
-  }
-  const clamp100 = (n) => Math.max(0, Math.min(100, n));
-  function syncCashUI() { const el = byId("cash"); if (el) el.textContent = "$" + cash.toLocaleString("en-US"); }
-  function addCash(delta) {
-    const d = Math.round(Number(delta) || 0); if (!d) return cash;
-    cash = Math.max(0, cash + d); save(); syncCashUI(); return cash;
-  }
-  function spendCash(amount) {
-    const a = Math.round(Number(amount) || 0); if (a <= 0 || cash < a) return false;
-    cash -= a; save(); syncCashUI(); return true;
-  }
-  function consumeStamina(amt) {
-    stamina = clamp100(stamina - (Number(amt) || 0));
-    if (stamina <= 0.5) staminaExhausted = true;
-    return stamina;
-  }
-  function consumeNitro(amt) {
-    nitro = clamp100(nitro - (Number(amt) || 0));
-    if (nitro <= 0.5) nitroDepleted = true;
-    return nitro;
-  }
-  function refillEnergy(sAmt = 0, nAmt = 0) {
-    stamina = clamp100(stamina + sAmt); nitro = clamp100(nitro + nAmt);
-    if (stamina >= 20) staminaExhausted = false;
-    if (nitro >= 18) nitroDepleted = false;
-  }
-
-  function mark(id) {
-    const s = STAMPS.find((item) => item.id === id);
-    if (!s || visited.has(id)) return;
-    visited.add(id); save();
-    const toast = byId("stamp-toast");
-    if (toast) {
-      toast.textContent = s.name + " · 打卡 " + visited.size + "/16";
-      toast.hidden = false;
-      cancelTimer(toastTimer);
-      toastTimer = schedule(() => { toast.hidden = true; }, 2300);
-    }
-    window.NBURageCore?.emit("stamp:collected", { id, name: s.name });
-  }
-  function createBeacon() {
-    beacon = new THREE.Group(); beacon.name = "StoryWaypoint";
-    const gold = (opacity) => new THREE.MeshBasicMaterial({ color: 0xffbc24, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
-    for (const radius of [0.38, 0.85, 1.45]) {
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.55, radius, 13, 24, 1, true), gold(0.15 / radius));
-      shaft.position.y = 6.5; beacon.add(shaft);
-    }
-    ring = new THREE.Mesh(new THREE.RingGeometry(2.1, 2.38, 64, 1, 0, 5.6), gold(0.98));
-    ring.rotation.x = -Math.PI / 2; beacon.add(ring);
-    window._nbuScene.add(beacon);
-  }
-  const active = () => !roam && chapter < chapters.length;
-  const inside = () => !!window.isInsideBuilding?.();
-  function near(radius) {
-    const p = window._nbuPlayerPos, c = chapters[chapter];
-    return c && window._nbuWalkMode && !inside() && Math.hypot(p.x - c[2], p.z - c[3]) <= radius;
-  }
-  const rewards = [];
-  function announce(title) {
-    const banner = byId("passed"); if (!banner) return;
-    if (!banner.hidden) { rewards.push(title); return; }
-    banner.querySelector("small").textContent = title + "　+500 XP · $1,000";
-    banner.hidden = false;
-    cancelTimer(bannerTimer);
-    bannerTimer = schedule(() => {
-      banner.hidden = true;
-      if (rewards.length) { void banner.offsetWidth; announce(rewards.shift()); }
-    }, 2800);
-    window.NBUAudioFX?.playBell?.();
-  }
-  function pass(index) {
-    if (!active() || chapter !== index) return;
-    const title = chapters[chapter++][0];
-    cash += 1000; save(); refresh(); announce(title);
-    window.NBUWantedProgression?.addXP(500, title);
-  }
-  for (const topic of ["weapon:fire", "combat:hit"]) window.NBURageCore?.on(topic, () => pass(3));
-  window.NBURageCore?.on("crime:event", (e) => { if (e?.type === "rpg_blast") pass(3); });
-
-  function refresh() {
-    const chEl = byId("chapter"), objEl = byId("objective"), distEl = byId("distance"), gpsEl = byId("gps");
-    const pct = STAMPS.length ? Math.round((visited.size / STAMPS.length) * 100) : 0;
-    if (chEl) chEl.textContent = active() ? "CH 0" + (chapter + 1) : "探索度";
-    if (objEl) objEl.textContent = active() ? adaptCopy(chapters[chapter][1]) : `${visited.size}/${STAMPS.length} (${pct}%)`;
-    if (distEl) distEl.textContent = "";
-    if (gpsEl) gpsEl.textContent = active() ? "前往" : "🎲 随机抽";
-    syncCashUI();
-    if (beacon) beacon.visible = false;
-    nextCheck = 0;
-  }
-
-  function randomExplore() {
-    if (Math.random() < 0.45 && window.NBUNaiFamilyRoster?.randomGrab) return window.NBUNaiFamilyRoster.randomGrab();
-    const unvis = STAMPS.filter((s) => !visited.has(s.id));
-    const pool = unvis.length ? unvis : STAMPS;
-    const target = pool[Math.floor(Math.random() * pool.length)];
-    const zones = [0, 1, 20, 22, 2, 23, 24, 19, 7, 8, 25, 26, 11, 21, 29, 13];
-    window.setMode("walk");
-    window.goZone(zones[STAMPS.indexOf(target)] ?? 0);
-    if (target) {
-      const [x, , z] = window.NBUWorld.anchor(target.id, "door") || (target.id === "huangqingmiao" && window.NBUWorld.anchor(target.id, "walkSpawn")) || [target.x, 0, target.z];
-      const y = window._nbuGroundY(x, z, 0);
-      const safe = window.NBUCollision?.findSafeSpot(x, z, y, 0.55, 127, Math.max(4, (target.r || 24) - 1));
-      if (safe?.found) window._nbuPlayerPos.set(safe.x, window._nbuGroundY(safe.x, safe.z, 0), safe.z);
-      const toast = byId("stamp-toast");
-      if (toast) { toast.textContent = `🎲 随机探索 · ${target.name}`; toast.hidden = false; cancelTimer(toastTimer); toastTimer = schedule(() => { toast.hidden = true; }, 2200); }
-    }
-  }
-
-  function gps() {
-    window.NBUNaiFamilyRoster?.closeRosterDialog();
-    const c = active() ? chapters[chapter] : null;
-    if (!c) { randomExplore(); return; }
-    // Approach the main stairs from the dry strip north of the reflecting pool.
-    if (c && chapter === 2) {
-      if (window.NBUDestruction?.isActive()) window.toggleBlastMode();
-      window.exitCampusCar?.();
-      if (window.isInsideBuilding?.()) window.exitBuilding?.(window._nbuPlayerPos);
-      window.setMode("walk");
-      window.syncZoneHighlight?.(1);
-      const spot = window.NBUWorld.safeSpawn(c[2], c[3] + 4);
-      if (spot?.found) window._nbuPlayerPos?.set(spot.x, spot.y, spot.z);
-      window._nbuWalkYaw = 0;
-      return;
-    }
-    window.setMode("walk");
-    window.goZone(c[4]);
-    if (window.NBUDestruction?.isActive() !== !!(c && chapter === 3)) window.toggleBlastMode();
-  }
-
-  function renderExtraModalSections(modal) {
-    let box = byId("nbu-extra-quests");
-    if (!box) {
-      box = document.createElement("div"); box.id = "nbu-extra-quests";
-      box.style.cssText = "margin-top:12px;border-top:1px solid rgba(255,255,255,.16);padding-top:10px";
-      modal.appendChild(box);
-    }
-    const qs = window.NBUSocialAI?.getQuestCatalog?.() || [];
-    const qHtml = qs.map((q) => {
-      const tag = q.status === "done" ? "已完成" : (q.status === "active" ? "进行中" : `+${q.xp}XP`);
-      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 4px;border-top:1px solid rgba(255,255,255,.1);font-size:12px"><div><b>${q.title}</b> <span style="color:#fbbf24">[${tag}]</span><div style="opacity:.8;font-size:11px">${q.desc}</div></div><button type="button" data-sq="${q.id}" style="width:auto;margin:0;padding:5px 10px;font-size:11.5px;white-space:nowrap">${q.status === "done" ? "重访" : "前往"}</button></div>`;
-    }).join("");
-    box.innerHTML =
-      `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:10px"><button type="button" id="act-open-chal" style="margin:0;padding:9px;font-size:12.5px;background:#2563eb">3大限时整活挑战</button><button type="button" id="act-open-shop" style="margin:0;padding:9px;font-size:12.5px;background:#d97706">宁大黑市小卖部</button></div>` +
-      `<div style="font-size:12.5px;font-weight:800;color:#fde68a;margin-bottom:4px">校园社交微任务 (${qs.filter((q) => q.status === "done").length}/${qs.length})</div>${qHtml}`;
-    const cBtn = box.querySelector("#act-open-chal"), sBtn = box.querySelector("#act-open-shop");
-    if (cBtn) cBtn.onclick = () => { modal.close(); window.NBUArcade?.openModal?.("chal"); };
-    if (sBtn) sBtn.onclick = () => { modal.close(); window.NBUArcade?.openModal?.("shop"); };
-    box.querySelectorAll("[data-sq]").forEach((b) => {
-      b.onclick = () => { modal.close(); window.NBUSocialAI?.startOrTrackQuest?.(b.dataset.sq); };
-    });
-  }
-
-  function switcher() {
-    const modal = byId("activities"); if (!modal) return;
-    byId("chapters").innerHTML = chapters.map(([title, task], i) =>
-      '<li class="' + (i === chapter ? "current" : "") + '"><b>0' + (i + 1) + "　" + title + "</b><span>" + (i < chapter ? "已完成" : adaptCopy(task)) + "</span></li>").join("");
-    byId("passport").textContent = "自由探索 · " + visited.size + "/16 枚印章";
-    byId("resume").textContent = chapter === 5 ? "重玩故事" : "继续故事";
-    byId("stamp-list").textContent = STAMPS.filter((s) => visited.has(s.id)).map((s) => s.name).join(" · ") || "前往地标自动收集";
-    renderExtraModalSections(modal);
-    if (modal.open) return;
-    modal.showModal();
-    if (window.NBUKernel?.modal?.trackDialog) window.NBUKernel.modal.trackDialog(modal, 'activities');
-    else window.NBUKernel?.input?.clear?.('activities');
-  }
-  function select(free) {
-    roam = free;
-    if (!free && chapter === 5) chapter = 0;
-    byId("activities")?.close(); save(); refresh(); gps();
-  }
-  if (byId("resume")) byId("resume").onclick = () => select(false);
-  if (byId("passport")) byId("passport").onclick = () => select(true);
-  if (byId("gta-obj-pill")) byId("gta-obj-pill").onclick = switcher;
-  if (byId("gps")) byId("gps").onclick = gps;
-
-  function bars(dt, driving) {
-    const keys = window._nbuKeys || {}, shift = keys.ShiftLeft || keys.ShiftRight;
-    const running = window._nbuWalkMode && !driving && !staminaExhausted && shift && (keys.KeyW || keys.KeyS || keys.KeyA || keys.KeyD);
-    const boosting = driving && shift && keys.KeyW && !nitroDepleted;
-    const regMul = window.NBUArcade?.getActiveSkill?.().energyMul || 1.0;
-    if (!running) { stamina = clamp100(stamina + dt * 10 * regMul); if (stamina >= 20) staminaExhausted = false; }
-    if (!boosting) { nitro = clamp100(nitro + dt * 11 * regMul); if (nitro >= 18) nitroDepleted = false; }
-    const profile = window.NBUWantedProgression?.getProfile();
-    const repPct = profile ? clamp100(100 * (typeof profile.levelProgress === "number" ? profile.levelProgress : (profile.xp / Math.max(1, profile.nextXP)))) : 0;
-    document.body.classList.toggle("meters-active", !!(window._nbuWalkMode && (stamina < 99 || nitro < 99)));
-    for (const [id, value] of [["stamina", stamina], ["nitro", nitro], ["rep", repPct]]) {
-      const bar = byId(id);
-      if (bar && bar.value !== Math.round(value)) bar.value = Math.round(value);
-    }
-  }
-
-  function update(t, pos) {
-    if (!pos) return;
-    const indoors = inside(), driving = !!window.NBUVehicles?.isDriving();
-    if (beacon) {
-      beacon.visible = active() && !indoors && !!window._nbuWalkMode;
-      if (!reduced.matches) ring.rotation.z = t * 1.6;
-    }
-    if (t < nextCheck) return;
-    nextCheck = t + 0.15;
-    bars(Math.min(1, t - last), driving); last = t;
-    if (!indoors) {
-      for (const s of STAMPS) if (!visited.has(s.id) && Math.hypot(pos.x - s.x, pos.z - s.z) <= s.r) mark(s.id);
-    }
-    if (document.documentElement.dataset.theme === "vice") return;
-    if (indoors) {
-      const lib = byId("int-title")?.textContent.includes("图书馆");
-      if (lib) { mark("library"); pass(2); }
-      if (byId("distance")) byId("distance").textContent = "室内";
-    }
-    if (chapter === 3 && window.NBUWantedProgression?.getState().stars >= 1) pass(3);
-    else if (chapter === 4 && (driving || visited.size >= 3)) pass(4);
-    if (!active()) {
-      if (shown !== visited.size) { shown = visited.size; refresh(); }
-      return;
-    }
-    if (indoors) return;
-    const [, , x, z] = chapters[chapter];
-    if (byId("distance")) byId("distance").textContent = Math.round(Math.hypot(pos.x - x, pos.z - z)) + " m";
-    if (!beacon) createBeacon();
-    beacon.position.set(x, window._nbuGroundY(x, z, 0) + 0.12, z);
-  }
-
-  window.NBUMissions = {
-    update, mark, gps, randomExplore, select, switcher,
-    addCash, spendCash, getCash: () => cash,
-    canSprint: () => !staminaExhausted && stamina > 1,
-    canNitro: () => !nitroDepleted && nitro > 1,
-    consumeStamina, consumeNitro, refillEnergy,
-    laugh: () => { if (chapter === 0 && near(28)) pass(0); },
-    talk: (id) => { if (chapter === 1 && ["burger", "sushi"].includes(id) && near(32)) pass(1); },
-    getProgress: () => ({ done: visited.size, total: STAMPS.length, chapter, cash, stamina, nitro })
+  const STORE_KEY = "nbu_social_ai_v1", PASSPORT_KEY = "nbu_campus_passport_v2";
+  const COS_FOV = 0.5736, MAX_BUBBLES = 6, MAX_PHONES = 8, EMPTY_CTX = Object.freeze({});
+  const HERO_META = {
+    founder: { id: "south_guard", personality: "duty", bravery: 0.85, questId: "q_south_axis", enter: "library" }, pink: { id: "lib_pink", personality: "cheerful", bravery: 0.55, questId: "q_lib_book", enter: "library" },
+    egg: { id: "clock_egg", personality: "scholar", bravery: 0.50, questId: "q_clock_1029", enter: "clock" }, rabbit: { id: "pts_rabbit", personality: "artist", bravery: 0.48, questId: "q_pts_sketch", enter: "pantianshou" },
+    angel: { id: "north_angel", personality: "chill", bravery: 0.62, questId: null, zone: 10 }, sigma: { id: "stadium_sigma", personality: "tiktoker", bravery: 0.78, questId: "q_track_lap", drone: true }
   };
-  refresh();
-  window.addEventListener("resize", () => { const objEl = byId("objective"); if (objEl && active()) objEl.textContent = adaptCopy(chapters[chapter][1]); });
-})();
-;
-/* === nbu_wanted_progression.js === */
-/**
- * 宁波大学 3D 校园 · GTA VI 5 星通缉状态机（LOS/LKP 视锥搜索、保卫处抓捕喝茶、广播联动、流派克制与 Lv.1-10 成长进度）
- */
-(function () {
-  const STORE_KEY = "nbu_gta6_profile_v1";
-  const STAR_HEAT = [30, 90, 180, 300, 420], SEARCH_TIMERS = [15, 22, 30, 40, 55], SEARCH_RADII = [36, 50, 64, 78, 96];
-  const RANK_TITLES = ["宁大新生", "迎新达人", "校园骑手", "图书馆学霸", "社团风云", "钟楼守望者", "东海浪客", "甬江极速", "奶蛙统帅", "宁大传奇"];
-  const BARRICADE_CHOKES = [[0, 62, 0], [8.0, 10.0, 0], [-255.0, -154.0, Math.PI * 0.5], [-253.6, -450.0, 0], [14.8, 72, 0], [-244, -772, 0]];
-  const srgb = (hex) => new THREE.Color(hex).convertSRGBToLinear();
-  const groundY = (x, z, fb = 0.14) => (typeof window._nbuGroundY === "function") ? window._nbuGroundY(x, z, fb) : fb;
-  const xpForNext = (L) => Math.round(120 * Math.pow(L, 1.55));
+  const QUEST_DEFS = {
+    q_south_axis: { title: "南门中轴巡礼", xp: 100, desc: "沿南门巨石与礼仪门走向真诚图书馆前广场", reward: "解锁「保安帽」徽章", zone: 0, x: 6.4, z: 101.4 },
+    q_lib_book: { title: "真诚书香探秘", xp: 140, desc: "进入真诚图书馆并游览 2F 与 3F 挑空中庭", reward: "好感 +30", zone: 1, x: 0, z: -45 },
+    q_clock_1029: { title: "10:29 钟声回响", xp: 150, desc: "进校史馆·钟楼 2F 观赏齿轮并按 B 键鸣钟", reward: "校史达人称号", zone: 7, x: -245.5, z: -452.0 },
+    q_pts_sketch: { title: "潘院航拍写生", xp: 160, desc: "在潘天寿学院附近起飞无人机(>35m)悬停 5 秒", reward: "大师航拍成就", zone: 11, x: -746, z: -372 },
+    q_track_lap: { title: "北区红跑道冲刺", xp: 200, desc: "沿北区体育场红跑道跑完或骑完完整一圈(4点)", reward: "单车冲刺 +15%", zone: 12, x: 34.0, z: -596.0 }
+  };
+  const TRACK_PTS = [[40, -767], [82, -690], [40, -613], [-2, -690]];
+  const LANDMARKS = [
+    ["south_gate", "宁大南门", 0, 82], ["library", "真诚图书馆", 19.79, -76], ["yeyaozhen", "叶耀珍楼", -87.6, -15.9], ["huangqingmiao", "黄庆苗楼", -49.5, 17.5],
+    ["baoyushu", "包玉书科学楼", -255.0, -70.0], ["zongrui_maritime", "宗瑞航海楼", -465.8, -222.0], ["caoguangbiao_info", "曹光彪信息楼", -373.6, -256.6], ["siyu_civil", "思禹建工楼", -474.5, -354.7],
+    ["clock", "宁大校史馆·红砖钟楼", -253.6, -523.0], ["auditorium", "林杏琴会堂", -366.6, -629.2], ["zhizhen_hall", "至真楼", -504.63, -637.05], ["medical_complex", "医学部综合大楼", -795.4, -951.1],
+    ["pantianshou", "潘天寿艺术学院", -738, -396], ["yifu_teaching", "逸夫教学楼", -973.8, -525.9], ["west_canteen", "西区餐厅屋顶跑道", -985.6, -739.2], ["metro", "地铁2号线宁大站", -521, -848]
+  ];
+  const STU_NAMES = ["信息学院同学", "海运学院同学", "潘院画室同学", "商学院同学", "建工学院同学", "体育部同学"], STU_PERS = ["tiktoker", "cheerful", "scholar", "chill", "artist"];
+  const RECORD_LINES = ["大新闻！发抖音！", "宁大上热搜了！", "家人们快看！"], FLEE_LINES = ["快跑啊！", "离远点！", "宁大变洛圣都了！"], DIRS_8 = ["正北", "东北", "正东", "东南", "正南", "西南", "正西", "西北"];
+  const GREET_LINES = { duty: "敬礼！欢迎畅游宁大！", cheerful: "哈喽！今天阳光超适合拍照～", scholar: "你好！1986 年建校的宁大超美。", artist: "嗨！建筑光影真绝，正在写生！", chill: "你好呀，随便逛逛最舒服～", tiktoker: "偶遇逛校搭子，拍一条！" };
 
-  const profile = { v: 1, xp: 0, level: 1, questsDone: [], unlockedWeapons: ["melee_baton", "water_cannon", "ball_launcher", "fireworks_mortar", "tactical_rpg", "drone_emp"], stats: { evaded: 0, blasts: 0, greets: 0 } };
-  const cumXP = [0];
-  for (let L = 1; L < 10; L++) cumXP.push(cumXP[L - 1] + xpForNext(L));
+  const clamp = (v, lo, hi) => (v < lo ? lo : (v > hi ? hi : v));
+  const lerpAng = (cur, tgt, a) => { let d = ((tgt - cur + Math.PI) % (Math.PI * 2)) - Math.PI; if (d < -Math.PI) d += Math.PI * 2; return cur + d * Math.min(1, a); };
+  const emitCore = (topic, payload) => { if (window.NBURageCore && typeof window.NBURageCore.emit === "function") window.NBURageCore.emit(topic, payload); };
 
-  (function loadProfile() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
-      if (raw && typeof raw === "object") {
-        profile.xp = Math.max(0, Number(raw.xp) || 0); profile.level = Math.max(1, Math.min(10, Number(raw.level) || 1));
-        if (Array.isArray(raw.questsDone)) profile.questsDone = raw.questsDone.slice(0, 64);
-        if (raw.stats) Object.assign(profile.stats, raw.stats);
-      }
-    } catch (_) {}
-    while (profile.level < 10 && profile.xp >= cumXP[profile.level]) profile.level++;
-  })();
-  const saveProfile = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(profile)); } catch (_) {} };
+  let saved = { rel: {}, activeQuest: null, doneQuests: [] };
+  try {
+    const r = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+    if (r && typeof r === "object") { if (r.rel && typeof r.rel === "object") saved.rel = r.rel; if (typeof r.activeQuest === "string") saved.activeQuest = r.activeQuest; if (Array.isArray(r.doneQuests)) saved.doneQuests = r.doneQuests; }
+  } catch (_) {}
+  const persist = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(saved)); } catch (_) {} };
 
-  let state = "OFF", heat = 0, stars = 0, searchTimer = 0, losLostTimer = 0, cooldownTimer = 0, arrestProgress = 0;
-  let unitsReady = false, uiReady = false, coreBound = false, lockdownOn = false, indoorToastShown = false;
-  let unitsRoot = null, strobePhase = 0, whistleTimer = 0, strobeTex = null, sirenPlaying = false;
-  let xpBadgeEl = null, xpToastEl = null, xpToastT = null, wantedVignetteEl = null, wantedStripEl = null;
-
-  const lkp = new THREE.Vector3(), _vTmp = new THREE.Vector3();
-  const guards = [], cars = [], drones = [], barricades = [];
-
-  function computeStars(h) { let s = 0; for (let i = 0; i < 5; i++) if (h >= STAR_HEAT[i]) s = i + 1; return s; }
+  const qRun = { lib2F: false, lib3F: false, clock2F: false, bellRung: false, ptsHover: 0, trackMask: 0 };
+  const agents = [], heroBound = new Set(), studentBound = new Set(), bubblePool = [], activeSpeakers = [], phonePool = [];
+  const _vProj = typeof THREE !== "undefined" ? new THREE.Vector3() : { x: 0, y: 0, z: 0, set() { return this; }, project() { return this; } };
+  const scope = window.NBUKernel.scope('social_ai');
+  let socialTarget = null, barEl = null, barTitleEl = null, barRelEl = null, barBtns = [], toastEl = null, cancelToast = null;
+  let uiReady = false, coreSubbed = false, phoneReady = false, lastInside = false, lastWalkMode = false, lastCam = null, lastPlayerPos = null;
 
   function ensureUI() {
     if (uiReady || typeof document === "undefined") return;
     uiReady = true;
     const st = document.createElement("style");
-    st.textContent = `
-      #nbu-xp-badge{position:fixed;left:14px;bottom:126px;z-index:22;display:flex;flex-direction:column;gap:3px;width:126px;padding:5px 9px;border-radius:11px;background:rgba(15,23,42,.90);border:1px solid rgba(255,255,255,.18);color:#f8fafc;font:700 11px/1.2 'Microsoft YaHei',sans-serif;cursor:pointer;user-select:none;box-shadow:0 6px 18px rgba(0,0,0,.28)}
-      #nbu-xp-top{display:flex;justify-content:space-between;align-items:center;gap:4px}
-      #nbu-xp-top b{color:#fbbf24;font-size:11px}
-      #nbu-xp-top span{font-size:10px;opacity:.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      #nbu-xp-bar{height:4px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}
-      #nbu-xp-fill{height:100%;width:0%;background:linear-gradient(90deg,#f59e0b,#ef4444);transition:width .25s ease}
-      #nbu-xp-toast{position:fixed;top:142px;left:50%;transform:translateX(-50%) translateY(-8px);z-index:36;padding:6px 15px;border-radius:18px;background:rgba(15,23,42,.90);border:1px solid rgba(251,191,36,.55);color:#fef08a;font:700 12.5px/1.3 'Microsoft YaHei',sans-serif;box-shadow:0 8px 22px rgba(0,0,0,.35);opacity:0;pointer-events:none;transition:opacity .22s,transform .22s;white-space:nowrap}
-      #nbu-xp-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-      #nbu-wanted-strip{position:fixed;top:calc(max(14px,env(safe-area-inset-top)) + 52px);right:14px;z-index:24;display:none;align-items:center;gap:6px;padding:4px 10px;border-radius:11px;background:rgba(15,23,42,.92);border:1px solid rgba(239,68,68,.45);color:#fbbf24;font:800 13px/1.2 'Microsoft YaHei',sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.35)}
-      #nbu-wanted-strip .ws-sub{font-size:10.5px;color:#e2e8f0;font-weight:700}
-      #nbu-wanted-vignette{position:fixed;inset:0;z-index:19;pointer-events:none;display:none}
-      @media(max-width:680px){#nbu-xp-badge{left:10px;bottom:62px;width:112px;padding:4px 7px}#nbu-wanted-strip{top:calc(max(14px,env(safe-area-inset-top)) + 56px);right:8px}}
-    `;
+    st.textContent =
+      "#nbu-social-bar{position:fixed;bottom:76px;left:50%;transform:translateX(-50%);z-index:23;display:none;flex-direction:column;align-items:center;gap:5px;padding:7px 10px;border-radius:14px;background:rgba(15,23,42,.92);border:1px solid rgba(255,255,255,.18);box-shadow:0 10px 28px rgba(0,0,0,.35);color:#f8fafc;font-family:'Microsoft YaHei',sans-serif;max-width:94vw}" +
+      "#nbu-social-bar .sb-head{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:800;white-space:nowrap}" +
+      "#nbu-social-bar .sb-rel{font-size:11px;font-weight:700;padding:1px 7px;border-radius:99px;background:rgba(56,189,248,.20);color:#7dd3fc}" +
+      "#nbu-social-bar .sb-row{display:flex;align-items:center;gap:5px;flex-wrap:nowrap;overflow-x:auto;max-width:100%}" +
+      "#nbu-social-bar .sb-btn{cursor:pointer;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.09);color:#f8fafc;padding:4px 9px;border-radius:8px;font-size:11.5px;font-weight:700;white-space:nowrap;transition:background .12s}" +
+      "#nbu-social-bar .sb-btn:hover{background:rgba(255,255,255,.22)}#nbu-social-bar .sb-btn.warn{border-color:rgba(248,113,113,.38);color:#fecaca}" +
+      ".nbu-bubble{position:fixed;left:0;top:0;z-index:19;display:none;pointer-events:none;padding:5px 10px;border-radius:12px;background:rgba(15,23,42,.88);border:1.5px solid rgba(255,255,255,.28);color:#fff;font:700 12px/1.35 'Microsoft YaHei',sans-serif;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,.32);max-width:min(246px,88vw);overflow:hidden;text-overflow:ellipsis;will-change:transform}" +
+      "#nbu-quest-toast{position:fixed;top:142px;left:50%;transform:translateX(-50%);z-index:34;display:none;pointer-events:none;padding:7px 16px;border-radius:16px;background:rgba(15,23,42,.90);border:1px solid rgba(56,189,248,.55);color:#e0f2fe;font:700 12.5px/1.3 'Microsoft YaHei',sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.34)}";
     document.head.appendChild(st);
-    xpBadgeEl = document.createElement("div"); xpBadgeEl.id = "nbu-xp-badge";
-    xpBadgeEl.innerHTML = `<div id="nbu-xp-top"><b id="nbu-xp-lv">Lv.1</b><span id="nbu-xp-title">宁大新生</span></div><div id="nbu-xp-bar"><div id="nbu-xp-fill"></div></div>`;
-    xpBadgeEl.onclick = () => showToast(`Lv.${profile.level} ${RANK_TITLES[profile.level - 1]} · XP ${profile.xp}${profile.level < 10 ? "/" + cumXP[profile.level] : " (MAX)"}`);
-    xpToastEl = document.createElement("div"); xpToastEl.id = "nbu-xp-toast";
-    wantedStripEl = document.createElement("div"); wantedStripEl.id = "nbu-wanted-strip";
-    wantedVignetteEl = document.createElement("div"); wantedVignetteEl.id = "nbu-wanted-vignette";
-    if (document.documentElement.dataset.theme === "vice") { xpBadgeEl.style.display = "none"; xpToastEl.style.display = "none"; }
-    document.body.append(xpBadgeEl, xpToastEl, wantedStripEl, wantedVignetteEl);
-    refreshProfileUI();
+    barEl = document.createElement("div"); barEl.id = "nbu-social-bar";
+    const head = document.createElement("div"); head.className = "sb-head";
+    barTitleEl = document.createElement("span"); barRelEl = document.createElement("span"); barRelEl.className = "sb-rel";
+    head.appendChild(barTitleEl); head.appendChild(barRelEl);
+    const row = document.createElement("div"); row.className = "sb-row";
+    barBtns = ["1 问好", "2 整活", "3 指路", "4 互动", "5 挑衅"].map((lbl, idx) => {
+      const b = document.createElement("button"); b.type = "button"; b.className = idx === 4 ? "sb-btn warn" : "sb-btn";
+      b.innerText = lbl; b.onclick = () => triggerAction(idx + 1); row.appendChild(b); return b;
+    });
+    barEl.appendChild(head); barEl.appendChild(row); document.body.appendChild(barEl);
+    toastEl = document.createElement("div"); toastEl.id = "nbu-quest-toast"; document.body.appendChild(toastEl);
+    const wrap = document.getElementById("canvas-wrap") || document.body;
+    for (let i = 0; i < MAX_BUBBLES; i++) { const d = document.createElement("div"); d.className = "nbu-bubble"; wrap.appendChild(d); bubblePool.push(d); }
+  }
+  function showToast(msg, dur = 3.2) {
+    ensureUI(); if (!toastEl) return;
+    toastEl.innerText = msg; toastEl.style.display = "block";
+    cancelToast?.();
+    cancelToast = scope.timeout(() => { toastEl.style.display = "none"; }, dur * 1000);
   }
 
-  function getLevelProgress() {
-    if (profile.level >= 10) return 1;
-    const prev = cumXP[profile.level - 1], next = cumXP[profile.level];
-    return Math.max(0, Math.min(1, (profile.xp - prev) / Math.max(1, next - prev)));
+  function ensurePhonePool() {
+    if (phoneReady || !window._nbuScene || typeof THREE === "undefined") return;
+    phoneReady = true;
+    const geo = new THREE.BoxGeometry(0.095, 0.175, 0.02), col = new THREE.Color(0x0ea5e9).convertSRGBToLinear();
+    const mat = new THREE.MeshStandardMaterial({ color: col, emissive: new THREE.Color(0x38bdf8), emissiveIntensity: 2.2, roughness: 0.22, metalness: 0.1 });
+    for (let i = 0; i < MAX_PHONES; i++) { const m = new THREE.Mesh(geo, mat); m.visible = false; window._nbuScene.add(m); phonePool.push({ mesh: m, owner: null }); }
   }
-
-  function refreshProfileUI() {
-    if (!uiReady) return;
-    const lvEl = document.getElementById("nbu-xp-lv"), ttEl = document.getElementById("nbu-xp-title"), fillEl = document.getElementById("nbu-xp-fill");
-    if (lvEl) lvEl.textContent = `Lv.${profile.level}`;
-    if (ttEl) ttEl.textContent = RANK_TITLES[Math.min(9, Math.max(0, profile.level - 1))];
-    if (fillEl) fillEl.style.width = `${(getLevelProgress() * 100).toFixed(1)}%`;
+  function acquirePhone(a) {
+    if (a.phoneSlot) return a.phoneSlot.mesh;
+    ensurePhonePool();
+    for (let i = 0; i < phonePool.length; i++) if (!phonePool[i].owner) { phonePool[i].owner = a; a.phoneSlot = phonePool[i]; phonePool[i].mesh.visible = true; return phonePool[i].mesh; }
+    return null;
   }
+  function releasePhone(a) { if (!a.phoneSlot) return; a.phoneSlot.mesh.visible = false; a.phoneSlot.owner = null; a.phoneSlot = null; }
 
-  function showToast(msg) {
-    ensureUI(); if (!xpToastEl) return;
-    xpToastEl.textContent = msg; xpToastEl.classList.add("show");
-    clearTimeout(xpToastT); xpToastT = setTimeout(() => xpToastEl.classList.remove("show"), 2500);
+  const getPos = (a) => (a.mesh ? a.mesh.position : (a.student && a.student.holder ? a.student.holder.position : null));
+  const getYaw = (a) => (a.mesh ? ((a.mesh.userData && typeof a.mesh.userData.curYaw === "number") ? a.mesh.userData.curYaw : a.mesh.rotation.y) : (a.student ? (typeof a.student.yaw === "number" ? a.student.yaw : a.student.holder.rotation.y) : 0));
+  function setYaw(a, y) {
+    if (a.mesh && a.mesh.userData) { a.mesh.userData.curYaw = y; if (a.mesh.userData.model3d) a.mesh.userData.model3d.rotation.y = y; }
+    else if (a.student) { a.student.yaw = y; if (a.student.holder) a.student.holder.rotation.y = y; }
   }
-
-  function addXP(amount, reason) {
-    const add = Math.round(Number(amount) || 0);
-    if (add <= 0) return profile.level;
-    ensureUI(); profile.xp += add; let leveled = false;
-    while (profile.level < 10 && profile.xp >= cumXP[profile.level]) { profile.level++; leveled = true; }
-    saveProfile(); refreshProfileUI();
-    if (leveled) {
-      showToast(`★ 升级 Lv.${profile.level}「${RANK_TITLES[profile.level - 1]}」!`);
-      window.NBUAudioFX?.playLevelUp?.();
-      window.NBURageCore?.emit?.("player:levelup", { level: profile.level, title: RANK_TITLES[profile.level - 1] });
-    } else if (reason) showToast(`+${add} XP · ${reason}`);
-    return profile.level;
-  }
-
-  function makeStrobeTex() {
-    if (strobeTex) return strobeTex;
-    const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d");
-    const gr = g.createRadialGradient(32, 32, 3, 32, 32, 30);
-    gr.addColorStop(0, "rgba(255,255,255,1)"); gr.addColorStop(0.45, "rgba(255,255,255,0.65)"); gr.addColorStop(1, "rgba(255,255,255,0)");
-    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
-    strobeTex = new THREE.CanvasTexture(c); strobeTex.encoding = THREE.sRGBEncoding; return strobeTex;
-  }
-
-  function buildGuardMesh(mNavy, mSkin, mGold, mDark) {
-    const g = new THREE.Group(), kit = window._nbuAssetKit;
-    if (kit && kit.DISK_SHADOW && kit.MAT_LIFE_SHADOW) {
-      const sh = new THREE.Mesh(kit.DISK_SHADOW, kit.MAT_LIFE_SHADOW); sh.scale.setScalar(0.45); sh.rotation.x = -Math.PI * 0.5; sh.position.y = 0.018; g.add(sh);
+  function setArmRaise(a, rad) {
+    if (a.student && a.student.rig && a.student.rig.armR) { a.student.rig.armR.rotation.x = rad; return; }
+    if (a.mesh) {
+      const ik = window.NBULocomotionIK ? window.NBULocomotionIK.bindRig(a.mesh) : (a.mesh.userData && a.mesh.userData.ik);
+      if (ik && ik.ArmR) ik.ArmR.rotation.x = (ik.armBaseX || 0) - rad;
     }
-    if (kit && kit.loadGLB) {
-      kit.loadGLB("assets/external_3d/packed/student_real.glb").then((stu) => {
-        if (!stu) return;
-        stu.scale.setScalar(1.78 / 1.72); stu.rotation.y = Math.PI;
-        if (kit.applyStudentOutfit) kit.applyStudentOutfit(stu, "guard");
-        const by = {}; stu.updateMatrixWorld(true);
-        stu.traverse((o) => { if (o.name) by[o.name] = o; if (/Student_(Backpack|Strap)/.test(o.name || "")) o.visible = false; });
-        const mk = (px, py, ns) => { const piv = new THREE.Group(); piv.position.set(px, py, 0); stu.add(piv); piv.updateMatrixWorld(true); ns.forEach((n) => { if (by[n] && by[n].parent) piv.attach(by[n]); }); return piv; };
-        g.userData.legR = mk(0.088, 0.80, ["Student_Leg_1", "Student_Shoe_1"]);
-        g.userData.legL = mk(-0.088, 0.80, ["Student_Leg_-1", "Student_Shoe_-1"]);
-        g.userData.armR = mk(0.19, 1.30, ["Student_Arm_1", "Student_Hand_1"]);
-        g.userData.armL = mk(-0.19, 1.30, ["Student_Arm_-1", "Student_Hand_-1"]);
-        const chestBadge = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.072, 0.022), mGold); chestBadge.position.set(0.072, 1.21, -0.132); stu.add(chestBadge);
-        const mVest = new THREE.MeshStandardMaterial({ color: 0xd9f99d, emissive: 0x84cc16, emissiveIntensity: 0.45, roughness: 0.4 });
-        const vestBand = new THREE.Mesh(new THREE.BoxGeometry(0.37, 0.065, 0.255), mVest); vestBand.position.set(0, 1.04, 0); stu.add(vestBand);
-        const shades = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.036, 0.045), mDark); shades.position.set(0, 1.545, -0.112); stu.add(shades);
-        const baton = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.46, 8), mDark); baton.position.set(0.02, -0.34, -0.14); baton.rotation.x = Math.PI * 0.42; g.userData.armR.add(baton);
-        const capCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.128, 0.118, 0.085, 12), mNavy); capCrown.position.set(0, 1.665, -0.012); stu.add(capCrown);
-        const capBand = new THREE.Mesh(new THREE.CylinderGeometry(0.120, 0.120, 0.024, 12), mDark); capBand.position.set(0, 1.622, -0.012); stu.add(capBand);
-        const capBrim = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.018, 0.11), mDark); capBrim.position.set(0, 1.615, -0.122); capBrim.rotation.x = 0.16; stu.add(capBrim);
-        const capBadge = new THREE.Mesh(new THREE.BoxGeometry(0.040, 0.040, 0.020), mGold); capBadge.position.set(0, 1.658, -0.124); stu.add(capBadge);
-        g.add(stu);
-      });
-    }
-    return g;
+  }
+  const say = (a, text, dur = 3.5) => { a.bubbleText = text; a.bubbleTimer = dur; };
+  function setState(a, st, timer) {
+    if ((a.state === "RECORD_PHONE" || a.state === "CALL_SECURITY") && st !== "RECORD_PHONE" && st !== "CALL_SECURITY") releasePhone(a);
+    a.state = st; a.stateTimer = timer; if (st === "CALL_SECURITY") a.callEmitted = false;
+    emitCore("npc:react", { id: a.id, state: st, isHero: a.isHero });
   }
 
-  function buildPatrolCarMesh(mWhite, mNavy, mDark, mGlass) {
-    const g = new THREE.Group(), tex = makeStrobeTex();
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.62, 3.85), mWhite); body.position.y = 0.56; g.add(body);
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.18, 3.88), mNavy); stripe.position.y = 0.54; g.add(stripe);
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.58, 1.95), mGlass); cabin.position.set(0, 1.12, -0.15); g.add(cabin);
-    const wGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10); wGeo.rotateZ(Math.PI * 0.5);
-    [[-0.86, 1.2], [0.86, 1.2], [-0.86, -1.2], [0.86, -1.2]].forEach(([wx, wz]) => { const w = new THREE.Mesh(wGeo, mDark); w.position.set(wx, 0.32, wz); g.add(w); });
-    const strobeL = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color: 0xff2a2a, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
-    const strobeR = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color: 0x3b82f6, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
-    strobeL.position.set(-0.30, 1.56, -0.1); strobeL.scale.set(1.25, 1.25, 1); g.add(strobeL);
-    strobeR.position.set(0.30, 1.56, -0.1); strobeR.scale.set(1.25, 1.25, 1); g.add(strobeR);
-    g.userData.strobeL = strobeL; g.userData.strobeR = strobeR; return g;
+  function makeAgent(id, isHero, name, role, pers, bravery, rel, mesh, stu, questId, meta, hx, hz) {
+    return { id, isHero, name, role, personality: pers, bravery, relationship: rel, state: "AMBIENT", stateTimer: 0, provokeCount: 0, greetedToday: false, lastEventX: hx, lastEventZ: hz, bubbleText: "", bubbleTimer: 0, waveT: 0, hopT: 0, callEmitted: false, mesh, student: stu, phoneSlot: null, questId, meta, homeX: hx, homeZ: hz, curiousAwayT: 0 };
   }
-
-  function buildDroneMesh(mDark) {
-    const g = new THREE.Group();
-    g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.26, 0.18, 10), mDark));
-    const led = new THREE.Mesh(new THREE.SphereGeometry(0.10, 8, 6), new THREE.MeshBasicMaterial({ color: 0x38bdf8 })); led.position.y = -0.12; g.add(led);
-    const armGeo = new THREE.BoxGeometry(1.18, 0.05, 0.08), rotGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.02, 8);
-    const rotMat = new THREE.MeshBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.55 });
-    [Math.PI * 0.25, -Math.PI * 0.25].forEach((ry) => { const a = new THREE.Mesh(armGeo, mDark); a.rotation.y = ry; g.add(a); });
-    const rotors = [[-0.42, -0.42], [0.42, -0.42], [-0.42, 0.42], [0.42, 0.42]].map(([rx, rz]) => { const r = new THREE.Mesh(rotGeo, rotMat); r.position.set(rx, 0.08, rz); g.add(r); return r; });
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(4.2, 14.0, 14, 1, true), new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.16, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }));
-    cone.position.y = -7.0; g.add(cone);
-    g.userData.rotors = rotors; g.userData.cone = cone; return g;
+  function registerHero(mesh) {
+    heroBound.add(mesh);
+    const n = mesh.userData.npc, m = HERO_META[n.fam] || { id: "hero_" + n.fam, personality: "cheerful", bravery: 0.6, questId: null };
+    agents.push(makeAgent(m.id, true, n.name, n.role, m.personality, m.bravery, typeof saved.rel[m.id] === "number" ? saved.rel[m.id] : 0, mesh, null, m.questId, m, n.x, n.z));
   }
-
-  function buildBarricadeMesh(mRed, mWhite, mDark) {
-    const g = new THREE.Group();
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.34, 0.12), mRed); rail.position.y = 0.84; g.add(rail);
-    const mid = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.35, 0.13), mWhite); mid.position.y = 0.84; g.add(mid);
-    const postGeo = new THREE.BoxGeometry(0.10, 1.02, 0.48);
-    [-1.45, 1.45].forEach((px) => { const p = new THREE.Mesh(postGeo, mDark); p.position.set(px, 0.51, 0); g.add(p); });
-    return g;
-  }
-
-  function ensureUnits(scene) {
-    if (unitsReady || !scene) return;
-    unitsReady = true; unitsRoot = new THREE.Group(); unitsRoot.name = "NBU_Wanted_Units"; scene.add(unitsRoot);
-    const mk = (hex, r, m) => new THREE.MeshStandardMaterial({ color: srgb(hex), roughness: r, metalness: m });
-    const mNavy = mk(0x162b4d, 0.56, 0.12), mWhite = mk(0xf1f5f9, 0.32, 0.20), mDark = mk(0x161f2e, 0.64, 0.18);
-    const mSkin = mk(0xd8a684, 0.72, 0.02), mGold = mk(0xfacc15, 0.28, 0.72), mGlass = mk(0x0f172a, 0.18, 0.50), mRed = mk(0xdc2626, 0.38, 0.20);
-    for (let i = 0; i < 3; i++) { const m = buildGuardMesh(mNavy, mSkin, mGold, mDark); m.visible = false; unitsRoot.add(m); guards.push({ m, active: false, pos: new THREE.Vector3(), yaw: 0, spd: 5.0, sightR: 22, halfFov: Math.cos(Math.PI / 3), phase: i * 1.7, empTimer: 0, laughStun: 0 }); }
-    for (let i = 0; i < 2; i++) { const m = buildPatrolCarMesh(mWhite, mNavy, mDark, mGlass); m.visible = false; unitsRoot.add(m); cars.push({ m, active: false, pos: new THREE.Vector3(), yaw: 0, spd: 13.5, sightR: 30, halfFov: Math.cos(Math.PI * 0.28), empTimer: 0 }); }
-    for (let i = 0; i < 3; i++) { const m = buildDroneMesh(mDark); m.visible = false; unitsRoot.add(m); drones.push({ m, active: false, pos: new THREE.Vector3(), yaw: 0, spd: 16.0, sightR: 48, halfFov: -1, phase: i * 2.1, empTimer: 0 }); }
-    for (let i = 0; i < 4; i++) { const m = buildBarricadeMesh(mRed, mWhite, mDark); m.visible = false; unitsRoot.add(m); barricades.push({ m, active: false, pos: new THREE.Vector3() }); }
-  }
-
-  function spawnAround(pos, dist, ang) {
-    let x = Math.max(-1080, Math.min(680, pos.x + Math.cos(ang) * dist)), z = Math.max(-1280, Math.min(280, pos.z + Math.sin(ang) * dist));
-    let y = groundY(x, z, 0.14);
-    if (window.NBUCollision && window.NBUCollision.findSafeSpot) {
-      const s = window.NBUCollision.findSafeSpot(x, z, y, 1.4, 1 | 2 | 4 | 8 | 16, 18);
-      if (s) { x = s.x; z = s.z; y = groundY(x, z, 0.14); }
-    }
-    return _vTmp.set(x, y, z);
-  }
-
-  function syncUnitRoster(scene, refPos) {
-    if (stars <= 0) {
-      if (unitsReady) { [guards, cars, drones, barricades].forEach((arr) => arr.forEach((u) => { u.active = false; u.m.visible = false; })); }
-      if (window.NBUCollision?.upsertDynamicOBB) for (let i = 0; i < 4; i++) window.NBUCollision.upsertDynamicOBB("barricade_" + i, 0, 0, 1.75, 0.32, 0, 0, 1.2, 8, true);
-      if (window.NBUCollision?.upsertDynamicCyl) for (let i = 0; i < guards.length; i++) window.NBUCollision.upsertDynamicCyl("wanted_guard_" + i, 0, 0, 0.1, -5, -4, 64, true);
-      if (lockdownOn) { lockdownOn = false; window.NBUCampusLife?.setGateLockdown?.(false); }
-      return;
-    }
-    if (!unitsReady && scene) ensureUnits(scene);
-    if (!unitsReady || !refPos) return;
-    const wantG = stars >= 5 ? 3 : 2, wantC = stars >= 4 ? 2 : (stars >= 2 ? 1 : 0), wantD = stars >= 5 ? 3 : (stars >= 3 ? 2 : 0), wantB = stars >= 4 ? 4 : 0;
-    for (let i = 0; i < guards.length; i++) {
-      const u = guards[i], on = i < wantG;
-      if (on && !u.active) { const sp = spawnAround(refPos, 24 + i * 7, i * 2.2 + 0.6); u.pos.copy(sp); u.m.position.copy(sp); u.empTimer = u.laughStun = 0; }
-      u.active = on; u.m.visible = on;
-    }
-    for (let i = 0; i < cars.length; i++) {
-      const u = cars[i], on = i < wantC; u.spd = stars >= 5 ? 17.5 : (stars >= 4 ? 14.5 : 13.5);
-      if (on && !u.active) { const sp = spawnAround(refPos, 46 + i * 14, i * Math.PI + 0.4); u.pos.copy(sp); u.m.position.copy(sp); u.empTimer = 0; }
-      u.active = on; u.m.visible = on;
-    }
-    for (let i = 0; i < drones.length; i++) {
-      const u = drones[i], on = i < wantD; u.spd = stars >= 5 ? 17.5 : 16.0;
-      if (on && !u.active) { const sp = spawnAround(refPos, 38 + i * 12, i * 2.1); u.pos.set(sp.x, sp.y + 14.0, sp.z); u.m.position.copy(u.pos); u.empTimer = 0; }
-      u.active = on; u.m.visible = on;
-    }
-    const wantLock = stars >= 2;
-    if (wantLock !== lockdownOn) { lockdownOn = wantLock; window.NBUCampusLife?.setGateLockdown?.(wantLock); }
-    for (let i = 0; i < barricades.length; i++) {
-      const b = barricades[i], on = i < wantB;
-      if (on && !b.active) {
-        const ck = BARRICADE_CHOKES[i % BARRICADE_CHOKES.length], local = Math.hypot(refPos.x - ck[0], refPos.z - ck[1]) > 95;
-        const bx = local ? refPos.x + Math.cos(i * 1.57) * 28 : ck[0], bz = local ? refPos.z + Math.sin(i * 1.57) * 28 : ck[1];
-        b.pos.set(bx, groundY(bx, bz, 0.14), bz); b.m.position.copy(b.pos); b.m.rotation.y = local ? i * 1.57 : ck[2];
+  function syncRoster() {
+    const heroes = Array.isArray(window._nbuNpcMeshes) && window._nbuNpcMeshes.length ? window._nbuNpcMeshes : null;
+    if (heroes) { for (let i = 0; i < heroes.length; i++) if (heroes[i] && !heroBound.has(heroes[i])) registerHero(heroes[i]); }
+    else if (window._nbuScene) { const sc = window._nbuScene.children; for (let i = 0; i < sc.length; i++) if (sc[i] && sc[i].userData && sc[i].userData.npc && !heroBound.has(sc[i])) registerHero(sc[i]); }
+    const stus = window.NBUCampusLife && typeof window.NBUCampusLife.getStudents === "function" ? window.NBUCampusLife.getStudents() : null;
+    if (Array.isArray(stus)) {
+      for (let i = 0; i < stus.length; i++) {
+        const s = stus[i]; if (!s || studentBound.has(s)) continue;
+        studentBound.add(s);
+        agents.push(makeAgent("stu_" + i, false, STU_NAMES[i % STU_NAMES.length], "校园漫步", STU_PERS[i % STU_PERS.length], 0.32 + ((i * 37) % 10) * 0.068, 0, null, s, null, null, s.x || 0, s.z || 0));
       }
-      b.active = on; b.m.visible = on;
-      if (window.NBUCollision && window.NBUCollision.upsertDynamicOBB) window.NBUCollision.upsertDynamicOBB("barricade_" + i, b.pos.x, b.pos.z, 1.75, 0.32, b.m.rotation.y, b.pos.y, b.pos.y + 1.2, 8, !on);
     }
   }
 
-  function hasUnitLOS(u, pPos, isDrone, hitsSolid) {
-    if (!u.active || u.empTimer > 0 || u.laughStun > 0) return false;
-    const dx = pPos.x - u.pos.x, dz = pPos.z - u.pos.z, d = Math.hypot(dx, dz);
-    if (isDrone) return d <= 12.5;
-    if (d > u.sightR) return false;
-    if (d > 2.0 && (Math.sin(u.yaw) * dx + Math.cos(u.yaw) * dz) / d < u.halfFov) return false;
-    if (typeof hitsSolid === "function" && d > 3.0) {
-      const steps = Math.min(4, Math.ceil(d / 7));
-      for (let s = 1; s < steps; s++) if (hitsSolid(u.pos.x + dx * (s - 1) / steps, u.pos.z + dz * (s - 1) / steps, u.pos.x + dx * s / steps, u.pos.z + dz * s / steps)) return false;
+  function findNearestUnvisited(px, pz) {
+    let vis = new Set();
+    try { const arr = JSON.parse(localStorage.getItem(PASSPORT_KEY) || "[]"); if (Array.isArray(arr)) arr.forEach((x) => vis.add(x)); } catch (_) {}
+    let best = null, bestD = 1e9;
+    for (let i = 0; i < LANDMARKS.length; i++) {
+      const lm = LANDMARKS[i]; if (vis.has(lm[0])) continue;
+      const d = Math.hypot(lm[2] - px, lm[3] - pz); if (d < bestD) { bestD = d; best = lm; }
     }
+    const prog = window.NBUMissions && typeof window.NBUMissions.getProgress === "function" ? window.NBUMissions.getProgress() : { done: vis.size, total: LANDMARKS.length };
+    if (!best) return `太强了！全校 ${prog.total}/${prog.total} 处地标已经全部打卡完毕！`;
+    const deg = (Math.atan2(best[2] - px, -(best[3] - pz)) * 180 / Math.PI + 360) % 360;
+    return `往${DIRS_8[Math.round(deg / 45) % 8]}走约 ${Math.round(bestD)}m 是「${best[1]}」（打卡 ${prog.done}/${prog.total}）！`;
+  }
+
+  function addRel(a, delta) { a.relationship = clamp(a.relationship + delta, -100, 100); if (a.isHero) { saved.rel[a.id] = a.relationship; persist(); } }
+  function completeQuest(qid, giver) {
+    const q = QUEST_DEFS[qid]; if (!q || saved.doneQuests.includes(qid)) return;
+    saved.doneQuests.push(qid); if (saved.activeQuest === qid) saved.activeQuest = null; persist();
+    emitCore("xp:gain", { amount: q.xp, reason: "quest:" + qid });
+    window.NBUMissions?.addCash?.(q.xp * 3);
+    emitCore("quest:complete", { id: qid, xp: q.xp, bikeBoost: qid === "q_track_lap" ? 0.15 : 0 });
+    if (giver) { addRel(giver, qid === "q_lib_book" ? 50 : 20); say(giver, `任务完成！+${q.xp} XP · ${q.reward}`, 4.5); }
+    showToast(`✓ 微任务完成「${q.title}」+${q.xp} XP · +$${q.xp * 3}`, 4.2);
+    window.NBUAudioFX?.playLevelUp?.();
+  }
+
+  function getQuestCatalog() {
+    return Object.keys(QUEST_DEFS).map((id) => {
+      const q = QUEST_DEFS[id];
+      const status = saved.doneQuests.includes(id) ? "done" : (saved.activeQuest === id ? "active" : "open");
+      return { id, ...q, status };
+    });
+  }
+
+  function startOrTrackQuest(qid) {
+    const q = QUEST_DEFS[qid]; if (!q) return false;
+    if (!saved.doneQuests.includes(qid)) {
+      saved.activeQuest = qid; persist();
+      qRun.lib2F = qRun.lib3F = qRun.clock2F = qRun.bellRung = false; qRun.ptsHover = 0; qRun.trackMask = 0;
+    }
+    window.exitCampusCar?.(); window.standUpFromBench?.();
+    if (window.isInsideBuilding?.()) window.exitBuilding?.(window._nbuPlayerPos);
+    window.setMode?.("walk");
+    window.goZone?.(q.zone);
+    showToast(`微任务「${q.title}」：${q.desc}`, 4.5);
     return true;
   }
 
-  function reportCrime(heatDelta, pos) {
-    if (window.NBUArcade?.isBusted?.()) return;
-    const prevStars = stars;
-    heat = Math.max(0, Math.min(500, heat + (Number(heatDelta) || 20))); stars = computeStars(heat);
-    if (pos) lkp.set(pos.x || 0, Number.isFinite(pos.y) ? pos.y : groundY(pos.x || 0, pos.z || 0, 0.14), pos.z || 0);
-    else if (window._nbuPlayerPos) lkp.copy(window._nbuPlayerPos);
-    if (stars <= 0) return;
-    state = "ACTIVE_LOS"; searchTimer = SEARCH_TIMERS[stars - 1]; losLostTimer = 0; indoorToastShown = false;
-    ensureUI(); syncUnitRoster(window._nbuScene, lkp);
-    if (stars > prevStars) {
-      window.NBUAudioFX?.playWhistle?.();
-      if (stars >= 2) window.NBUArcade?.broadcastPA?.(stars);
-    }
-  }
-
-  function syncSiren(on) {
-    const want = !!on;
-    if (want === sirenPlaying) return;
-    sirenPlaying = want;
-    window.NBUAudioFX?.playSiren?.(want);
-  }
-
-  function clearWanted() {
-    state = "OFF"; heat = 0; stars = 0; searchTimer = 0; losLostTimer = 0; cooldownTimer = 0; arrestProgress = 0; indoorToastShown = false;
-    window.NBUArcade?.updateArrestMeter?.(0);
-    syncSiren(false); syncUnitRoster(window._nbuScene, null); syncWantedHUD(true);
-  }
-
-  function stunGuardsByLaugh(pos, radius = 30, dur = 3.0) {
-    if (!pos) return 0;
-    let cnt = 0;
-    guards.forEach((g) => {
-      if (g.active && Math.hypot(g.pos.x - pos.x, g.pos.z - pos.z) <= radius) { g.laughStun = Math.max(g.laughStun, dur); cnt++; }
-    });
-    if (cnt > 0) showToast(`大笑共振！${cnt}名保安被逗得笑停 ${dur}s！`);
-    return cnt;
-  }
-
-  function scareGuardsAndEmpDrones(pos, radius = 26, empDur = 4.5) {
-    if (!pos) return;
-    let gCnt = 0, dCnt = 0;
-    guards.forEach((g) => {
-      if (!g.active) return;
-      const dx = g.pos.x - pos.x, dz = g.pos.z - pos.z, d = Math.hypot(dx, dz);
-      if (d <= radius) {
-        const inv = 1 / (d + 0.01); g.pos.x += dx * inv * 7.5; g.pos.z += dz * inv * 7.5; g.m.position.copy(g.pos);
-        g.laughStun = Math.max(g.laughStun, 2.5); gCnt++;
+  function triggerAction(num) {
+    const a = socialTarget; if (!a || lastInside || !lastWalkMode) return false;
+    const pos = getPos(a), pPos = lastPlayerPos || window._nbuPlayerPos;
+    if (pos && pPos) setYaw(a, Math.atan2(pPos.x - pos.x, pPos.z - pos.z));
+    if (num === 1) {
+      addRel(a, 12); a.waveT = 1.4; setState(a, "REACT_SPEECH", 3.5);
+      say(a, GREET_LINES[a.personality] || GREET_LINES.cheerful, 3.6);
+      if (!a.greetedToday) { a.greetedToday = true; emitCore("xp:gain", { amount: 10, reason: "greet" }); }
+    } else if (num === 2) {
+      addRel(a, a.personality === "duty" ? -6 : 18); a.hopT = 0.65; setState(a, "REACT_SPEECH", 3.5);
+      if (window.NBUAudioFX && window.NBUAudioFX.playNaiVoice) window.NBUAudioFX.playNaiVoice();
+      say(a, a.personality === "duty" ? "严肃点同学，别在岗亭整活！" : "哈哈哈嘎嘎提拉赛！太会整活了！", 3.6);
+    } else if (num === 3) {
+      addRel(a, 4); setState(a, "REACT_SPEECH", 4.2);
+      say(a, findNearestUnvisited(pPos ? pPos.x : (pos ? pos.x : 0), pPos ? pPos.z : (pos ? pos.z : 0)), 4.4);
+    } else if (num === 4) {
+      const qid = a.questId, q = qid ? QUEST_DEFS[qid] : null;
+      if (q) {
+        if (saved.doneQuests.includes(qid)) {
+          setState(a, "REACT_SPEECH", 3.5); say(a, `「${q.title}」已完成！想去楼里逛逛吗？`, 3.5);
+          if (a.meta && a.meta.enter && window.enterBuildingQuick) window.enterBuildingQuick(a.meta.enter);
+          else if (a.meta && a.meta.drone && window.toggleDrone) window.toggleDrone();
+        } else if (saved.activeQuest === qid) { setState(a, "REACT_SPEECH", 3.8); say(a, `进行中：${q.desc}`, 4.0); }
+        else {
+          saved.activeQuest = qid; persist();
+          qRun.lib2F = qRun.lib3F = qRun.clock2F = qRun.bellRung = false; qRun.ptsHover = 0; qRun.trackMask = 0;
+          setState(a, "REACT_SPEECH", 4.2); say(a, `新任务「${q.title}」：${q.desc}`, 4.5);
+          showToast(`接取任务「${q.title}」：${q.desc}`, 4.0);
+        }
+      } else {
+        setState(a, "REACT_SPEECH", 3.5);
+        say(a, a.meta && typeof a.meta.zone === "number" ? "前面就是东校区大门，下方地标栏也能一键传送！" : "去南门、图书馆、钟楼、潘院或体育场找奶蛙领任务吧！", 3.8);
       }
-    });
-    drones.forEach((d) => {
-      if (d.active && Math.hypot(d.pos.x - pos.x, d.pos.z - pos.z) <= radius + 12) { d.empTimer = Math.max(d.empTimer, empDur); dCnt++; }
-    });
-    if (gCnt || dCnt) showToast(`猛兽威慑！震退${gCnt}名保安、瘫痪${dCnt}架无人机！`);
+    } else if (num === 5) {
+      addRel(a, -35); a.provokeCount++;
+      const ex = pPos ? pPos.x : (pos ? pos.x : 0), ez = pPos ? pPos.z : (pos ? pos.z : 0);
+      a.lastEventX = ex; a.lastEventZ = ez;
+      if (a.provokeCount === 1) {
+        setState(a, "REACT_SPEECH", 3.5);
+        say(a, a.personality === "duty" ? "⚠警告一次！请遵守宁大校园秩序！" : "同学素质呢？别找事啊！", 3.6);
+      } else if (a.personality === "duty" || a.personality === "scholar") {
+        setState(a, "CALL_SECURITY", 2.8); say(a, "保卫处吗！有人在校园里蓄意挑衅！", 3.2);
+      } else if (a.personality === "tiktoker" || a.personality === "artist" || a.bravery >= 0.45) {
+        setState(a, "RECORD_PHONE", 6.0); say(a, "卧槽大新闻！发抖音！", 4.0);
+        emitCore("crime:event", { heat: 18, reason: "provoke", pos: { x: ex, z: ez }, sourceId: a.id });
+      } else {
+        setState(a, "FLEE", 9.0); say(a, "救命啊有人闹事！", 3.6);
+        emitCore("crime:event", { heat: 18, reason: "provoke", pos: { x: ex, z: ez }, sourceId: a.id });
+      }
+    }
+    refreshBarUI(); return true;
   }
 
-  let _msEl = null, _wsS1 = null, _wsS2 = null, _lastHudKey = "", _lastVig = "";
-  const _stateOut = { state: "OFF", heat: 0, stars: 0, searchTimer: 0, arrestProgress: 0, lkp: { x: 0, y: 0, z: 0 } };
-  function syncWantedHUD(blinkOn) {
-    const show = stars > 0 && !(window.NBUDestruction?.isActive?.()), sec = state === "SEARCHING_LKP" ? Math.ceil(searchTimer) : 0;
-    const key = `${stars}|${state}|${blinkOn ? 1 : 0}|${show ? 1 : 0}|${sec}`;
-    if (key !== _lastHudKey) {
-      _lastHudKey = key;
-      const str = "★".repeat(stars) + "☆".repeat(5 - stars), op = (state === "SEARCHING_LKP" && !blinkOn) ? "0.28" : "1.0";
-      if (!_msEl) _msEl = document.getElementById("missile-stars");
-      if (_msEl) { _msEl.textContent = str; _msEl.style.opacity = op; _msEl.style.color = state === "ACTIVE_LOS" ? "#f87171" : "#fbbf24"; }
-      if (wantedStripEl) {
-        wantedStripEl.style.display = show ? "inline-flex" : "none";
-        if (show) {
-          if (!_wsS1) { _wsS1 = document.createElement("span"); _wsS2 = document.createElement("span"); _wsS2.className = "ws-sub"; wantedStripEl.replaceChildren(_wsS1, _wsS2); }
-          _wsS1.textContent = str; _wsS1.style.opacity = op;
-          _wsS2.textContent = state === "SEARCHING_LKP" ? `搜索 ${sec}s` : (state === "COOLDOWN" ? "摆脱中" : "通缉");
+  function handleChaosEvent(ex, ez, hearR, severe, isEmp, isWater) {
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i], p = getPos(a); if (!p) continue;
+      const d = Math.hypot(p.x - ex, p.z - ez); if (d > hearR) continue;
+      a.lastEventX = ex; a.lastEventZ = ez;
+      if (severe) {
+        if (d <= 9.5 || (d <= 26.0 && a.bravery < 0.36)) { setState(a, "FLEE", 9.0); say(a, isEmp ? "手机烧了快跑啊！" : FLEE_LINES[i % FLEE_LINES.length], 3.5); }
+        else if (d <= 44.0 && a.personality !== "duty") { setState(a, "RECORD_PHONE", 6.5); say(a, isEmp ? "全校停电了？！卧槽大新闻！发抖音！" : RECORD_LINES[i % RECORD_LINES.length], 4.2); }
+        else if (d <= 36.0 && a.personality === "duty") { setState(a, "CALL_SECURITY", 2.8); say(a, "紧急通报保卫处！现场发生剧烈震动！", 3.2); }
+        else if (a.state === "AMBIENT") { setState(a, "CURIOUS", 4.0); say(a, "那边怎么这么大动静？", 2.8); }
+      } else if (isWater && d <= 8.5) {
+        if (a.state === "AMBIENT" || a.state === "CURIOUS") { setState(a, "REACT_SPEECH", 3.2); a.hopT = 0.5; say(a, a.personality === "duty" ? "喂！别拿水枪滋人啊！" : "呀！谁拿高压水枪滋我！", 3.2); }
+      } else if (a.state === "AMBIENT" && d <= 12.0) setState(a, "CURIOUS", 3.5);
+    }
+    // Also react nearby 44-roster Naiwas so explosions ripple across the whole campus family
+    const roster = window.NBUNaiFamilyRoster?.getAllNPCs?.();
+    if (Array.isArray(roster) && severe) {
+      let reacted = 0;
+      for (let i = 0; i < roster.length && reacted < 3; i++) {
+        const rn = roster[i]; if (!rn || !rn.mesh?.visible) continue;
+        const d = Math.hypot(rn.x - ex, rn.z - ez);
+        if (d > 10 && d <= hearR * 0.75) {
+          rn.emote = "roast"; rn.hopT = 0.95; reacted++;
+          if (reacted === 1) window.NBUNaiFamilyRoster?.showPanicBubble?.(rn, isEmp ? "WIFI断了嘎嘎嘎！" : "卧槽大新闻！快拍抖音！");
         }
       }
     }
-    if (wantedVignetteEl) {
-      const vShow = stars >= 5 && state !== "OFF", vShadow = vShow ? (Math.sin(strobePhase * 8) > 0 ? "inset 0 0 72px rgba(239,68,68,.44)" : "inset 0 0 72px rgba(59,130,246,.42)") : "";
-      if (vShadow !== _lastVig) { _lastVig = vShadow; wantedVignetteEl.style.display = vShow ? "block" : "none"; if (vShow) wantedVignetteEl.style.boxShadow = vShadow; }
+  }
+
+  function ensureCoreSubs() {
+    const core = window.NBURageCore;
+    if (coreSubbed || !core || typeof core.on !== "function") return;
+    coreSubbed = true;
+    core.on("weapon:fire", (pl) => {
+      const p = (pl && pl.pos) || window._nbuPlayerPos; if (!p) return;
+      const w = (pl && pl.weaponId) || "", heavy = /firework|rpg|emp|mortar/i.test(w), isWater = w === "water_cannon";
+      handleChaosEvent(p.x, p.z, heavy ? 65 : (w === "ball_launcher" ? 20 : 12), heavy, /emp/i.test(w), isWater);
+    });
+    core.on("combat:hit", (pl) => {
+      const p = (pl && pl.pos) || window._nbuPlayerPos; if (!p) return;
+      const w = (pl && pl.weaponId) || "", inten = typeof pl?.intensity === "number" ? pl.intensity : 0.8;
+      const isWater = w === "water_cannon", soft = isWater || w === "melee_baton" || inten < 0.6;
+      const heavy = /firework|rpg|emp|mortar/i.test(w) || (!soft && inten >= 0.7);
+      handleChaosEvent(p.x, p.z, heavy ? 34 : (isWater ? 12 : 16), heavy, /emp/i.test(w), isWater);
+    });
+    core.on("destruction:stage", (pl) => { const p = (pl && pl.pos) || window._nbuPlayerPos; if (p) handleChaosEvent(p.x, p.z, 65, true, false); });
+    core.on("emp:pulse", (pl) => { const p = (pl && pl.pos) || window._nbuPlayerPos; if (p) handleChaosEvent(p.x, p.z, 65, true, true); });
+    core.on("campus:reset", resetTransient);
+  }
+
+  function resetTransient() {
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i]; releasePhone(a);
+      a.state = "AMBIENT"; a.stateTimer = a.provokeCount = a.bubbleTimer = a.waveT = a.hopT = 0; a.callEmitted = false;
     }
+    for (let i = 0; i < bubblePool.length; i++) bubblePool[i].style.display = "none";
   }
 
-  function bindCoreEvents() {
-    if (coreBound || !window.NBURageCore?.on) return;
-    coreBound = true;
-    const on = window.NBURageCore.on.bind(window.NBURageCore);
-    on("crime:event", (p) => reportCrime((p && p.heat) || 25, p && p.pos));
-    on("weapon:fire", (p) => {
-      if (!p) return;
-      const id = p.weaponId;
-      if (id === "fireworks_mortar" || id === "tactical_rpg" || id === "drone_emp") { profile.stats.blasts = (profile.stats.blasts || 0) + 1; reportCrime(45, p.pos); }
-      else if (id === "water_cannon") reportCrime(4, p.pos);
-      else if (id === "ball_launcher") reportCrime(6, p.pos);
-    });
-    on("destruction:stage", (p) => { const stg = (p && p.stage) || 1; reportCrime(stg >= 3 ? 90 : (stg === 2 ? 50 : 30), p && p.pos); if (stg >= 3) addXP(45, "建筑爆破坍塌"); });
-    on("emp:pulse", (p) => {
-      if (!p || !p.pos) return;
-      const r = p.radius || 22, dur = p.dur || 7.0;
-      const stall = (u) => { if (u.active && u.pos.distanceTo(p.pos) <= r) u.empTimer = Math.max(u.empTimer, dur); };
-      cars.forEach(stall); drones.forEach(stall); showToast("EMP 脉冲瘫痪附近巡逻单位 7s");
-    });
-    on("combat:hit", (p) => {
-      if (!p || !p.pos || p.weaponId !== "ball_launcher") return;
-      drones.forEach((d) => { if (d.active && d.pos.distanceTo(p.pos) <= 2.4) d.empTimer = Math.max(d.empTimer, 7.0); });
-    });
-    on("stamp:collected", () => addXP(65, "实景地标打卡"));
-    on("xp:gain", (p) => { if (p && p.amount) addXP(p.amount, p.reason || ""); });
-    on("campus:reset", clearWanted);
-  }
-
-  function stepGroundUnit(u, tx, tz, dt, hitsSolid, stopDist, isCar) {
-    if (u.empTimer > 0) { u.empTimer = Math.max(0, u.empTimer - dt); return; }
-    if (u.laughStun > 0) {
-      u.laughStun = Math.max(0, u.laughStun - dt);
-      u.m.position.y = u.pos.y + Math.abs(Math.sin(strobePhase * 14)) * 0.25;
-      u.m.rotation.z = Math.sin(strobePhase * 18) * 0.16;
-      return;
+  scope.defer(window.NBUKernel.input.bind({ id: 'social_bell', code: 'KeyB', priority: 580, run() {
+    if (saved.activeQuest === "q_clock_1029") qRun.bellRung = true;
+    return false; // Let audio_keys play the bell too.
+  }}));
+  scope.defer(window.NBUKernel.input.bind({ id: 'social_actions', priority: 580,
+    codes: ['Digit1','Digit2','Digit3','Digit4','Digit5'], run(e) {
+      if (!socialTarget || lastInside || !lastWalkMode || window.isInsideBuilding?.()) return false;
+      if (window.NBUWeaponWheel?.isWheelOpen?.() || window.NBUWeaponWheel?.isOpen?.()) return false;
+      if (!triggerAction(Number(e.code[5]))) return false;
+      e.stopImmediatePropagation();
+      return true;
     }
-    u.m.rotation.z = 0;
-    const dx = tx - u.pos.x, dz = tz - u.pos.z, d = Math.hypot(dx, dz);
-    if (d <= stopDist) return;
-    let dy = ((Math.atan2(dx, dz) - u.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
-    if (dy < -Math.PI) dy += Math.PI * 2;
-    u.yaw += dy * Math.min(1, dt * (isCar ? 4.5 : 7.5));
-    const mv = Math.min(d - stopDist * 0.5, u.spd * dt), nx = u.pos.x + Math.sin(u.yaw) * mv, nz = u.pos.z + Math.cos(u.yaw) * mv;
-    if (window.NBUCollision) {
-      const r = isCar ? window.NBUCollision.resolveVehicleMove(u.pos.x, u.pos.z, nx, nz, u.pos.y, 0.92, 1.95, u.yaw, 1 | 2 | 4 | 8 | 16) : window.NBUCollision.resolveCircleMove(u.pos.x, u.pos.z, nx, nz, u.pos.y, 0.45, 1 | 2 | 4 | 8 | 16);
-      u.pos.x = r.x; u.pos.z = r.z; if (r.hit) u.yaw += 3.6 * dt;
-    } else if (typeof hitsSolid !== "function" || !hitsSolid(u.pos.x, u.pos.z, nx, nz)) { u.pos.x = nx; u.pos.z = nz; } else u.yaw += 5.4 * dt;
-    u.pos.y = groundY(u.pos.x, u.pos.z, u.pos.y); u.m.position.copy(u.pos); u.m.rotation.y = u.yaw;
+  }));
+
+  function refreshBarUI() {
+    if (!barEl) return;
+    if (!socialTarget) { barEl.style.display = "none"; return; }
+    const a = socialTarget, r = a.relationship, q = a.questId ? QUEST_DEFS[a.questId] : null;
+    barTitleEl.innerText = `${a.name} · ${a.role}`;
+    barRelEl.innerText = r >= 20 ? `友好 +${r}` : (r <= -20 ? `戒备 ${r}` : `好感 ${r}`);
+    if (barBtns[3]) barBtns[3].innerText = q ? (saved.doneQuests.includes(a.questId) ? "4 进楼" : (saved.activeQuest === a.questId ? "4 进度" : "4 任务")) : "4 互动";
+    barEl.style.display = "flex";
+
   }
 
-  function update(simDt, realDt, ctx) {
-    if (!coreBound) bindCoreEvents();
-    window.NBUArcade?.update?.(simDt, realDt, ctx);
-    if (!uiReady && ctx && (ctx.walkMode || stars > 0)) ensureUI();
-    if (state === "OFF" || window.NBUArcade?.isBusted?.()) { syncSiren(false); return; }
-    const inside = !!(ctx && ctx.inside) || !!(window.isInsideBuilding && window.isInsideBuilding());
-    const pPos = (ctx && ctx.playerPos) || window._nbuPlayerPos, hitsSolid = ctx && ctx.hitsSolid;
-    const sk = window.NBUArcade?.getActiveSkill?.();
-    if (unitsRoot) unitsRoot.visible = !inside;
-    strobePhase += realDt;
-    if (state === "COOLDOWN") { syncSiren(false); cooldownTimer -= realDt; syncWantedHUD(true); if (cooldownTimer <= 0) clearWanted(); return; }
-
-    let anyLOS = false, arrestThreat = false;
-    const arrestR = sk?.arrestR || 3.6, canArrest = !inside && !!(ctx && ctx.walkMode) && !window.NBUMetroTrain?.isRiding?.() && !!pPos;
-    const tgt = (state === "ACTIVE_LOS" && canArrest) ? pPos : lkp;
-    for (let i = 0; i < guards.length; i++) {
-      const g = guards[i]; if (!g.active) { window.NBUCollision?.upsertDynamicCyl?.("wanted_guard_" + i, 0, 0, 0.1, -5, -4, 64, true); continue; }
-      const ox = g.pos.x, oz = g.pos.z; stepGroundUnit(g, tgt.x, tgt.z, simDt, hitsSolid, 1.5, false);
-      const moving = Math.hypot(g.pos.x - ox, g.pos.z - oz) > 0.008;
-      window.NBUCollision?.upsertDynamicCyl?.("wanted_guard_" + i, g.pos.x, g.pos.z, 0.42, g.pos.y, g.pos.y + 1.8, 64, false);
-      if (g.m.userData.legL) { if (moving) { g.phase += simDt * 9.0; const sw = Math.sin(g.phase) * 0.65; g.m.userData.legL.rotation.x = sw; g.m.userData.legR.rotation.x = -sw; if (g.m.userData.armL) { g.m.userData.armL.rotation.x = -sw * 0.68; g.m.userData.armR.rotation.x = sw * 0.68; } } else { const dm = Math.max(0, 1 - simDt * 9); g.m.userData.legL.rotation.x *= dm; g.m.userData.legR.rotation.x *= dm; if (g.m.userData.armL) { g.m.userData.armL.rotation.x *= dm; g.m.userData.armR.rotation.x *= dm; } } }
-      if (canArrest && hasUnitLOS(g, pPos, false, hitsSolid)) anyLOS = true;
-      if (canArrest && g.empTimer <= 0 && g.laughStun <= 0) {
-        const dp = Math.hypot(pPos.x - g.pos.x, pPos.z - g.pos.z);
-        if (stars >= 2 && dp <= arrestR) arrestThreat = true;
-        if (dp < 1.8) {
-          const px = pPos.x - g.pos.x, pz = pPos.z - g.pos.z, pd = Math.hypot(px, pz) || 1;
-          const snx = pPos.x + (px / pd) * 1.4 * simDt, snz = pPos.z + (pz / pd) * 1.4 * simDt;
-          if (window.NBUCollision) { const r = window.NBUCollision.resolveCircleMove(pPos.x, pPos.z, snx, snz, pPos.y, 0.48, 1 | 2 | 4 | 8 | 16); pPos.x = r.x; pPos.z = r.z; }
-          else { pPos.x = snx; pPos.z = snz; }
+  function stepQuests(dt, pPos, inside, cam) {
+    const qid = saved.activeQuest; if (!qid || saved.doneQuests.includes(qid)) return;
+    let giver = null; for (let i = 0; i < agents.length; i++) if (agents[i].questId === qid) { giver = agents[i]; break; }
+    if (qid === "q_south_axis" && !inside && pPos && pPos.z < -15 && Math.abs(pPos.x) < 48) completeQuest(qid, giver);
+    else if (qid === "q_lib_book" && inside) {
+      const ven = window._nbuInteriorVenue;
+      const fl = (window._NBUInt && window._NBUInt.curFloor) || (pPos && pPos.y > 7.5 ? 3 : (pPos && pPos.y > 3.2 ? 2 : 1));
+      if (!ven || ven === "library") { if (fl === 2) qRun.lib2F = true; if (fl >= 3) qRun.lib3F = true; if (qRun.lib2F && qRun.lib3F) completeQuest(qid, giver); }
+    } else if (qid === "q_clock_1029") {
+      if (inside && window._nbuInteriorVenue === "clock") {
+        const fl = (window._NBUInt && window._NBUInt.curFloor) || (pPos && pPos.y > 3.2 ? 2 : 1);
+        if (fl >= 2) qRun.clock2F = true;
+      }
+      if (qRun.clock2F && qRun.bellRung) completeQuest(qid, giver);
+    } else if (qid === "q_pts_sketch" && cam) {
+      const inDrone = !!window.NBUKernel?.mode?.is?.("drone");
+      if (inDrone && cam.position.y >= 35 && Math.hypot(cam.position.x + 746, cam.position.z + 372) < 160) {
+        qRun.ptsHover += dt; if (qRun.ptsHover >= 5.0) completeQuest(qid, giver);
+      }
+    } else if (qid === "q_track_lap" && !inside && pPos) {
+      for (let i = 0; i < 4; i++) {
+        if ((qRun.trackMask & (1 << i)) === 0 && Math.hypot(pPos.x - TRACK_PTS[i][0], pPos.z - TRACK_PTS[i][1]) < 28) {
+          qRun.trackMask |= (1 << i);
+          const cnt = ((qRun.trackMask & 1) ? 1 : 0) + ((qRun.trackMask & 2) ? 1 : 0) + ((qRun.trackMask & 4) ? 1 : 0) + ((qRun.trackMask & 8) ? 1 : 0);
+          showToast(`红跑道打卡点 ${cnt}/4`, 1.8);
+          if (qRun.trackMask === 15) completeQuest(qid, giver);
         }
       }
     }
-    const redOn = Math.sin(strobePhase * 14) > 0;
-    for (let i = 0; i < cars.length; i++) {
-      const c = cars[i]; if (!c.active) continue;
-      stepGroundUnit(c, tgt.x, tgt.z, simDt, hitsSolid, 4.6, true);
-      if (c.m.userData.strobeL) { c.m.userData.strobeL.visible = c.empTimer <= 0 && redOn; c.m.userData.strobeR.visible = c.empTimer <= 0 && !redOn; }
-      if (canArrest && hasUnitLOS(c, pPos, false, hitsSolid)) anyLOS = true;
-      if (canArrest && stars >= 2 && c.empTimer <= 0 && Math.hypot(pPos.x - c.pos.x, pPos.z - c.pos.z) <= arrestR + 1.0 && Math.abs(window.NBUVehicles?.getSpeed?.() || 0) < 4.5) arrestThreat = true;
-    }
-    for (let i = 0; i < drones.length; i++) {
-      const d = drones[i]; if (!d.active) continue;
-      d.phase += simDt;
-      if (d.empTimer > 0) { d.empTimer = Math.max(0, d.empTimer - simDt); d.m.rotation.z = Math.sin(strobePhase * 22) * 0.28; if (d.m.userData.cone) d.m.userData.cone.visible = false; continue; }
-      d.m.rotation.z *= Math.max(0, 1 - simDt * 6); if (d.m.userData.cone) d.m.userData.cone.visible = true;
-      const rad = state === "SEARCHING_LKP" ? 18 : 6, ox = tgt.x + Math.cos(d.phase * 0.7 + i * 2.1) * rad, oz = tgt.z + Math.sin(d.phase * 0.7 + i * 2.1) * rad;
-      const dx = ox - d.pos.x, dz = oz - d.pos.z, dist = Math.hypot(dx, dz) || 1, mv = Math.min(dist, d.spd * simDt);
-      d.pos.x += (dx / dist) * mv; d.pos.z += (dz / dist) * mv; d.pos.y = groundY(d.pos.x, d.pos.z, 0.2) + 14.0 + Math.sin(d.phase * 2.4) * 0.5;
-      d.yaw = Math.atan2(dx, dz); d.m.position.copy(d.pos); d.m.rotation.y = d.yaw;
-      if (d.m.userData.rotors) for (let r = 0; r < d.m.userData.rotors.length; r++) d.m.userData.rotors[r].rotation.y += simDt * 28;
-      if (canArrest && hasUnitLOS(d, pPos, true, null)) anyLOS = true;
-    }
+  }
 
-    if (arrestThreat) arrestProgress = Math.min(1, arrestProgress + realDt / 2.4);
-    else arrestProgress = Math.max(0, arrestProgress - realDt * 0.75);
-    window.NBUArcade?.updateArrestMeter?.(arrestProgress);
-    if (arrestProgress >= 1.0) {
-      arrestProgress = 0;
-      if (window.NBUArcade?.triggerBusted) window.NBUArcade.triggerBusted({ stars, heat });
-      else { clearWanted(); window.goZone?.(0); window.NBUPlayfeelPolish?.showToast?.("已被保卫处请回南门喝茶 · 通缉已解除", 3400); }
-      syncSiren(false);
+  let _socTick = 0;
+  function tick(simDt, realDt, ctx) {
+    ensureUI(); ensureCoreSubs();
+    if ((++_socTick % 30) === 1 || !agents.length) syncRoster();
+    const dt = clamp(typeof simDt === "number" && simDt > 0 ? simDt : 0.016, 0.001, 0.05);
+    const rDt = clamp(typeof realDt === "number" && realDt > 0 ? realDt : dt, 0.001, 0.05);
+    const c = ctx || EMPTY_CTX, pPos = c.playerPos || window._nbuPlayerPos, cam = c.camera || lastCam;
+    if (cam) lastCam = cam; if (pPos) lastPlayerPos = pPos;
+    const inside = typeof c.inside === "boolean" ? c.inside : !!(window.isInsideBuilding && window.isInsideBuilding());
+    const walkMode = typeof c.walkMode === "boolean" ? c.walkMode : !!window._nbuWalkMode;
+    const isNight = typeof c.isNight === "boolean" ? c.isNight : document.body.classList.contains("night-mode");
+    const driving = !!(window.NBUVehicles && window.NBUVehicles.isDriving && window.NBUVehicles.isDriving());
+    const sitting = !!window._nbuSitting, sprint = !!(c.moveInfo && c.moveInfo.sprint && c.moveInfo.moving);
+    const aiming = !!(window.NBUDestruction && window.NBUDestruction.isActive && window.NBUDestruction.isActive()) || !!(window.NBUWeaponWheel && window.NBUWeaponWheel.isAiming && window.NBUWeaponWheel.isAiming());
+    lastInside = inside; lastWalkMode = walkMode;
+    stepQuests(dt, pPos, inside, cam);
+    if (inside || !pPos || NBUKernel.mode.is("metro")) {
+      if (socialTarget) { socialTarget = null; refreshBarUI(); }
+      for (let i = 0; i < bubblePool.length; i++) if (bubblePool[i].style.display !== "none") bubblePool[i].style.display = "none";
+      for (let i = 0; i < phonePool.length; i++) if (phonePool[i].mesh.visible) phonePool[i].mesh.visible = false;
       return;
     }
+    if (!walkMode && !socialTarget && !activeSpeakers.length && (_socTick % 6) !== 0) return;
 
-    if (anyLOS && pPos) {
-      lkp.copy(pPos); losLostTimer = 0; searchTimer = SEARCH_TIMERS[Math.max(0, stars - 1)];
-      if (state === "SEARCHING_LKP") { state = "ACTIVE_LOS"; window.NBUAudioFX?.playWhistle?.(); }
-    } else if (state === "ACTIVE_LOS") {
-      if ((losLostTimer += simDt) >= 2.5) state = "SEARCHING_LKP";
-    } else if (state === "SEARCHING_LKP") {
-      const mult = (inside ? (profile.level >= 5 ? 3.0 : 2.2) : 1.0) * (sk?.decayMul || 1.0);
-      if (inside && !indoorToastShown) { indoorToastShown = true; showToast(`已躲入室内，摆脱通缉加速 ${mult.toFixed(1)}×`); }
-      if ((searchTimer -= simDt * mult) <= 0) {
-        state = "COOLDOWN"; cooldownTimer = 3.0; profile.stats.evaded = (profile.stats.evaded || 0) + 1;
-        addXP(50 * stars, `成功摆脱 ★${stars} 通缉`);
+    const visionR = isNight ? 11.0 : 18.0, walkYaw = window._nbuWalkYaw || 0, pFwdX = -Math.sin(walkYaw), pFwdZ = -Math.cos(walkYaw);
+    let bestTgt = null, bestScore = 1e9; activeSpeakers.length = 0;
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i], pos = getPos(a); if (!pos) continue;
+      if (a.bubbleTimer > 0) a.bubbleTimer = Math.max(0, a.bubbleTimer - rDt);
+      if (a.waveT > 0) a.waveT = Math.max(0, a.waveT - dt); if (a.hopT > 0) a.hopT = Math.max(0, a.hopT - dt);
+      const dxP = pPos.x - pos.x, dzP = pPos.z - pos.z, dP = Math.hypot(dxP, dzP), yaw = getYaw(a);
+      const inVision = dP <= visionR && dP > 0.05 && ((Math.sin(yaw) * dxP + Math.cos(yaw) * dzP) / dP) >= COS_FOV;
+      if (walkMode && !driving && !sitting && dP <= 4.2 && a.state !== "FLEE") {
+        const sc = dP - ((dP > 0.05 && ((pFwdX * (-dxP) + pFwdZ * (-dzP)) / dP) >= 0.50) ? 1.5 : 0);
+        if (sc < bestScore) { bestScore = sc; bestTgt = a; }
+      }
+      if (a.state === "AMBIENT") {
+        if ((dP <= 5.5 && inVision) || (sprint && dP <= 8.0)) { setState(a, "CURIOUS", 3.0); a.curiousAwayT = 0; }
+      } else if (a.state === "CURIOUS") {
+        if (aiming && dP <= 14.0) { a.lastEventX = pPos.x; a.lastEventZ = pPos.z; setState(a, "FLEE", 9.0); say(a, "别指着我！", 3.0); }
+        else if (dP > 7.5) { a.curiousAwayT += dt; if (a.curiousAwayT >= 3.0) setState(a, "AMBIENT", 0); }
+        else { a.curiousAwayT = 0; setYaw(a, lerpAng(yaw, Math.atan2(dxP, dzP), dt * 5.5)); }
+      } else if (a.state === "REACT_SPEECH") {
+        a.stateTimer -= dt; setYaw(a, lerpAng(yaw, Math.atan2(dxP, dzP), dt * 6.0));
+        if (a.stateTimer <= 0) setState(a, "AMBIENT", 0);
+      } else if (a.state === "FLEE") {
+        a.stateTimer -= dt;
+        const fx = pos.x - a.lastEventX, fz = pos.z - a.lastEventZ, fd = Math.hypot(fx, fz);
+        const dirX = fd > 0.1 ? fx / fd : Math.sin(yaw), dirZ = fd > 0.1 ? fz / fd : Math.cos(yaw);
+        setYaw(a, lerpAng(yaw, Math.atan2(dirX, dirZ), dt * 9.0));
+        if (Math.hypot(pos.x - a.homeX, pos.z - a.homeZ) < (a.isHero ? 14.0 : 40.0)) {
+          const nx = clamp(pos.x + dirX * 5.2 * dt, -1100, 700), nz = clamp(pos.z + dirZ * 5.2 * dt, -1320, 300);
+          if (window.NBUCollision && window.NBUCollision.resolveCircleMove) {
+            const r = window.NBUCollision.resolveCircleMove(pos.x, pos.z, nx, nz, pos.y, 0.42, 1 | 2 | 4 | 8 | 16);
+            pos.x = r.x; pos.z = r.z;
+          } else { pos.x = nx; pos.z = nz; }
+          if (a.student) { a.student.x = pos.x; a.student.z = pos.z; a.student.waitT = 0.25; }
+        }
+        if (fd > 42.0 || a.stateTimer <= 0) setState(a, "COOLDOWN", 12.0);
+      } else if (a.state === "RECORD_PHONE" || a.state === "CALL_SECURITY") {
+        a.stateTimer -= dt; setYaw(a, lerpAng(yaw, Math.atan2(a.lastEventX - pos.x, a.lastEventZ - pos.z), dt * 7.5));
+        if (a.student) a.student.waitT = 0.25;
+        setArmRaise(a, a.state === "RECORD_PHONE" ? 1.25 : 1.75);
+        const pm = acquirePhone(a);
+        if (pm) {
+          const cy = getYaw(a);
+          pm.position.set(pos.x + Math.sin(cy) * 0.42 + Math.cos(cy) * 0.22, pos.y + (a.state === "RECORD_PHONE" ? 1.28 : 1.46), pos.z + Math.cos(cy) * 0.42 - Math.sin(cy) * 0.22);
+          pm.rotation.set(0.15, cy, 0);
+        }
+        if (a.stateTimer <= 0) {
+          if (a.state === "CALL_SECURITY" && !a.callEmitted) {
+            a.callEmitted = true;
+            emitCore("crime:event", { heat: 30, reason: "witness_call", pos: { x: a.lastEventX, z: a.lastEventZ }, sourceId: a.id });
+            say(a, "保卫处已在赶来路上！", 3.2);
+          }
+          setState(a, "COOLDOWN", 12.0);
+        }
+      } else if (a.state === "COOLDOWN") {
+        a.stateTimer -= dt; if (a.stateTimer <= 0) { a.provokeCount = Math.max(0, a.provokeCount - 1); setState(a, "AMBIENT", 0); }
+      }
+      if (a.waveT > 0) setArmRaise(a, 1.95 + Math.sin(a.waveT * 14.0) * 0.35);
+      if (a.hopT > 0) { const m3 = a.mesh ? a.mesh.userData.model3d : (a.student && a.student.body); if (m3) m3.position.y += Math.abs(Math.sin(a.hopT * 12.0)) * 0.22; }
+      if (a.bubbleTimer > 0 && dP <= 28.0) activeSpeakers.push(a);
+    }
+
+    if (bestTgt !== socialTarget) { socialTarget = bestTgt; refreshBarUI(); }
+
+
+    const vw = window.innerWidth || 1280, vh = window.innerHeight || 720; let used = 0;
+    if (cam) {
+      for (let i = 0; i < activeSpeakers.length && used < MAX_BUBBLES; i++) {
+        const a = activeSpeakers[i], pos = getPos(a); if (!pos) continue;
+        _vProj.set(pos.x, pos.y + 2.35, pos.z).project(cam);
+        if (_vProj.z > 1.0 || Math.abs(_vProj.x) > 1.05 || Math.abs(_vProj.y) > 1.05) continue;
+        const sx = (_vProj.x * 0.5 + 0.5) * vw, sy = (-_vProj.y * 0.5 + 0.5) * vh;
+        const distance = Math.hypot(cam.position.x - pos.x, cam.position.z - pos.z);
+        if (distance < 1.5 || _vProj.z < -1 || sy < 60 || sy > vh - 120) continue;
+        const sc = clamp(1.1 - distance * .02, .72, .94);
+        const el = bubblePool[used++]; if (el.textContent !== a.bubbleText) el.textContent = a.bubbleText;
+        if (el.style.display !== "block") el.style.display = "block";
+        el.style.opacity = THREE.MathUtils.smoothstep(distance, 1.5, 4).toFixed(2);
+        const margin = Math.min(132, vw / 2);
+        el.style.transform = `translate3d(${clamp(sx, margin, vw-margin) | 0}px, ${sy | 0}px, 0) translate(-50%, -100%) scale(${sc.toFixed(2)})`;
       }
     }
-    syncSiren(stars >= 2 && !inside && state !== "OFF");
-    if (stars >= 1 && !inside && anyLOS && (whistleTimer -= realDt) <= 0) { whistleTimer = 5.5; window.NBUAudioFX?.playWhistle?.(); }
-    syncWantedHUD(Math.sin(strobePhase * Math.PI * 4.8) > 0);
+    for (let i = used; i < MAX_BUBBLES; i++) if (bubblePool[i].style.display !== "none") bubblePool[i].style.display = "none";
   }
 
-  function drawMinimapOverlay(ctx, mmXY) {
-    if (!ctx || typeof mmXY !== "function" || state === "OFF" || stars <= 0) return;
-    const w = ctx.canvas ? ctx.canvas.width : 116, h = ctx.canvas ? ctx.canvas.height : 96;
-    const mapPt = (wx, wz) => mmXY.length >= 4 ? mmXY(wx, wz, w, h) : mmXY(wx, wz);
-    const pulse = 0.5 + 0.5 * Math.sin(strobePhase * 6.0);
-    const drawUnit = (u, isCar, isDrone) => {
-      if (!u.active) return;
-      const [ux, uy] = mapPt(u.pos.x, u.pos.z), red = Math.sin(strobePhase * 12 + ux) > 0;
-      ctx.fillStyle = (u.empTimer > 0 || u.laughStun > 0) ? "rgba(148,163,184,0.28)" : (red ? "rgba(239,68,68,0.32)" : "rgba(59,130,246,0.32)");
-      ctx.beginPath();
-      if (isDrone) ctx.arc(ux, uy, 8, 0, Math.PI * 2);
-      else { const ang = Math.atan2(Math.cos(u.yaw), Math.sin(u.yaw)); ctx.moveTo(ux, uy); ctx.arc(ux, uy, isCar ? 13 : 9, ang - 0.52, ang + 0.52); ctx.closePath(); }
-      ctx.fill(); ctx.fillStyle = red ? "#ef4444" : "#3b82f6"; ctx.beginPath(); ctx.arc(ux, uy, isCar ? 2.6 : 2.1, 0, Math.PI * 2); ctx.fill();
-    };
-    guards.forEach((g) => drawUnit(g, false, false)); cars.forEach((c) => drawUnit(c, true, false)); drones.forEach((d) => drawUnit(d, false, true));
-    const [lx, ly] = mapPt(lkp.x, lkp.z), radPx = Math.max(8, ((SEARCH_RADII[Math.max(0, stars - 1)] || 40) / 1840) * w * 2.2);
-    ctx.save(); ctx.strokeStyle = state === "SEARCHING_LKP" ? `rgba(251,191,36,${(0.45 + pulse * 0.5).toFixed(2)})` : "rgba(239,68,68,0.85)";
-    ctx.lineWidth = 1.4; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.arc(lx, ly, radPx * (0.92 + pulse * 0.12), 0, Math.PI * 2); ctx.stroke(); ctx.restore();
-  }
-
-  bindCoreEvents();
-  window._nbuWantedOverlay = drawMinimapOverlay;
-  window.NBUWantedProgression = {
-    update, drawMinimapOverlay, reportCrime, clearWanted, addXP, stunGuardsByLaugh, scareGuardsAndEmpDrones,
-    getProfile: () => ({ ...profile, title: RANK_TITLES[Math.min(9, Math.max(0, profile.level - 1))], nextXP: profile.level < 10 ? cumXP[profile.level] : cumXP[9], levelProgress: getLevelProgress() }),
-    isWeaponUnlocked: () => true,
-    getBikeSpeedMult: () => (profile.level >= 3 ? 1.15 : 1.0),
-    getCarSpeedMult: () => (profile.level >= 7 ? 1.18 : 1.0),
-    getState: () => { _stateOut.state = state; _stateOut.heat = heat; _stateOut.stars = stars; _stateOut.searchTimer = searchTimer; _stateOut.arrestProgress = arrestProgress; _stateOut.lkp.x = lkp.x; _stateOut.lkp.y = lkp.y; _stateOut.lkp.z = lkp.z; return _stateOut; },
-    getUnits: () => ({ guards, cars, drones, barricades })
+  window.NBUSocialAI = {
+    tick, update: tick, triggerAction, getQuestCatalog, startOrTrackQuest,
+    isBarOpen: () => socialTarget !== null, getTarget: () => socialTarget, getAgents: () => agents,
+    getQuestState: () => ({ activeQuest: saved.activeQuest, doneQuests: saved.doneQuests.slice(), rel: Object.assign({}, saved.rel) }), reset: resetTransient
   };
 })();
 ;
-/* === nbu_weapon_wheel.js === */
-/**
- * 宁波大学 3D 校园 · GTA VI 慢动作径向武器轮与 6 武器统一弹道系统（漫步全6武器即刻开火、Tab 0.18x 慢动作、流派被动与烟花狂欢联动）
- */
+/* === nbu_photo_share.js === */
+/** 宁波大学 3D 校园 · 1-Tap「我在宁大」明信片工坊、直达链接路由与纯前端 QR 码生成器（零外部 CDN） */
 (function () {
-  const MAX_PROJ = 28, MAX_TRACERS = 16, MAX_SPARKS = 44, DEG2RAD = Math.PI / 180;
-  const GROUND_RE = /ground|road|asphalt|pave|plaza|grass|lawn|water|river|lake|canal|sky|track|field|turf|curb|sidewalk|crosswalk|line|marking|lane|floor/i;
-  const WEAPONS = [
-    { id: "melee_baton", name: "巡逻胶棍", short: "胶棍", unlockLv: 1, rate: 2.2, mag: Infinity, reload: 0, v0: 0, g: 0, splash: 1.8, dmg: 35, imp: 18, recP: 1.2, recY: 0.4, spread: 0, bloomStep: 0, maxBloom: 0, trauma: 0.22, hitstop: 22, twoHanded: false, stats: [32, 68, 16], hex: 0xf59e0b, css: "#f59e0b" },
-    { id: "water_cannon", name: "高压水枪", short: "水枪", unlockLv: 1, rate: 12.0, mag: 60, reload: 1.5, v0: 34, g: 9.8, splash: 1.8, dmg: 14, imp: 20, recP: 0.4, recY: 0.2, spread: 2.2, bloomStep: 0.15, maxBloom: 6.2, trauma: 0.08, hitstop: 0, twoHanded: true, stats: [22, 96, 30], hex: 0x38bdf8, css: "#38bdf8" },
-    { id: "ball_launcher", name: "网球速射炮", short: "网球炮", unlockLv: 1, rate: 3.2, mag: 12, reload: 1.3, v0: 44, g: 11.5, splash: 1.0, dmg: 42, imp: 24, recP: 1.8, recY: 0.6, spread: 1.4, bloomStep: 0.45, maxBloom: 5.5, trauma: 0.26, hitstop: 22, bounces: 3, rest: 0.72, twoHanded: true, stats: [46, 74, 24], hex: 0xa3e635, css: "#a3e635" },
-    { id: "fireworks_mortar", name: "校庆礼花炮", short: "礼花炮", unlockLv: 1, rate: 0.95, mag: 6, reload: 1.9, v0: 38, upArc: 11, g: 15.5, splash: 10.5, dmg: 90, imp: 42, recP: 4.0, recY: 1.1, spread: 2.6, bloomStep: 0.75, maxBloom: 8.2, trauma: 0.58, hitstop: 36, twoHanded: true, stats: [74, 42, 74], hex: 0xf43f5e, css: "#f43f5e" },
-    { id: "tactical_rpg", name: "战术火箭筒", short: "火箭筒", unlockLv: 1, rate: 0.58, mag: 1, reload: 1.85, v0: 76, g: 2.0, splash: 15.0, dmg: 165, imp: 70, recP: 6.2, recY: 1.6, spread: 0.5, bloomStep: 0.45, maxBloom: 4.2, trauma: 0.88, hitstop: 52, twoHanded: true, stats: [98, 28, 88], hex: 0xef4444, css: "#ef4444" },
-    { id: "drone_emp", name: "无人机EMP打击", short: "EMP打击", unlockLv: 1, rate: 0.16, mag: 1, reload: 6.5, v0: 0, g: 0, splash: 24.0, dmg: 120, imp: 52, recP: 3.0, recY: 0.5, spread: 0, bloomStep: 0, maxBloom: 0, trauma: 0.95, hitstop: 62, lockDur: 0.60, twoHanded: true, stats: [88, 16, 100], hex: 0x22d3ee, css: "#22d3ee" }
+  const ZONE_SLUGS = ["southgate", "library", "nantianmen", "longsai", "xiushan", "museum", "anzhong", "clock", "auditorium", "northgate", "eastgate", "pts", "stadium", "metro", "lidasan", "gym", "canteen1", "yongjiang", "west", "siyu", "yeyaozhen", "yifu", "huangqingmiao", "zongrui", "caoguangbiao", "zhizhen", "medical", "education", "humanities", "dorm"];
+  const ZONE_ALIASES = { south: 0, nanmen: 0, lib: 1, zhencheng: 1, baoyushu: 2, nbu: 2, clocktower: 7, zhonglou: 7, linxingqin: 8, hall: 8, boulder: 9, north: 9, "818": 9, east: 10, pantianshou: 11, art: 11, field: 12, subway: 13, canteen: 16, dining: 17 };
+  ZONE_SLUGS.forEach((s, i) => { ZONE_ALIASES[s] = i; });
+  const ZONE_NAMES = ["南门中轴", "真诚图书馆", "南天门·包玉书", "龙赛理科楼", "绣山工程楼", "宁大文博馆", "安中大楼", "宁大校史馆·钟楼", "林杏琴会堂", "风华路818号北门", "宁波大学东门", "潘天寿艺术学院", "北区体育场", "地铁2号线宁大站", "李达三外语楼", "北区体育馆", "第一餐厅", "甬江餐厅", "西区学院", "思禹建工楼", "叶耀珍楼", "逸夫教学楼", "黄庆苗楼", "宗瑞航海楼", "曹光彪信息楼", "至真楼", "医学部综合大楼", "教师教育学院", "锦绣活动中心", "西区学生公寓"];
+  const WEATHER_SLUGS = ["day", "sunset", "rain", "night"];
+  const WEATHER_LABELS = ["日光", "黄金日落", "烟雨", "夜景"];
+  const WEATHER_MAP = { day: 0, sun: 0, sunset: 1, dusk: 1, golden: 1, rain: 2, mist: 2, night: 3 };
+  const FORMATS = [
+    { id: "9x16", label: "9:16 竖屏", w: 1080, h: 1920, ratio: 9 / 16 },
+    { id: "4x5", label: "4:5 明信片", w: 1080, h: 1350, ratio: 4 / 5 },
+    { id: "16x9", label: "16:9 横屏", w: 1920, h: 1080, ratio: 16 / 9 }
   ];
-
-  const srgb = (hex) => new THREE.Color(hex).convertSRGBToLinear();
-  const isInside = () => !!(window.isInsideBuilding && window.isInsideBuilding());
-  const isSandbox = () => !!(window.NBUDestruction && window.NBUDestruction.isActive && window.NBUDestruction.isActive());
-  const groundY = (x, z, fb = 0.12) => (typeof window._nbuGroundY === "function") ? window._nbuGroundY(x, z, fb) : fb;
-  const getProf = () => window.NBUWantedProgression?.getProfile?.() || null;
-  const isFireworksParty = () => !!(window.NBUArcade?.isFireworksParty?.());
-  const hasInfAmmo = (w) => { const p = getProf(); return !!(p && p.level >= 10) || (w && w.id === "fireworks_mortar" && isFireworksParty()); };
-  const reloadScale = () => {
-    const p = getProf(), sk = window.NBUArcade?.getActiveSkill?.();
-    return ((p && p.level >= 9) ? 0.75 : 1.0) * (sk?.reloadMul || 1.0);
+  const TAGLINES = ["1986 → 2026 实事求是 · 经世致用", "我在宁大当奶蛙", "宁大必打卡机位", "早八人的浪漫"];
+  // --- Pure-JS ISO/IEC 18004 QR Code Encoder (V1-V10 Byte Mode, EC Level L, <=271 UTF-8 bytes) ---
+  const GF_EXP = new Uint8Array(512), GF_LOG = new Uint8Array(256);
+  for (let i = 0, x = 1; i < 255; i++) { GF_EXP[i] = GF_EXP[i + 255] = x; GF_LOG[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; }
+  const gfMul = (a, b) => (a && b ? GF_EXP[GF_LOG[a] + GF_LOG[b]] : 0);
+  const QR_VERS = [null, [21, 19, 7, 1, []], [25, 34, 10, 1, [6, 18]], [29, 55, 15, 1, [6, 22]], [33, 80, 20, 1, [6, 26]], [37, 108, 26, 1, [6, 30]], [41, 136, 18, 2, [6, 34]], [45, 156, 20, 2, [6, 22, 38]],
+    [49, 194, 24, 2, [6, 24, 42]], [53, 232, 30, 2, [6, 26, 46]], [57, 274, 18, 4, [6, 28, 50]]];
+  const MASK_FNS = [
+    (r, c) => ((r + c) & 1) === 0, (r) => (r & 1) === 0, (r, c) => c % 3 === 0, (r, c) => (r + c) % 3 === 0,
+    (r, c) => (((r >> 1) + ((c / 3) | 0)) & 1) === 0, (r, c) => ((r * c) & 1) + ((r * c) % 3) === 0,
+    (r, c) => ((((r * c) & 1) + ((r * c) % 3)) & 1) === 0, (r, c) => ((((r + c) & 1) + ((r * c) % 3)) & 1) === 0
+  ];
+  const FMT_C1 = [[8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8], [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8]];
+  function toUtf8Bytes(str) {
+    if (typeof TextEncoder !== "undefined") return Array.from(new TextEncoder().encode(str));
+    return Array.from(unescape(encodeURIComponent(str)), c => c.charCodeAt(0));
+  }
+  function rsEncode(data, ecLen) {
+    let gen = new Uint8Array([1]);
+    for (let i = 0; i < ecLen; i++) {
+      const next = new Uint8Array(gen.length + 1), a = GF_EXP[i];
+      for (let j = 0; j < gen.length; j++) { next[j] ^= gen[j]; next[j + 1] ^= gfMul(gen[j], a); }
+      gen = next;
+    }
+    const rem = new Uint8Array(ecLen);
+    for (let i = 0; i < data.length; i++) {
+      const f = data[i] ^ rem[0]; rem.copyWithin(0, 1); rem[ecLen - 1] = 0;
+      if (f) for (let j = 0; j < ecLen; j++) rem[j] ^= gfMul(gen[j + 1], f);
+    }
+    return rem;
+  }
+  function encodeQR(text) {
+    let bytes = toUtf8Bytes(String(text || "https://nbu.edu.cn"));
+    if (bytes.length > 271) {
+      try {
+        const url = new URL(String(text));
+        url.searchParams.delete("cam");
+        bytes = toUtf8Bytes(url.href);
+      } catch (_) { bytes = toUtf8Bytes(String(text).slice(0, 120)); }
+      if (bytes.length > 271) throw new RangeError("QR URL exceeds 271 UTF-8 bytes");
+    }
+    let ver = 1;
+    while (ver < QR_VERS.length - 1 && bytes.length > QR_VERS[ver][1] - 2) ver++;
+    const [n, dc, ecLen, blocks, align] = QR_VERS[ver];
+    const bits = [], pushB = (v, l) => { for (let i = l - 1; i >= 0; i--) bits.push((v >> i) & 1); };
+    pushB(0b0100, 4); pushB(bytes.length, ver < 10 ? 8 : 16);
+    for (let i = 0; i < bytes.length; i++) pushB(bytes[i], 8);
+    pushB(0, Math.min(4, dc * 8 - bits.length));
+    while (bits.length & 7) bits.push(0);
+    const dataCw = new Uint8Array(dc);
+    for (let i = 0; i < bits.length; i += 8) { let b = 0; for (let k = 0; k < 8; k++) b = (b << 1) | bits[i + k]; dataCw[i >> 3] = b; }
+    for (let i = bits.length >> 3, p = 0; i < dc; i++, p ^= 1) dataCw[i] = p ? 0x11 : 0xec;
+    const bSz = Math.floor(dc / blocks), dBlks = [], eBlks = [], cw = [];
+    for (let b = 0, offset = 0; b < blocks; b++) {
+      const len = bSz + (b >= blocks - dc % blocks ? 1 : 0);
+      const sl = dataCw.subarray(offset, offset + len); offset += len;
+      dBlks.push(sl); eBlks.push(rsEncode(sl, ecLen));
+    }
+    for (let i = 0; i <= bSz; i++) for (const block of dBlks) if (i < block.length) cw.push(block[i]);
+    for (let i = 0; i < ecLen; i++) for (let b = 0; b < blocks; b++) cw.push(eBlks[b][i]);
+    const base = new Uint8Array(n * n), func = new Uint8Array(n * n);
+    const setF = (r, c, v) => { if (r >= 0 && r < n && c >= 0 && c < n) { base[r * n + c] = v ? 1 : 0; func[r * n + c] = 1; } };
+    const finder = (r0, c0) => { for (let dr = -1; dr <= 7; dr++) for (let dc0 = -1; dc0 <= 7; dc0++) { const d = Math.max(Math.abs(dr - 3), Math.abs(dc0 - 3)); setF(r0 + dr, c0 + dc0, d !== 2 && d <= 3); } };
+    finder(0, 0); finder(0, n - 7); finder(n - 7, 0);
+    for (let i = 0; i < align.length; i++) for (let j = 0; j < align.length; j++) {
+      if ((i === 0 && j === 0) || (i === 0 && j === align.length - 1) || (i === align.length - 1 && j === 0)) continue;
+      const ar = align[i], ac = align[j];
+      for (let dr = -2; dr <= 2; dr++) for (let dc0 = -2; dc0 <= 2; dc0++) setF(ar + dr, ac + dc0, Math.max(Math.abs(dr), Math.abs(dc0)) !== 1);
+    }
+    for (let i = 8; i < n - 8; i++) { setF(6, i, (i & 1) === 0); setF(i, 6, (i & 1) === 0); }
+    for (let i = 0; i < 9; i++) if (i !== 6) { setF(8, i, 0); setF(i, 8, 0); }
+    for (let i = 0; i < 8; i++) { setF(8, n - 1 - i, 0); setF(n - 1 - i, 8, 0); }
+    setF(n - 8, 8, 1);
+    const versionBits = [0x07c94, 0x085bc, 0x09a99, 0x0a4d3][ver - 7];
+    if (ver >= 7) for (let i = 0; i < 18; i++) { const v = (versionBits >> i) & 1, a = (i / 3) | 0, b = n - 11 + (i % 3); setF(a, b, v); setF(b, a, v); }
+    const raw = base.slice();
+    let bi = 0;
+    for (let col = n - 1, up = true; col > 0; col -= 2, up = !up) {
+      if (col === 6) col--;
+      for (let s = 0; s < n; s++) {
+        const r = up ? n - 1 - s : s;
+        for (let k = 0; k < 2; k++) {
+          const c = col - k; if (func[r * n + c]) continue;
+          raw[r * n + c] = bi < cw.length * 8 ? (cw[bi >> 3] >> (7 - (bi & 7))) & 1 : 0; bi++;
+        }
+      }
+    }
+    let bestMat = null, bestPen = 1e18;
+    for (let m = 0; m < 8; m++) {
+      const mat = raw.slice(), fn = MASK_FNS[m];
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (!func[r * n + c] && fn(r, c)) mat[r * n + c] ^= 1;
+      const d = (1 << 3) | m; let rem = d << 10;
+      for (let i = 14; i >= 10; i--) if ((rem >> i) & 1) rem ^= 0x537 << (i - 10);
+      const fmt = ((d << 10) | rem) ^ 0x5412;
+      for (let i = 0; i < 15; i++) {
+        const bit = (fmt >> (14 - i)) & 1;
+        mat[FMT_C1[i][0] * n + FMT_C1[i][1]] = bit;
+        if (i < 7) mat[(n - 1 - i) * n + 8] = bit; else mat[8 * n + (n - 15 + i)] = bit;
+      }
+      let pen = 0, dark = 0;
+      for (let r = 0; r < n; r++) {
+        let rr = 1, cr = 1;
+        for (let c = 0; c < n; c++) {
+          const v = mat[r * n + c]; dark += v;
+          if (c > 0) { if (v === mat[r * n + c - 1]) { rr++; if (rr === 5) pen += 3; else if (rr > 5) pen++; } else rr = 1; }
+          if (c > 0) { if (mat[c * n + r] === mat[(c - 1) * n + r]) { cr++; if (cr === 5) pen += 3; else if (cr > 5) pen++; } else cr = 1; }
+          if (r > 0 && c > 0 && v === mat[r * n + c - 1] && v === mat[(r - 1) * n + c] && v === mat[(r - 1) * n + c - 1]) pen += 3;
+        }
+      }
+      pen += Math.abs(((dark * 100) / (n * n)) - 50) * 2;
+      if (pen < bestPen) { bestPen = pen; bestMat = mat; }
+    }
+    return { size: n, version: ver, modules: bestMat };
+  }
+  function drawQR(ctx, text, x, y, boxPx) {
+    let qr; const quiet = 4;
+    try { qr = encodeQR(text); } catch (err) {
+      if (!(err instanceof RangeError)) throw err;
+      showToast("链接过长，无法生成二维码，请复制机位链接"); return null;
+    }
+    const m = Math.max(2, Math.floor(boxPx / (qr.size + quiet * 2)));
+    const matPx = qr.size * m, fullPx = (qr.size + quiet * 2) * m;
+    const cardPx = Math.max(boxPx, fullPx);
+    const cx = Math.round(x + (boxPx - cardPx) / 2), cy = Math.round(y + (boxPx - cardPx) / 2);
+    const ox = Math.round(cx + (cardPx - matPx) / 2), oy = Math.round(cy + (cardPx - matPx) / 2);
+    ctx.save(); ctx.fillStyle = "#ffffff";
+    if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(cx - 4, cy - 4, cardPx + 8, cardPx + 8, 12); ctx.fill(); }
+    else ctx.fillRect(cx - 4, cy - 4, cardPx + 8, cardPx + 8);
+    ctx.fillStyle = "#0f172a";
+    for (let r = 0; r < qr.size; r++) for (let c = 0; c < qr.size; c++) if (qr.modules[r * qr.size + c]) ctx.fillRect(ox + c * m, oy + r * m, m, m);
+    ctx.restore(); return qr;
+  }
+  let studioOpen = false, uiBuilt = false, readyFired = false, deepLinkDone = false, fmtIdx = 1, tagIdx = 0, curWeather = 0, lastDataUrl = "", lastShareUrl = "";
+  let studioEl = null, previewEl = null, flashEl = null, toastEl = null, toastT = null;
+  let studioSession = 0; let pending;
+  const timers = () => pending ??= window.NBUKernel.scope('photo_share');
+  const byId = (id) => (typeof document !== "undefined" && document.getElementById) ? document.getElementById(id) : null;
+  const isWeChat = () => /MicroMessenger/i.test(navigator?.userAgent || "");
+  const getActiveZoneIdx = () => { const st = window._nbuGetState?.(); if (Number.isInteger(st?.zone) && st.zone >= 0) return st.zone; const a = document?.querySelector?.(".zbtn.active[data-zone]"), i = a ? Number(a.getAttribute("data-zone")) : 0; return Number.isInteger(i) && i >= 0 && i < ZONE_NAMES.length ? i : 0; };
+  const getActiveWeatherIdx = () => { const l = byId("weather-lbl")?.textContent?.trim() || "", m = { "日光": 0, "黄昏": 1, "黄金日落": 1, "烟雨": 2, "夜景": 3 }; return typeof m[l] === "number" ? m[l] : curWeather; };
+  const getActiveMode = () => byId("btn-drone")?.classList?.contains("active") ? "drone" : ((window._nbuWalkMode || byId("btn-walk")?.classList?.contains("active")) ? "walk" : "3d");
+  const getActiveCharInfo = () => { const c = window.NBUNaiFamilyRoster?.getActiveCharacter?.(); return (c && c.name) ? { id: c.id || "founder", name: c.name } : { id: "founder", name: byId("skin-lbl")?.textContent?.trim() || "奶蛙" }; };
+  function buildShareUrl(ov) {
+    const o = ov || {};
+    const base = (window.location.origin && window.location.origin !== "null")
+      ? (window.location.origin + window.location.pathname)
+      : window.location.href.split("?")[0].split("#")[0];
+    const u = new URL(base);
+    const zi = typeof o.zone === "number" ? o.zone : getActiveZoneIdx();
+    const wi = typeof o.weather === "number" ? o.weather : getActiveWeatherIdx();
+    const md = o.mode || getActiveMode();
+    const ch = o.char !== undefined ? o.char : getActiveCharInfo().id;
+    u.searchParams.set("zone", ZONE_SLUGS[zi] || String(zi));
+    u.searchParams.set("weather", WEATHER_SLUGS[wi] || "day");
+    u.searchParams.set("mode", md);
+    if (ch && ch !== "founder") u.searchParams.set("char", ch);
+    if (window.isInsideBuilding?.()) {
+      const doors = window.CAMPUS_DOORS || [], title = byId("int-title")?.innerText;
+      const door = doors.find(d => d.name === title) || doors.find(d => d.zone === getActiveZoneIdx());
+      if (door) { u.searchParams.set("in", door.id); u.searchParams.set("fl", window._NBUInt?.curFloor || 1); }
+    } else {
+      const cam = window._nbuGetCameraState?.();
+      if (cam?.length === 6 && cam.every(Number.isFinite)) return u.href + "&cam=" + Array.from(cam, v => +v.toFixed(2)).join(",");
+    }
+    return u.href;
+  }
+  function showToast(msg) { ensureUI(); if (!toastEl) return; toastEl.textContent = msg; toastEl.classList.add("show"); toastT?.(); toastT = timers().timeout(() => toastEl.classList.remove("show"), 2600); }
+  async function copyShareLink(customUrl) {
+    const url = customUrl || buildShareUrl(); lastShareUrl = url;
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(url); showToast("直达链接已复制，快去分享吧！"); return true; } } catch (_) {}
+    try {
+      const ta = document.createElement("textarea"); ta.value = url; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;top:-9999px;opacity:0";
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, url.length);
+      const ok = document.execCommand("copy"); document.body.removeChild(ta); showToast(ok ? "直达链接已复制！" : "请手动复制浏览器地址栏链接"); return ok;
+    } catch (_) { showToast("复制受限，请直接长按保存明信片"); return false; }
+  }
+  // --- Deep-Link Router ---
+  const parseZoneParam = (val) => {
+    if (val == null || val === "") return null;
+    const s = String(val).trim().toLowerCase();
+    if (/^\d+$/.test(s)) { const n = Number(s), maxN = window.NBUWorld?.LANDMARKS?.length || ZONE_NAMES.length; return (n >= 0 && n < maxN) ? n : null; }
+    return typeof ZONE_ALIASES[s] === "number" ? ZONE_ALIASES[s] : null;
   };
-
-  let equipped = false, picked = false;
-  const canArm = () => window.NBUKernel.mode.is("walk") && !isInside() && !window.NBUVehicles?.isDriving?.();
-  const armed = () => equipped && canArm();
-  let activeSlot = 0, hoverSlot = 0, wheelOpen = false, uiReady = false, fxReady = false, coreBound = false;
-  let reloadTimer = 0, bloom = 0, recDebtP = 0, recDebtY = 0, muzzleT = 0, tabHeld = false;
-  const slotCd = WEAPONS.map(() => 0);
-  let wheelEl = null, hubNameEl = null, hubAmmoEl = null, hubBars = [], wedgeEls = [];
-  let fxRoot = null, muzzleLight = null, muzzleSprite = null, tracerGeo = null, tracerPos = null;
-  let empBeam = null, empRing = null, empActive = false, empTimer = 0, lastScene = null, lastCampus = null, lastCtx = null, chEl = undefined, lastChSz = -1;
-  let lastPillVis = null, lastPillMob = null;
-
-  const ammo = WEAPONS.map((w) => w.mag), projs = [], tracers = [], sparks = [], _cands = [];
-  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), gPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  const empPos = new THREE.Vector3(), _vA = new THREE.Vector3(), _vB = new THREE.Vector3(), _vC = new THREE.Vector3();
-  const _vDir = new THREE.Vector3(), _vRight = new THREE.Vector3(), _vUp = new THREE.Vector3(0, 1, 0), _vNrm = new THREE.Vector3(), _vNext = new THREE.Vector3();
-
-  // All 6 weapons unlocked directly in walk mode & sandbox!
-  function isUnlocked(idx) { return !!WEAPONS[idx]; }
-
-  function ensureFX(scene) {
-    if (fxReady || !scene) return;
-    fxReady = true; lastScene = scene; fxRoot = new THREE.Group(); fxRoot.name = "NBU_WeaponWheel_FX"; scene.add(fxRoot);
-    if (!window._nbuIsMobile) { muzzleLight = new THREE.PointLight(0xffcf70, 0, 11, 2); muzzleLight.visible = false; fxRoot.add(muzzleLight); }
-    muzzleSprite = new THREE.Mesh(new THREE.IcosahedronGeometry(0.24, 1), new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.92, depthWrite: false }));
-    muzzleSprite.visible = false; fxRoot.add(muzzleSprite);
-    const pGeo = new THREE.SphereGeometry(0.16, 8, 6), sGeo = new THREE.OctahedronGeometry(0.14, 0);
-    for (let i = 0; i < MAX_PROJ; i++) {
-      const mat = new THREE.MeshStandardMaterial({ color: srgb(0xffffff), emissive: new THREE.Color(0x38bdf8), emissiveIntensity: 0.65, roughness: 0.28, metalness: 0.3 });
-      const mesh = new THREE.Mesh(pGeo, mat); mesh.visible = false; fxRoot.add(mesh);
-      projs.push({ mesh, mat, active: false, slot: 0, pos: new THREE.Vector3(), prev: new THREE.Vector3(), vel: new THREE.Vector3(), age: 0, maxAge: 4, bounces: 0 });
-    }
-    tracerPos = new Float32Array(MAX_TRACERS * 6); tracerGeo = new THREE.BufferGeometry(); tracerGeo.setAttribute("position", new THREE.BufferAttribute(tracerPos, 3));
-    const tMesh = new THREE.LineSegments(tracerGeo, new THREE.LineBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.82, depthWrite: false }));
-    tMesh.frustumCulled = false; fxRoot.add(tMesh);
-    for (let i = 0; i < MAX_TRACERS; i++) tracers.push({ active: false, t: 0, dur: 0.12, a: new THREE.Vector3(), b: new THREE.Vector3() });
-    for (let i = 0; i < MAX_SPARKS; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.92, depthWrite: false }), m = new THREE.Mesh(sGeo, mat);
-      m.visible = false; fxRoot.add(m); sparks.push({ m, mat, active: false, t: 0, dur: 0.65, vx: 0, vy: 0, vz: 0, g: 14, sc: 1 });
-    }
-    empBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 1.35, 90, 14, 1, true), new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.52, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }));
-    empRing = new THREE.Mesh(new THREE.RingGeometry(0.76, 1.0, 32), new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }));
-    empRing.rotation.x = -Math.PI * 0.5; empBeam.visible = empRing.visible = false; fxRoot.add(empBeam, empRing);
+  const parseWeatherParam = (val) => {
+    if (val == null || val === "") return null;
+    const s = String(val).trim().toLowerCase();
+    return /^[0-3]$/.test(s) ? Number(s) : (typeof WEATHER_MAP[s] === "number" ? WEATHER_MAP[s] : null);
+  };
+  function applyDeepLink(searchStr) {
+    if (typeof searchStr !== "string" && deepLinkDone) return false;
+    const params = new URLSearchParams(typeof searchStr === "string" ? searchStr : window.location.search);
+    if (["autocapture", "randcapture", "hudview"].some((k) => params.has(k))) return false;
+    const zIdx = parseZoneParam(params.get("zone")), wIdx = parseWeatherParam(params.get("weather"));
+    const mode = (params.get("mode") || "").trim().toLowerCase(), charId = (params.get("char") || "").trim();
+    const door = params.get("in"), floor = Number(params.get("fl"));
+    const parts = (params.get("cam") || "").split(","), cam = parts.map(Number);
+    const hasCam = parts.length === 6 && parts.every(v => v.trim()) && cam.every(Number.isFinite);
+    if (zIdx === null && wIdx === null && !mode && !charId && !door && !hasCam) return false;
+    if (typeof searchStr !== "string") deepLinkDone = true;
+    const ensureDrone = () => { if (!byId("btn-drone")?.classList?.contains("active")) window.toggleDrone?.(); };
+    const run = () => {
+      const splash = byId("gta-splash"); if (splash && splash.open) try { splash.close(); } catch (_) {}
+      if (wIdx !== null && typeof window.setWeather === "function") { curWeather = wIdx; window.setWeather(wIdx); }
+      if (mode === "drone" && typeof window.toggleDrone === "function") ensureDrone();
+      else if ((mode === "walk" || mode === "3d") && typeof window.setMode === "function") window.setMode(mode);
+      if (zIdx !== null && typeof window.goZone === "function") {
+        window.goZone(zIdx);
+        if (!door && mode === "drone" && typeof window.toggleDrone === "function") { if (hasCam) ensureDrone(); else timers().timeout(ensureDrone, 80); }
+      }
+      if (door && (!window.CAMPUS_DOORS || window.CAMPUS_DOORS.some(d => d.id === door))) { window.enterBuildingQuick?.(door); if (Number.isSafeInteger(floor) && floor > 0) window.goInteriorFloor?.(floor); }
+      else if (hasCam) window._nbuSetCameraState?.(cam);
+      if (charId) {
+        const applyC = () => window.NBUNaiFamilyRoster?.playAsCharacter?.(charId);
+        if (!applyC()) {
+          if (!window.NBUNaiFamilyRoster) window._nbuSetSkinBySpecies?.(charId);
+          window.addEventListener("nbu:roster-loaded", applyC, { once: true });
+        }
+      }
+    };
+    if (readyFired) run(); else window.addEventListener("nbu:ready", run, { once: true });
+    return true;
   }
-
-  function wedgePath(cx, cy, rIn, rOut, a0, a1) {
-    const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
-    return `M${(cx + c0 * rOut).toFixed(1)},${(cy + s0 * rOut).toFixed(1)} A${rOut},${rOut} 0 0,1 ${(cx + c1 * rOut).toFixed(1)},${(cy + s1 * rOut).toFixed(1)} L${(cx + c1 * rIn).toFixed(1)},${(cy + s1 * rIn).toFixed(1)} A${rIn},${rIn} 0 0,0 ${(cx + c0 * rIn).toFixed(1)},${(cy + s0 * rIn).toFixed(1)} Z`;
+  // --- Capture & Postcard / Chaos Card Compositor ---
+  const loadImg = (src, stale) => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(stale() ? null : im); im.onerror = rej; im.src = src; });
+  async function grab3DFrame(w, h, stale = () => false) {
+    if (typeof window._nbuCaptureDataURL === "function") {
+      try { const d = await window._nbuCaptureDataURL(w, h);
+        if (stale()) return null;
+        if (typeof d === "string" && d.startsWith("data:image")) return await loadImg(d, stale); } catch (_) { if (stale()) return null; }
+    }
+    const gl = document?.querySelector?.("#canvas-wrap canvas");
+    return (gl && gl.width > 0 && gl.height > 0) ? gl : null;
   }
-
+  function drawCover(ctx, src, W, H) {
+    if (!src) { const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, "#1e3a5f"); g.addColorStop(1, "#0f172a"); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); return; }
+    const sw = src.naturalWidth || src.width || W, sh = src.naturalHeight || src.height || H, sr = sw / Math.max(1, sh), tr = W / Math.max(1, H);
+    let sx = 0, sy = 0, cw = sw, ch = sh;
+    if (sr > tr) { cw = sh * tr; sx = (sw - cw) * 0.5; } else { ch = sw / tr; sy = (sh - ch) * 0.5; }
+    ctx.drawImage(src, sx, sy, cw, ch, 0, 0, W, H);
+  }
+  async function capturePostcard(opts) {
+    const sid = studioSession;
+    const stale = () => sid !== studioSession || !studioOpen;
+    if (stale()) return null;
+    const o = opts || {}, fmt = FORMATS[typeof o.formatIdx === "number" ? o.formatIdx : fmtIdx] || FORMATS[1];
+    const W = o.width || fmt.w, H = o.height || fmt.h, u = Math.min(W, H) / 1080;
+    const zIdx = getActiveZoneIdx(), wIdx = getActiveWeatherIdx(), ch = getActiveCharInfo();
+    const prog = window.NBUMissions?.getProgress?.() || { done: 0, total: 16 };
+    const prof = window.NBUWantedProgression?.getProfile?.() || { level: 1, title: "宁大新生" };
+    const shareUrl = buildShareUrl(); lastShareUrl = shareUrl;
+    if (flashEl && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) { flashEl.classList.add("pop"); timers().timeout(() => flashEl.classList.remove("pop"), 220); }
+    window.NBUAudioFX?.playBell?.();
+    const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+    const ctx = cv.getContext("2d"), frame = await grab3DFrame(W, H, stale);
+    if (stale()) return null;
+    drawCover(ctx, frame, W, H);
+    const topG = ctx.createLinearGradient(0, 0, 0, H * 0.28);
+    topG.addColorStop(0, "rgba(8,12,26,0.74)"); topG.addColorStop(1, "rgba(8,12,26,0)");
+    ctx.fillStyle = topG; ctx.fillRect(0, 0, W, H * 0.28);
+    const botH = H * (fmt.id === "16x9" ? 0.34 : 0.30), botG = ctx.createLinearGradient(0, H - botH, 0, H);
+    botG.addColorStop(0, "rgba(8,10,24,0)"); botG.addColorStop(0.36, "rgba(8,10,24,0.72)"); botG.addColorStop(1, "rgba(8,10,24,0.94)");
+    ctx.fillStyle = botG; ctx.fillRect(0, H - botH, W, botH);
+    const pad = Math.round(44 * u);
+    ctx.strokeStyle = "rgba(251,191,36,0.34)"; ctx.lineWidth = Math.max(1.5, 2 * u);
+    ctx.strokeRect(pad * 0.55, pad * 0.55, W - pad * 1.1, H - pad * 1.1);
+    ctx.fillStyle = "#fbbf24"; ctx.fillRect(pad, pad, Math.round(7 * u), Math.round(108 * u));
+    ctx.fillStyle = "#fde68a"; ctx.font = `800 ${Math.round(21 * u)}px Arial,sans-serif`;
+    ctx.fillText("NINGBO UNIVERSITY · 1:1 REAL 3D", pad + Math.round(22 * u), pad + Math.round(24 * u));
+    ctx.fillStyle = "#ffffff"; ctx.font = `900 ${Math.round(52 * u)}px "Microsoft YaHei","PingFang SC",sans-serif`;
+    const zoneTitle = window._nbuGetState?.()?.zoneName || ZONE_NAMES[zIdx] || "宁波大学";
+    ctx.fillText(zoneTitle, pad + Math.round(22 * u), pad + Math.round(80 * u));
+    ctx.fillStyle = "rgba(226,232,240,0.88)"; ctx.font = `600 ${Math.round(21 * u)}px "Microsoft YaHei",sans-serif`;
+    ctx.fillText(`29.908°N 121.637°E · ${WEATHER_LABELS[wIdx] || "日光"} · ${new Date().toISOString().slice(0, 10)}`, pad + Math.round(22 * u), pad + Math.round(112 * u));
+    const qrSz = Math.round((fmt.id === "16x9" ? 168 : 184) * u), qrX = W - pad - qrSz, qrY = H - pad - qrSz;
+    if (!drawQR(ctx, shareUrl, qrX, qrY, qrSz)) return null;
+    const maxW = qrX - pad - Math.round(28 * u), tag = o.tagline || TAGLINES[tagIdx] || TAGLINES[0];
+    ctx.fillStyle = "#fbbf24"; ctx.font = `800 ${Math.round(22 * u)}px "Microsoft YaHei",sans-serif`;
+    ctx.fillText(`我在宁大 · ${ch.name}  |  打卡 ${prog.done}/${prog.total}  |  Lv.${prof.level} ${prof.title}`, pad, H - pad - Math.round(112 * u), maxW);
+    ctx.fillStyle = "#ffffff"; ctx.font = `900 ${Math.round(40 * u)}px "Microsoft YaHei","PingFang SC",sans-serif`;
+    ctx.fillText(tag, pad, H - pad - Math.round(54 * u), maxW);
+    ctx.fillStyle = "rgba(203,213,225,0.82)"; ctx.font = `600 ${Math.round(20 * u)}px "Microsoft YaHei",sans-serif`;
+    ctx.fillText("扫码直达同款 3D 校园机位 · 宁波大学开放世界", pad, H - pad - Math.round(14 * u), maxW);
+    const dataUrl = cv.toDataURL("image/jpeg", 0.92); lastDataUrl = dataUrl;
+    if (!o.silent) showPreview(dataUrl, `nbu_postcard_${ZONE_SLUGS[zIdx] || zIdx}.jpg`, shareUrl, "我的宁大 3D 明信片");
+    return dataUrl;
+  }
+  async function renderChaosCard(info) {
+    const sid = studioSession, s = info || {}, W = 900, H = 1120, wp = window.NBUWantedProgression?.getState?.() || {};
+    const prof = window.NBUWantedProgression?.getProfile?.() || { level: 1, title: "宁大新生" };
+    const arcadeStats = window.NBUArcade?.getChaosStats?.() || {};
+    const ch = getActiveCharInfo(), charName = s.charName || ch.name || "奶蛙";
+    const zName = s.landmark || window._nbuGetState?.()?.zoneName || ZONE_NAMES[getActiveZoneIdx()] || "宁大中轴";
+    const stars = Math.max(1, Math.min(5, Number(s.stars || wp.stars || 5)));
+    const hits = Math.max(0, Number(s.hits ?? prof.stats?.blasts ?? 0));
+    const bill = Math.max(0, Math.round(Number(s.bill ?? arcadeStats.bill ?? 0)));
+    const xp = Math.max(0, Math.round(Number(s.xp ?? prof.xp ?? 0)));
+    const shareUrl = buildShareUrl(); lastShareUrl = shareUrl;
+    const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+    const ctx = cv.getContext("2d"), frame = await grab3DFrame(W, H); if (sid !== studioSession) return null; drawCover(ctx, frame, W, H);
+    const ov = ctx.createLinearGradient(0, 0, 0, H);
+    ov.addColorStop(0, "rgba(127,29,29,0.84)"); ov.addColorStop(0.22, "rgba(15,23,42,0.16)");
+    ov.addColorStop(0.56, "rgba(15,23,42,0.62)"); ov.addColorStop(1, "rgba(8,10,20,0.96)");
+    ctx.fillStyle = ov; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#b91c1c"; ctx.fillRect(0, 0, W, 102);
+    ctx.fillStyle = "#fbbf24"; ctx.fillRect(0, 102, W, 4);
+    ctx.fillStyle = "#fef08a"; ctx.font = '900 38px "Microsoft YaHei",sans-serif'; ctx.fillText("宁波大学校园墙 · 突发快讯", 40, 66);
+    ctx.fillStyle = "#ffffff"; ctx.font = "800 20px Arial,sans-serif"; ctx.textAlign = "right"; ctx.fillText("BREAKING NEWS", W - 40, 62); ctx.textAlign = "left";
+    ctx.save(); ctx.translate(W - 188, 224); ctx.rotate(-0.16);
+    ctx.fillStyle = "rgba(127,29,29,0.78)"; ctx.fillRect(-142, -44, 284, 88);
+    ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 8; ctx.strokeRect(-142, -44, 284, 88);
+    ctx.fillStyle = "#fecaca"; ctx.font = "900 46px Arial,sans-serif"; ctx.textAlign = "center"; ctx.fillText(s.stamp || "BUSTED", 0, 16); ctx.restore();
+    ctx.fillStyle = "#fbbf24"; ctx.font = "900 42px sans-serif";
+    ctx.fillText("★".repeat(stars) + "☆".repeat(5 - stars), 40, 650);
+    ctx.fillStyle = "rgba(220,38,38,0.88)"; ctx.fillRect(284, 616, 152, 36);
+    ctx.fillStyle = "#fff"; ctx.font = "800 20px Arial,sans-serif"; ctx.fillText(`WANTED ★${stars}`, 300, 641);
+    const headline = s.headline || `${charName}大闹${zName}！`;
+    const subline = s.subline || `${s.skillName ? `流派：${s.skillName} · ` : ""}全校保卫处紧急出动 · 最终在${zName}被请去喝茶`;
+    ctx.fillStyle = "#ffffff"; ctx.font = '900 44px "Microsoft YaHei","PingFang SC",sans-serif'; ctx.fillText(headline, 40, 708, W - 80);
+    ctx.fillStyle = "#e2e8f0"; ctx.font = '700 22px "Microsoft YaHei",sans-serif'; ctx.fillText(subline, 40, 748, W - 80);
+    const cards = [
+      ["宁大财产损失", `¥${bill.toLocaleString("en-US")}`],
+      ["战绩命中 / 连击", s.maxCombo ? `命中 ${hits} · x${s.maxCombo}` : `命中 ${hits} 次`],
+      ["累计声望 XP", `${xp.toLocaleString("en-US")} XP`]
+    ];
+    cards.forEach(([k, v], i) => {
+      const rx = 40 + i * 279, ry = 776;
+      ctx.fillStyle = "rgba(15,23,42,0.84)"; ctx.fillRect(rx, ry, 262, 94);
+      ctx.strokeStyle = "rgba(251,191,36,0.58)"; ctx.lineWidth = 2; ctx.strokeRect(rx, ry, 262, 94);
+      ctx.fillStyle = "#cbd5e1"; ctx.font = '700 18px "Microsoft YaHei",sans-serif'; ctx.fillText(k, rx + 16, ry + 32, 230);
+      ctx.fillStyle = "#fbbf24"; ctx.font = "900 28px monospace"; ctx.fillText(v, rx + 16, ry + 72, 230);
+    });
+    const qrSz = 168, qrX = W - 40 - qrSz, qrY = H - 40 - qrSz;
+    if (!drawQR(ctx, shareUrl, qrX, qrY, qrSz)) return null;
+    const maxW = qrX - 40 - 24;
+    ctx.fillStyle = "#fde68a"; ctx.font = '800 24px "Microsoft YaHei",sans-serif';
+    ctx.fillText(`头号嫌疑蛙：${charName} · Lv.${prof.level} ${prof.title}`, 40, 958, maxW);
+    ctx.fillStyle = "#e2e8f0"; ctx.font = '700 21px "Microsoft YaHei",sans-serif';
+    ctx.fillText(`案发地标：${zName}${s.survText ? ` · 存活 ${s.survText}` : ""}`, 40, 1002, maxW);
+    ctx.fillStyle = "#94a3b8"; ctx.font = '600 19px "Microsoft YaHei",sans-serif';
+    ctx.fillText("扫码直达宁波大学 1:1 3D 校园亲自整活", 40, 1046, maxW);
+    const dataUrl = cv.toDataURL("image/jpeg", 0.92); lastDataUrl = dataUrl;
+    if (sid !== studioSession) return null; if (!s.silent) showPreview(dataUrl, "nbu_campus_wall_headline.jpg", shareUrl, "宁大校园墙 · 突发快讯");
+    return dataUrl;
+  }
+  function dataUrlToFile(dataUrl, filename) {
+    const parts = String(dataUrl).split(","), mime = (parts[0].match(/:(.*?);/) || [])[1] || "image/jpeg";
+    const bin = atob(parts[1] || ""), u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return new File([new Blob([u8], { type: mime })], filename, { type: mime });
+  }
+  // --- Photo Studio & Preview Modal UI ---
   function ensureUI() {
-    if (uiReady || typeof document === "undefined") return;
-    uiReady = true;
+    if (uiBuilt || typeof document === "undefined" || !document.head) return;
+    uiBuilt = true;
     const st = document.createElement("style");
     st.textContent = [
-      "#nbu-weapon-wheel{position:fixed;left:50%;top:42%;width:304px;height:304px;transform:translate(-50%,-50%) scale(.92);z-index:42;display:none;pointer-events:auto;user-select:none;opacity:0;transition:opacity .12s,transform .12s;filter:drop-shadow(0 14px 32px rgba(0,0,0,.48))}",
-      "#nbu-weapon-wheel.open{display:block;opacity:1;transform:translate(-50%,-50%) scale(1)} body:has(#nbu-weapon-wheel.open) #nav-banner{opacity:0;pointer-events:none} #nbu-weapon-wheel svg{width:304px;height:304px;display:block}",
-      ".nbu-ww-wedge{fill:rgba(15,23,42,.86);stroke:rgba(255,255,255,.18);stroke-width:1.4;cursor:pointer;transition:fill .1s,stroke .1s}",
-      ".nbu-ww-wedge.sel{fill:rgba(244,63,94,.92);stroke:#fde68a;stroke-width:2.2}",
-      ".nbu-ww-lbl{fill:#ffffff;font:700 13px 'PingFang SC','Microsoft YaHei',sans-serif;text-anchor:middle;pointer-events:none} .nbu-ww-sub{fill:#e2e8f0;font:700 10.5px monospace;text-anchor:middle;pointer-events:none}",
-      "#nbu-ww-hub{position:absolute;left:50%;top:50%;width:102px;height:102px;transform:translate(-50%,-50%);border-radius:50%;background:rgba(15,23,42,.95);border:1.5px solid rgba(255,255,255,.26);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:6px;pointer-events:none;text-align:center}",
-      "#nbu-ww-name{color:#fff;font:800 12.5px/1.2 'PingFang SC','Microsoft YaHei',sans-serif;max-width:88px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} #nbu-ww-ammo{color:#fbbf24;font:700 11px/1.2 monospace;margin:2px 0 4px}",
-      ".nbu-ww-stat{display:flex;align-items:center;gap:4px;width:78px;margin:1.5px 0} .nbu-ww-stat span{color:#cbd5e1;font:700 9.5px/1 'PingFang SC','Microsoft YaHei',sans-serif;width:22px;text-align:left}",
-      ".nbu-ww-bar{flex:1;height:4px;background:rgba(255,255,255,.16);border-radius:2px;overflow:hidden} .nbu-ww-bar i{display:block;height:100%;background:linear-gradient(90deg,#f59e0b,#f43f5e);width:50%}",
-      "#nbu-weapon-pill{position:fixed;right:16px;bottom:16px;z-index:22;display:none;align-items:center;gap:8px;padding:7px 13px;border-radius:12px;background:rgba(255,252,248,.94);border:1px solid rgba(15,23,42,.12);color:#0f172a;font:700 13px/1.2 'PingFang SC','Microsoft YaHei',sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(15,23,42,.14)}",
-      "#nbu-weapon-pill b{color:#fbbf24;font-family:monospace} @media(max-width:680px){#nbu-weapon-pill{bottom:62px;right:10px;font-size:11px}}",
-      "#missile-crosshair::before{left:50%!important;top:0!important;width:2px!important;height:100%!important;margin-left:-1px} #missile-crosshair::after{top:50%!important;left:0!important;height:2px!important;width:100%!important;margin-top:-1px}"
-    ].join("\n");
+      "body.nbu-photo-mode :is(#hud-top,#zone-dock,#minimap-wrap,#walk-hint,#drone-hud,#drive-hud,#missile-hud,#interior-hud,#nbu-xp-badge,#nbu-weapon-pill,#nbu-touch-ctl,#nbu-joy-base,#nbu-act-pad,#nbu-mob-utils,#nbu-wanted-strip,#npc-prompt,#nbu-nr-prompt,#nbu-arcade-dock,#nbu-chaos-ticker,#nbu-arrest-bar,#nbu-pa-banner,#nbu-chal-hud,#nbu-social-bar,#nbu-metro-hud,#nbu-metro-prompt,#npc-dialog,#nbu-nai-dlg,.nbu-bubble,.nbu-nr-bub,#nbu-nr-toast,#nbu-mini-toast,#nbu-xp-toast,#stamp-toast,#passed){opacity:0!important;visibility:hidden!important;pointer-events:none!important}",
+      "#nbu-ps-studio{position:fixed;inset:0;z-index:48;display:none;pointer-events:none;font-family:-apple-system,'Microsoft YaHei',sans-serif;color:#fff}#nbu-ps-studio.open{display:block}",
+      "#nbu-ps-frame{position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);border:1.5px solid rgba(251,191,36,.72);box-shadow:0 0 0 9999px rgba(6,9,20,.46);pointer-events:none;border-radius:6px;transition:width .18s,height .18s,top .18s}",
+      "#nbu-ps-frame::before,#nbu-ps-frame::after{content:'';position:absolute;inset:0;pointer-events:none}#nbu-ps-frame::before{border-left:1px solid rgba(255,255,255,.16);border-right:1px solid rgba(255,255,255,.16);left:33.3%;right:33.3%}#nbu-ps-frame::after{border-top:1px solid rgba(255,255,255,.16);border-bottom:1px solid rgba(255,255,255,.16);top:33.3%;bottom:33.3%}",
+      "#nbu-ps-top{position:fixed;top:max(12px,env(safe-area-inset-top));left:12px;right:12px;display:flex;justify-content:space-between;pointer-events:none}",
+      "#nbu-ps-top button{pointer-events:auto;border:1px solid rgba(255,255,255,.26);background:rgba(15,23,42,.88);color:#fff;padding:7px 13px;border-radius:999px;font:700 12.5px/1 'Microsoft YaHei',sans-serif;touch-action:manipulation}",
+      "#nbu-ps-bar{position:fixed;left:50%;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(680px,95vw);background:rgba(12,16,32,.93);border:1px solid rgba(255,255,255,.20);border-radius:18px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;pointer-events:auto;box-shadow:0 16px 40px rgba(0,0,0,.5)}",
+      ".ps-row{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;align-items:center}.ps-row::-webkit-scrollbar{display:none}",
+      ".ps-pill{flex-shrink:0;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#e2e8f0;padding:6px 11px;border-radius:999px;font:700 12px/1 'Microsoft YaHei',sans-serif;touch-action:manipulation}.ps-pill.on{background:#a7202c;border-color:#fbbf24;color:#fff}",
+      "#nbu-ps-shutter{width:100%;border:none;border-radius:12px;padding:12px;background:linear-gradient(115deg,#b91c1c,#d97706);color:#fff;font:800 15px/1 'Microsoft YaHei',sans-serif;box-shadow:0 6px 20px rgba(185,28,28,.45);touch-action:manipulation}",
+      "#nbu-ps-flash{position:fixed;inset:0;z-index:59;background:#fff;opacity:0;pointer-events:none;transition:opacity .2s}#nbu-ps-flash.pop{opacity:.82;transition:none}",
+      "#nbu-ps-modal{position:fixed;inset:0;z-index:58;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(6,8,20,.94);padding:max(14px,env(safe-area-inset-top)) 14px max(16px,env(safe-area-inset-bottom))}#nbu-ps-modal.open{display:flex}",
+      "#nbu-ps-mtitle{font:800 14px/1.2 'Microsoft YaHei',sans-serif;color:#fde68a}#nbu-ps-img{max-width:min(92vw,520px);max-height:66dvh;border-radius:12px;box-shadow:0 18px 48px rgba(0,0,0,.65);border:1px solid rgba(255,255,255,.22);-webkit-touch-callout:default;user-select:auto}",
+      "#nbu-ps-hint{font:600 12px/1.3 'Microsoft YaHei',sans-serif;color:#cbd5e1;text-align:center}#nbu-ps-acts{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;max-width:94vw}",
+      "#nbu-ps-acts button{border:1px solid rgba(255,255,255,.24);background:rgba(30,41,59,.92);color:#fff;padding:10px 16px;border-radius:11px;font:700 13px/1 'Microsoft YaHei',sans-serif;touch-action:manipulation}#nbu-ps-acts button.pri{background:#a7202c;border-color:#fbbf24}",
+      "#nbu-ps-toast{position:fixed;top:max(18px,env(safe-area-inset-top));left:50%;transform:translateX(-50%) translateY(-10px);z-index:62;background:rgba(15,23,42,.95);border:1px solid #fbbf24;color:#fef08a;padding:8px 16px;border-radius:999px;font:700 12.5px/1.2 'Microsoft YaHei',sans-serif;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;white-space:nowrap}#nbu-ps-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}"
+    ].join("");
     document.head.appendChild(st);
-
-    wheelEl = document.createElement("div"); wheelEl.id = "nbu-weapon-wheel"; wheelEl.setAttribute("role", "menu");
-    const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 260 260"); wedgeEls = [];
-    for (let i = 0; i < 6; i++) {
-      const a0 = i * (Math.PI / 3) - Math.PI / 6 + 0.025, a1 = (i + 1) * (Math.PI / 3) - Math.PI / 6 - 0.025, mid = (a0 + a1) * 0.5;
-      const p = document.createElementNS(ns, "path"); p.setAttribute("d", wedgePath(130, 130, 44, 122, a0, a1)); p.setAttribute("class", "nbu-ww-wedge");
-      p.addEventListener("pointerenter", () => { hoverSlot = i; refreshWheelUI(); });
-      p.addEventListener("click", (e) => { e.stopPropagation(); selectSlot(i); closeWheel(); });
-      svg.appendChild(p); wedgeEls.push(p);
-      const rx = (130 + Math.cos(mid) * 84).toFixed(1), ry = 130 + Math.sin(mid) * 84;
-      [[WEAPONS[i].short, "nbu-ww-lbl", ry - 2], [`键 ${i + 1}`, "nbu-ww-sub", ry + 12]].forEach(([txt, cls, y]) => {
-        const t = document.createElementNS(ns, "text"); t.setAttribute("x", rx); t.setAttribute("y", y.toFixed(1)); t.setAttribute("class", cls); t.textContent = txt; svg.appendChild(t);
-      });
-    }
-    const hub = document.createElement("div"); hub.id = "nbu-ww-hub";
-    hub.innerHTML = `<div id="nbu-ww-name"></div><div id="nbu-ww-ammo"></div>` + ["威力", "射速", "范围"].map((lb) => `<div class="nbu-ww-stat"><span>${lb}</span><div class="nbu-ww-bar"><i></i></div></div>`).join("");
-    wheelEl.append(svg, hub); document.body.appendChild(wheelEl);
-    hubNameEl = hub.querySelector("#nbu-ww-name"); hubAmmoEl = hub.querySelector("#nbu-ww-ammo"); hubBars = Array.from(hub.querySelectorAll(".nbu-ww-bar i"));
-    const pill = document.createElement("div"); pill.id = "nbu-weapon-pill"; pill.title = "点击打开武器轮盘 (Tab) · 漫步点画面或按 Q 直接开火";
-    pill.addEventListener("click", () => (wheelOpen ? closeWheel(true) : openWheel())); document.body.appendChild(pill);
-    refreshWheelUI();
-  }
-
-  function refreshWheelUI(visOverride) {
-    if (!uiReady) return;
-    const w = WEAPONS[hoverSlot] || WEAPONS[activeSlot];
-    for (let i = 0; i < 6; i++) if (wedgeEls[i]) wedgeEls[i].classList.toggle("sel", i === hoverSlot);
-    if (hubNameEl) hubNameEl.textContent = w.name;
-    if (hubAmmoEl) hubAmmoEl.textContent = (reloadTimer > 0 && hoverSlot === activeSlot) ? "装填中" : ((!Number.isFinite(w.mag) || hasInfAmmo(w)) ? "∞" : `${ammo[hoverSlot]}/${w.mag}`);
-    for (let k = 0; k < 3; k++) if (hubBars[k]) hubBars[k].style.width = `${w.stats[k]}%`;
-    const pill = document.getElementById("nbu-weapon-pill");
-    if (pill) {
-      const show = armed() && visOverride !== false;
-      const isMob = !!(window._nbuIsMobile || window.innerWidth <= 920), aw = WEAPONS[activeSlot];
-      lastPillVis = show; lastPillMob = isMob;
-      pill.style.display = show ? "inline-flex" : "none";
-      pill.innerHTML = `<span style="width:7px;height:7px;border-radius:50%;background:${aw.css}"></span><span>${aw.short}</span><b>${(!Number.isFinite(aw.mag) || hasInfAmmo(aw)) ? "∞" : (reloadTimer > 0 ? "装填" : `${ammo[activeSlot]}/${aw.mag}`)}</b><span style="opacity:.65;font-size:10px">${isMob ? "切换/开火" : "Tab/左键"}</span>`;
-    }
-  }
-
-  let closeWheelModal = null;
-  function openWheel() {
-    if (wheelOpen) return true;
-    if (!canArm() || window.NBUKernel?.modal?.blocked?.() || hasBlockingModal()) return false;
-    ensureUI(); picked = false; wheelOpen = true; hoverSlot = activeSlot; wheelEl.classList.add("open");
-    closeWheelModal = window.NBUKernel?.modal?.push?.({
-      id: 'weapon_wheel', blocking: true, onEscape: () => closeWheel(false)
-    });
-    window.NBURageCore?.setWheelSlowMo?.(true); window.NBUAudioFX?.setSlowMo?.(true); refreshWheelUI(); return true;
-  }
-  function closeWheel(commit = true) {
-    if (!wheelOpen) return;
-    wheelOpen = tabHeld = false; if (wheelEl) wheelEl.classList.remove("open");
-    closeWheelModal?.(); closeWheelModal = null;
-    if (commit && picked) selectSlot(hoverSlot);
-    window.NBURageCore?.setWheelSlowMo?.(false); window.NBUAudioFX?.setSlowMo?.(false); refreshWheelUI();
-  }
-  function selectSlot(i) {
-    if (!canArm()) return false;
-    equipped = true;
-    const idx = ((i | 0) % 6 + 6) % 6;
-    if (idx !== activeSlot) { activeSlot = idx; reloadTimer = 0; bloom = 0; window.NBURageCore?.emit?.("weapon:switch", { slot: idx, weapon: WEAPONS[idx] }); }
-    hoverSlot = activeSlot; refreshWheelUI(); return true;
-  }
-  function reload() {
-    const w = WEAPONS[activeSlot];
-    if (!w || !Number.isFinite(w.mag) || ammo[activeSlot] >= w.mag || reloadTimer > 0) return false;
-    reloadTimer = w.reload * reloadScale(); refreshWheelUI(); return true;
-  }
-
-  function spawnTracer(a, b) { const tr = tracers.find((t) => !t.active) || tracers[0]; if (tr) { tr.active = true; tr.t = 0; tr.dur = 0.12; tr.a.copy(a); tr.b.copy(b); } }
-  function spawnSparks(pos, count, hexList, sMin, sMax, dur, grav) {
-    for (let i = 0, n = 0; i < sparks.length && n < count; i++) {
-      const s = sparks[i]; if (s.active) continue;
-      const a = Math.random() * Math.PI * 2, el = (Math.random() - 0.15) * Math.PI * 0.8, sp = sMin + Math.random() * (sMax - sMin);
-      s.active = true; s.t = 0; s.dur = dur * (0.75 + Math.random() * 0.5); s.g = grav; s.sc = 0.7 + Math.random() * 0.9;
-      s.vx = Math.cos(a) * Math.cos(el) * sp; s.vy = Math.abs(Math.sin(el)) * sp + 2.5; s.vz = Math.sin(a) * Math.cos(el) * sp;
-      s.m.position.copy(pos); s.m.scale.setScalar(s.sc); s.mat.color.setHex(hexList[n % hexList.length]); s.mat.opacity = 0.95; s.m.visible = true; n++;
-    }
-  }
-  function classifySurface(obj) {
-    const n = ((obj && obj.name) || "") + " " + ((obj && obj.material && obj.material.name) || "");
-    return /water|pool|river|canal/i.test(n) ? "water" : (/glass|win|curtain/i.test(n) ? "glass" : (/grass|lawn|leaf|tree|bush/i.test(n) ? "grass" : "concrete"));
-  }
-
-  function applyImpact(w, pos, hitObj, hitNormal, hitEntity = false) {
-    const rawSurf = classifySurface(hitObj), core = window.NBURageCore, cf = window.NBUCombatFeel;
-    const sk = window.NBUArcade?.getActiveSkill?.();
-    let surface = rawSurf, intensity = 0.5, radius = w.splash, force = w.imp;
-    if (w.id === "water_cannon") {
-      core?.emit?.("weapon:water_splash", { pos: pos.clone(), radius: 3.5, amount: 0.28, wetDelta: 0.28 });
-      spawnSparks(pos, 7, [0x7dd3fc, 0xe0f2fe, 0x38bdf8], 2.5, 6.5, 0.48, 12);
-      surface = "water"; intensity = 0.55; radius = 4.5; force = 16;
-    } else if (w.id === "ball_launcher") {
-      spawnSparks(pos, 5, [0xbef264, 0xfef08a], 2.0, 5.5, 0.35, 11);
-      intensity = 0.45; radius = 3.6; force = 22;
-    } else if (w.id === "fireworks_mortar") {
-      spawnSparks(pos, 22, [0xf43f5e, 0xfbbf24, 0x38bdf8, 0xa855f7, 0x4ade80, 0xfb923c], 7.0, 19.0, 1.05, 8.5);
-      surface = "concrete"; intensity = 0.85;
-    } else if (w.id === "tactical_rpg") {
-      spawnSparks(pos, 16, [0xffd166, 0xff6b1a, 0xef4444], 6.0, 17.0, 0.72, 16);
-      intensity = 1.0;
-    } else if (w.id === "melee_baton" && sk?.shockBaton) {
-      spawnSparks(pos, 12, [0xef4444, 0xfbbf24, 0xfef08a], 5.0, 12.0, 0.55, 12);
-      cf?.spawnRing?.(pos, 8.5, 0xef4444, 0.45);
-      surface = "concrete"; intensity = 0.75; radius = 8.0; force = 40;
-    } else {
-      spawnSparks(pos, 6, rawSurf === "glass" ? [0xbae6fd, 0x38bdf8] : (rawSurf === "grass" ? [0x84cc16, 0x65a30d] : [0xfbbf24, 0xf97316]), 2.5, 6.0, 0.40, 15);
-    }
-    if (w.trauma > 0) cf?.addTrauma?.(w.trauma * 0.75);
-    if (w.hitstop > 0) core?.triggerHitstop?.(w.hitstop, w.hitstop >= 50 ? 0.0 : 0.06);
-    const hitBuilding = !!(hitObj && cf?.isDestroyableMesh?.(hitObj));
-    core?.emit?.("combat:hit", { weaponId: w.id, pos: pos.clone(), hitObj, hitEntity: !!hitEntity, hitBuilding, surface, intensity, normal: hitNormal ? hitNormal.clone() : null, radius, damage: w.dmg, force, impulse: force, scene: lastScene });
-  }
-
-  function checkEntityHit(pPos, r, w) {
-    const units = window.NBUWantedProgression?.getUnits?.();
-    if (units) {
-      for (let i = 0; i < units.drones.length; i++) {
-        const d = units.drones[i];
-        if (d.active && d.pos.distanceTo(pPos) < 1.55 + r) {
-          if (w.id === "ball_launcher" || w.id === "tactical_rpg" || w.id === "fireworks_mortar") { d.empTimer = Math.max(d.empTimer, 7.0); window.NBURageCore?.emit?.("xp:gain", { amount: 25, reason: "击瘫警戒无人机" }); }
-          return { pos: d.pos, normal: _vNrm.subVectors(pPos, d.pos).normalize() };
-        }
-      }
-      for (let i = 0; i < units.guards.length; i++) {
-        const g = units.guards[i];
-        if (g.active && Math.hypot(g.pos.x - pPos.x, g.pos.z - pPos.z) < 0.75 + r && Math.abs((g.pos.y + 0.9) - pPos.y) < 1.2) return { pos: g.pos, normal: _vNrm.subVectors(pPos, g.pos).normalize() };
-      }
-    }
-    const npcs = window._nbuNpcMeshes;
-    if (Array.isArray(npcs)) for (let i = 0; i < npcs.length; i++) {
-      const m = npcs[i];
-      if (m && m.visible && Math.hypot(m.position.x - pPos.x, m.position.z - pPos.z) < 0.72 + r && Math.abs((m.position.y + 0.85) - pPos.y) < 1.1) {
-        window.NBURageCore?.emit?.("crime:event", { type: w.id, heat: w.id === "water_cannon" ? 25 : 22, pos: m.position.clone() });
-        return { pos: m.position, normal: _vNrm.subVectors(pPos, m.position).normalize() };
-      }
-    }
-    const roster = window.NBUNaiFamilyRoster?.getAllNPCs?.();
-    if (Array.isArray(roster)) for (let i = 0; i < roster.length; i++) {
-      const n = roster[i];
-      if (n && n.mesh && n.mesh.visible && Math.hypot(n.mesh.position.x - pPos.x, n.mesh.position.z - pPos.z) < 0.75 + r && Math.abs((n.mesh.position.y + 0.85) - pPos.y) < 1.15) {
-        return { pos: n.mesh.position, normal: _vNrm.subVectors(pPos, n.mesh.position).normalize() };
-      }
-    }
-    return null;
-  }
-
-  function gatherCands(scene, campusRoot) {
-    _cands.length = 0;
-    const camp = campusRoot || (scene && scene.getObjectByName("NBU_Campus_Root")); if (camp) _cands.push(camp);
-    const ext = scene && scene.getObjectByName("External_Hero_Props_3D"); if (ext) _cands.push(ext);
-    return _cands;
-  }
-
-  function fire(camera, campusRoot, scene, cx, cy) {
-    if (!camera || !armed() || isFireBlocked() || window.NBUArcade?.isBusted?.()) return false;
-    const w = WEAPONS[activeSlot];
-    const partyBoost = w.id === "fireworks_mortar" && isFireworksParty();
-    if (slotCd[activeSlot] > 0 || (reloadTimer > 0 && !partyBoost)) return false;
-    if (Number.isFinite(w.mag) && !hasInfAmmo(w)) { if (ammo[activeSlot] <= 0) { reload(); return false; } if (--ammo[activeSlot] <= 0) reload(); }
-    const sc = scene || window._nbuScene; if (sc) ensureFX(sc);
-    lastCampus = campusRoot || lastCampus; slotCd[activeSlot] = 1.0 / (partyBoost ? w.rate * 3.0 : w.rate);
-
-    ndc.set(((typeof cx === "number" ? cx : window.innerWidth * 0.5) / window.innerWidth) * 2 - 1, -((typeof cy === "number" ? cy : window.innerHeight * 0.5) / window.innerHeight) * 2 + 1);
-    ray.far = Infinity; ray.setFromCamera(ndc, camera); _vDir.copy(ray.ray.direction);
-    const spreadRad = (w.spread + bloom) * DEG2RAD;
-    if (spreadRad > 1e-4) {
-      const rA = Math.random() * Math.PI * 2, rR = Math.random() * spreadRad;
-      _vRight.crossVectors(_vDir, _vUp).normalize(); _vC.crossVectors(_vRight, _vDir).normalize();
-      _vDir.addScaledVector(_vRight, Math.cos(rA) * rR).addScaledVector(_vC, Math.sin(rA) * rR).normalize();
-    }
-    const pPos = window._nbuPlayerPos;
-    if (pPos && window._nbuWalkMode && !window.NBUVehicles?.isDriving?.()) {
-      const yaw = window._nbuWalkYaw || 0; _vA.set(pPos.x + Math.cos(yaw) * 0.35 - Math.sin(yaw) * 0.45, pPos.y + 1.25, pPos.z - Math.sin(yaw) * 0.35 - Math.cos(yaw) * 0.45);
-      // Aim toward exact raycast point when user clicks screen coords
-      if (typeof cx === "number" && typeof cy === "number") {
-        const cands = gatherCands(sc, lastCampus); let hitP = null;
-        if (cands.length) { const hits = ray.intersectObjects(cands, true); for (let i = 0; i < hits.length; i++) if (hits[i].object.visible && hits[i].distance > 2.5) { hitP = hits[i].point; break; } }
-        if (!hitP && ray.ray.intersectPlane(gPlane, _vB)) hitP = _vB;
-        if (hitP && hitP.distanceTo(_vA) > 1.2) _vDir.subVectors(hitP, _vA).normalize();
-      }
-    } else { _vRight.crossVectors(_vDir, _vUp).normalize(); _vA.copy(camera.position).addScaledVector(_vDir, 1.8).addScaledVector(_vRight, 0.55).addScaledVector(_vUp, -0.45); }
-
-    bloom = Math.min(w.maxBloom || 0, bloom + (w.bloomStep || 0));
-    const dPitch = w.recP * DEG2RAD, dYaw = (Math.random() - 0.5) * 2 * w.recY * DEG2RAD;
-    recDebtP += dPitch; recDebtY += dYaw; if (typeof window._nbuWalkYaw === "number") window._nbuWalkYaw += dYaw * 0.45;
-    window.NBUCombatFeel?.addTrauma?.(w.trauma * 0.42); window.NBUCombatFeel?.punchFov?.(w.id === "tactical_rpg" ? 4.5 : (w.id === "drone_emp" ? 6.0 : 1.4));
-    if (window._nbuPlayerMesh) window.NBULocomotionIK?.kickRecoil?.(window._nbuPlayerMesh, Math.min(1, w.recP * 0.16));
-    window.NBURageCore?.emit?.("weapon:fire", { slot: activeSlot, weaponId: w.id, pos: _vA.clone(), dir: _vDir.clone() });
-    if (window.NBUAudioFX?.playWeaponSFX) window.NBUAudioFX.playWeaponSFX(w.id);
-    if (muzzleSprite) { muzzleT = 0.065; muzzleSprite.position.copy(_vA); muzzleSprite.material.color.setHex(w.hex); muzzleSprite.visible = true; if (muzzleLight) { muzzleLight.position.copy(_vA); muzzleLight.color.setHex(w.hex); muzzleLight.intensity = 6.5; muzzleLight.visible = true; } }
-
-    if (w.id === "melee_baton") {
-      _vB.copy(_vA).addScaledVector(_vDir, 2.6); spawnTracer(_vA, _vB);
-      const ent = checkEntityHit(_vB, 1.25, w), sk = window.NBUArcade?.getActiveSkill?.();
-      if (ent || sk?.shockBaton) applyImpact(w, ent ? ent.pos : _vB, null, ent ? ent.normal : _vUp, !!ent);
-      refreshWheelUI(); return true;
-    }
-    if (w.id === "drone_emp") {
-      ray.far = Infinity; ray.setFromCamera(ndc, camera); const cands = gatherCands(sc, lastCampus); let hitP = null;
-      if (cands.length) { const hits = ray.intersectObjects(cands, true); for (let i = 0; i < hits.length; i++) if (hits[i].object.visible && hits[i].distance > 3.0) { hitP = hits[i].point.clone(); break; } }
-      if (!hitP) { if (ray.ray.intersectPlane(gPlane, _vB)) hitP = _vB.clone(); else { hitP = _vA.clone().addScaledVector(_vDir, 45); hitP.y = groundY(hitP.x, hitP.z, 0.14); } }
-      empPos.copy(hitP); empActive = true; empTimer = w.lockDur;
-      if (empBeam) { empBeam.position.set(empPos.x, empPos.y + 45, empPos.z); empBeam.scale.set(0.35, 1, 0.35); empBeam.visible = true; }
-      if (empRing) { empRing.position.set(empPos.x, groundY(empPos.x, empPos.z, empPos.y) + 0.25, empPos.z); empRing.scale.setScalar(2.5); empRing.visible = true; }
-      refreshWheelUI(); return true;
-    }
-    const pr = projs.find((p) => !p.active) || projs[0];
-    if (pr) {
-      pr.active = true; pr.slot = activeSlot; pr.age = 0; pr.maxAge = w.id === "ball_launcher" ? 4.8 : 3.5; pr.bounces = w.bounces || 0;
-      pr.pos.copy(_vA); pr.prev.copy(_vA); pr.vel.copy(_vDir).multiplyScalar(w.v0); if (w.upArc) pr.vel.y += w.upArc;
-      pr.mat.color.copy(srgb(w.hex)); pr.mat.emissive.setHex(w.hex); pr.mesh.scale.setScalar(w.id === "water_cannon" ? 0.72 : (w.id === "tactical_rpg" ? 1.55 : 1.05));
-      pr.mesh.position.copy(_vA); pr.mesh.visible = true; spawnTracer(_vA, _vB.copy(_vA).addScaledVector(_vDir, 5.5));
-    }
-    refreshWheelUI(); return true;
-  }
-
-  function update(simDt, realDt, ctx) {
-    lastCtx = ctx || lastCtx;
-    if (!coreBound && window.NBURageCore?.on) { coreBound = true; window.NBURageCore.on("campus:reset", reset); }
-    if (ctx && ctx.scene && !fxReady) ensureFX(ctx.scene);
-    if (ctx && ctx.campusRoot) lastCampus = ctx.campusRoot;
-    if (!uiReady && (isSandbox() || (ctx && ctx.walkMode))) ensureUI();
-    if (uiReady) {
-      const vis = armed();
-      const isMob = !!(window._nbuIsMobile || window.innerWidth <= 920);
-      if (vis !== lastPillVis || isMob !== lastPillMob) refreshWheelUI(vis);
-    }
-    for (let i = 0; i < slotCd.length; i++) if (slotCd[i] > 0) slotCd[i] = Math.max(0, slotCd[i] - simDt);
-    if (reloadTimer > 0 && (reloadTimer -= simDt) <= 0) { reloadTimer = 0; ammo[activeSlot] = WEAPONS[activeSlot].mag; refreshWheelUI(); }
-    bloom *= Math.exp(-6.5 * simDt);
-    const recDecay = Math.exp(-9.0 * realDt), recStepY = recDebtY * (1 - recDecay) * 0.65;
-    if (Math.abs(recStepY) > 1e-5 && typeof window._nbuWalkYaw === "number") window._nbuWalkYaw -= recStepY * 0.45;
-    recDebtP *= recDecay; recDebtY *= recDecay;
-    if (chEl === undefined) chEl = document.getElementById("missile-crosshair");
-    if (chEl && (isSandbox() || (ctx && ctx.walkMode))) { const sz = Math.round(24 + (WEAPONS[activeSlot].spread + bloom) * 4.2); if (sz !== lastChSz) { lastChSz = sz; chEl.style.width = chEl.style.height = sz + "px"; } }
-    if (muzzleT > 0 && (muzzleT -= realDt) <= 0) { if (muzzleSprite) muzzleSprite.visible = false; if (muzzleLight) { muzzleLight.intensity = 0; muzzleLight.visible = false; } }
-
-    if (empActive) {
-      empTimer -= simDt; const u = 1 - Math.max(0, empTimer / 0.60);
-      if (empBeam) { empBeam.scale.set(0.3 + u * 1.4, 1, 0.3 + u * 1.4); empBeam.material.opacity = 0.25 + u * 0.65; }
-      if (empRing) { empRing.scale.setScalar(2.0 + u * 22.0); empRing.material.opacity = 0.9 - u * 0.4; }
-      if (empTimer <= 0) {
-        empActive = false; if (empBeam) empBeam.visible = false; if (empRing) empRing.visible = false;
-        const w = WEAPONS[5]; spawnSparks(empPos, 24, [0x22d3ee, 0x38bdf8, 0xe0f2fe], 8, 22, 0.9, 6);
-        window.NBUAudioFX?.playImpact?.("emp", 1.0, empPos, window._nbuCamPos); window.NBUCombatFeel?.addTrauma?.(w.trauma); window.NBUCombatFeel?.punchFov?.(6.0);
-        window.NBUCombatFeel?.applyBlastImpulse?.(empPos, w.splash, w.imp); window.NBURageCore?.triggerHitstop?.(w.hitstop, 0.0);
-        window.NBURageCore?.emit?.("emp:pulse", { pos: empPos.clone(), radius: w.splash, dur: 7.0 });
-      }
-    }
-
-    const cands = fxReady ? gatherCands(lastScene, lastCampus) : _cands;
-    for (let i = 0; i < projs.length; i++) {
-      const p = projs[i]; if (!p.active) continue;
-      const w = WEAPONS[p.slot]; p.age += simDt;
-      if (p.age >= p.maxAge) { p.active = false; p.mesh.visible = false; if (w.id === "fireworks_mortar") applyImpact(w, p.pos, null, _vUp); continue; }
-      const steps = Math.max(1, Math.min(4, Math.ceil((p.vel.length() * simDt) / 1.5))), subDt = simDt / steps; let stopped = false;
-      for (let s = 0; s < steps && !stopped; s++) {
-        p.prev.copy(p.pos); p.vel.y -= w.g * subDt; _vNext.copy(p.pos).addScaledVector(p.vel, subDt);
-        const ent = checkEntityHit(_vNext, 0.38, w);
-        if (ent) {
-          if (w.id === "ball_launcher" && p.bounces > 0) { p.bounces--; p.vel.addScaledVector(ent.normal, -2 * p.vel.dot(ent.normal)).multiplyScalar(w.rest || 0.72); applyImpact(w, _vNext, null, ent.normal, true); }
-          else { applyImpact(w, _vNext, null, ent.normal, true); stopped = true; }
-          continue;
-        }
-        const segLen = p.prev.distanceTo(_vNext);
-        if (segLen > 0.01 && cands.length) {
-          _vDir.subVectors(_vNext, p.prev).multiplyScalar(1 / segLen);
-          const col = window.NBUCollision, cm = 1 | 4 | 8 | 16 | 32;
-          const broadHit = !col?.raycast || p.prev.y > 14 || col.raycast(p.prev.x - _vDir.x * 0.6, p.prev.y - _vDir.y * 0.6, p.prev.z - _vDir.z * 0.6, _vDir.x, _vDir.y, _vDir.z, segLen + 1.2, cm).hit || col.hitsSolid(p.prev.x, p.prev.z, _vNext.x, _vNext.z, _vNext.y, 0.45, cm);
-          if (broadHit) {
-            ray.set(p.prev, _vDir); ray.far = segLen;
-            const hits = ray.intersectObjects(cands, true);
-            for (let h = 0; h < hits.length; h++) {
-              const ho = hits[h].object; if (!ho || !ho.visible || GROUND_RE.test(ho.name || "")) continue;
-              if (hits[h].face) _vNrm.copy(hits[h].face.normal).transformDirection(ho.matrixWorld).normalize(); else _vNrm.copy(_vUp);
-              if (w.id === "ball_launcher" && p.bounces > 0) { p.bounces--; p.pos.copy(hits[h].point).addScaledVector(_vNrm, 0.15); p.vel.addScaledVector(_vNrm, -2 * p.vel.dot(_vNrm)).multiplyScalar(w.rest || 0.72); applyImpact(w, p.pos, ho, _vNrm); }
-              else { applyImpact(w, hits[h].point, ho, _vNrm); stopped = true; }
-              break;
-            }
-            if (stopped) continue;
+    studioEl = document.createElement("div"); studioEl.id = "nbu-ps-studio"; studioEl.setAttribute("role", "dialog"); studioEl.setAttribute("aria-modal", "true"); studioEl.setAttribute("aria-label", "宁大拍照工坊");
+    studioEl.innerHTML = `<div id="nbu-ps-frame"></div><div id="nbu-ps-top"><button type="button" id="nbu-ps-link">复制机位链接</button><button type="button" id="nbu-ps-exit">✕ 退出拍照</button></div><div id="nbu-ps-bar"><div class="ps-row" id="nbu-ps-weather"></div><div class="ps-row" id="nbu-ps-fmt"></div><div class="ps-row" id="nbu-ps-tag"></div><button type="button" id="nbu-ps-shutter">生成打卡海报</button></div>`;
+    previewEl = document.createElement("div"); previewEl.id = "nbu-ps-modal"; previewEl.setAttribute("role", "dialog"); previewEl.setAttribute("aria-modal", "true"); previewEl.setAttribute("aria-label", "宁大 3D 明信片预览");
+    previewEl.innerHTML = `<div id="nbu-ps-mtitle">我的宁大 3D 明信片</div><img id="nbu-ps-img" alt="宁波大学 3D 校园明信片"/><div id="nbu-ps-hint"></div><div id="nbu-ps-acts"><button type="button" class="pri" id="nbu-ps-dl">保存原图</button><button type="button" id="nbu-ps-copy">复制直达链接</button><button type="button" id="nbu-ps-again">继续拍照</button></div>`;
+    flashEl = document.createElement("div"); flashEl.id = "nbu-ps-flash";
+    toastEl = document.createElement("div"); toastEl.id = "nbu-ps-toast";
+    document.body.append(studioEl, previewEl, flashEl, toastEl);
+    byId("nbu-ps-exit").onclick = close; byId("nbu-ps-link").onclick = () => copyShareLink();
+    byId("nbu-ps-shutter").onclick = () => capturePostcard(); byId("nbu-ps-copy").onclick = () => copyShareLink(lastShareUrl);
+    byId("nbu-ps-again").onclick = closePreview;
+    byId("nbu-ps-dl").onclick = async () => {
+      if (!lastDataUrl) return;
+      if (isWeChat()) { showToast("微信内请长按上方明信片直接保存相册"); return; }
+      const fname = previewEl.dataset.filename || "nbu_postcard.jpg";
+      const title = previewEl.dataset.title || "宁波大学 3D 校园明信片";
+      const shareUrl = lastShareUrl || buildShareUrl();
+      const isTouch = !!(window._nbuIsMobile || window.matchMedia?.("(pointer: coarse)")?.matches);
+      if (isTouch && typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof navigator.canShare === "function") {
+        try {
+          const file = dataUrlToFile(lastDataUrl, fname);
+          const fullPayload = { files: [file], title, url: shareUrl };
+          const imgPayload = { files: [file], title };
+          const payload = navigator.canShare(fullPayload) ? fullPayload : (navigator.canShare(imgPayload) ? imgPayload : null);
+          if (payload) {
+            await navigator.share(payload);
+            showToast("已打开系统分享面板！");
+            return;
           }
+        } catch (err) {
+          if (err && err.name === "AbortError") { showToast("已取消分享，可长按或再点保存"); return; }
         }
-        const gy = groundY(_vNext.x, _vNext.z, 0.1);
-        if (_vNext.y <= gy + 0.14) {
-          _vNext.y = gy + 0.14;
-          if (w.id === "ball_launcher" && p.bounces > 0) { p.bounces--; p.vel.y = Math.abs(p.vel.y) * (w.rest || 0.72); p.vel.x *= 0.86; p.vel.z *= 0.86; applyImpact(w, _vNext, null, _vUp); }
-          else { applyImpact(w, _vNext, null, _vUp); stopped = true; }
-        }
-        p.pos.copy(_vNext);
       }
-      if (stopped) { p.active = false; p.mesh.visible = false; }
-      else { p.mesh.position.copy(p.pos); if (w.id === "fireworks_mortar" && p.vel.y < -2.5 && p.age > 0.72) { p.active = false; p.mesh.visible = false; applyImpact(w, p.pos, null, _vUp); } }
-    }
-
-    if (tracerGeo) {
-      let dirty = false;
-      for (let i = 0; i < tracers.length; i++) {
-        const tr = tracers[i], o = i * 6;
-        if (!tr.active) { if (tracerPos[o] !== 0 || tracerPos[o + 3] !== 0) { tracerPos.fill(0, o, o + 6); dirty = true; } continue; }
-        tr.t += simDt / tr.dur; dirty = true;
-        if (tr.t >= 1) { tr.active = false; tracerPos.fill(0, o, o + 6); continue; }
-        _vA.lerpVectors(tr.a, tr.b, tr.t); tracerPos[o] = _vA.x; tracerPos[o + 1] = _vA.y; tracerPos[o + 2] = _vA.z; tracerPos[o + 3] = tr.b.x; tracerPos[o + 4] = tr.b.y; tracerPos[o + 5] = tr.b.z;
-      }
-      if (dirty) tracerGeo.attributes.position.needsUpdate = true;
-    }
-    for (let i = 0; i < sparks.length; i++) {
-      const s = sparks[i]; if (!s.active) continue;
-      if ((s.t += simDt / s.dur) >= 1) { s.active = false; s.m.visible = false; continue; }
-      s.vy -= s.g * simDt; s.m.position.x += s.vx * simDt; s.m.position.y += s.vy * simDt; s.m.position.z += s.vz * simDt;
-      s.mat.opacity = (1 - s.t) * 0.92; s.m.scale.setScalar(s.sc * (1 - s.t * 0.55));
-    }
-  }
-
-  function reset() {
-    equipped = false; closeWheel(false); slotCd.fill(0); reloadTimer = bloom = recDebtP = recDebtY = muzzleT = 0; empActive = false; empTimer = 0;
-    if (empBeam) empBeam.visible = false; if (empRing) empRing.visible = false;
-    if (muzzleSprite) muzzleSprite.visible = false; if (muzzleLight) { muzzleLight.intensity = 0; muzzleLight.visible = false; }
-    for (let i = 0; i < WEAPONS.length; i++) ammo[i] = WEAPONS[i].mag;
-    for (let i = 0; i < projs.length; i++) { projs[i].active = false; projs[i].mesh.visible = false; }
-    for (let i = 0; i < sparks.length; i++) { sparks[i].active = false; sparks[i].m.visible = false; }
-    for (let i = 0; i < tracers.length; i++) tracers[i].active = false;
-    if (tracerPos) { tracerPos.fill(0); tracerGeo.attributes.position.needsUpdate = true; }
-    refreshWheelUI();
-  }
-
-  function trackPointer(cx, cy) {
-    if (!wheelOpen || !wheelEl) return;
-    const r = wheelEl.getBoundingClientRect();
-    const dx = cx - (r.left + r.width * 0.5), dy = cy - (r.top + r.height * 0.5);
-    if (Math.hypot(dx, dy) < 28) return;
-    const idx = Math.floor(((Math.atan2(dy, dx) + Math.PI * 2 + Math.PI / 6) % (Math.PI * 2)) / (Math.PI / 3)) % 6;
-    picked = true; if (idx !== hoverSlot) { hoverSlot = idx; refreshWheelUI(); }
-  }
-
-  function hasBlockingModal() {
-    return !!(document.querySelector("dialog[open], #nbu-tp-pop.open, #nbu-nr-dialog.open, #nbu-nai-atlas.open, #nbu-arcade-modal.open, #nbu-busted-card.open, #nbu-photo-studio.open, #nbu-ps-studio.open, #nbu-ps-modal.open, #zone-more-menu.open") ||
-      ["nbu-nai-dlg", "npc-dialog", "gallery"].some((id) => { const el = document.getElementById(id); return el && el.style.display && el.style.display !== "none"; }));
-  }
-  function isFireBlocked() {
-    if (performance.now() - (window._nbuLastClickHitNpc || 0) < 200) return true;
-    if (wheelOpen) return true;
-    if (window.NBUPhotoShare?.isOpen?.()) return true;
-    return hasBlockingModal();
-  }
-
-  if (typeof window !== "undefined") {
-    const _prevFireActive = window.fireActiveWeapon;
-    window.fireActiveWeapon = function (cx, cy) {
-      if (!armed() || isFireBlocked()) return false;
-      if (typeof _prevFireActive === "function") return _prevFireActive(cx, cy);
-      const sc = lastScene || window._nbuScene, cam = window._nbuCamera;
-      return (sc && cam) ? fire(cam, lastCampus || sc.getObjectByName("NBU_Campus_Root") || sc, sc, cx, cy) : false;
+      const a = document.createElement("a"); a.href = lastDataUrl; a.download = fname;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a); showToast("明信片原图已开始下载！");
     };
-    const sc = window.NBUKernel.scope('weapon_wheel');
-    sc.defer(window.NBUKernel.mode.subscribe(() => {
-      equipped = false; closeWheel(false); refreshWheelUI();
-    }));
-    sc.listen(window, "pointermove", (e) => trackPointer(e.clientX, e.clientY), { passive: true });
-    sc.listen(window, "touchmove", (e) => { if (wheelOpen && e.touches.length) trackPointer(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
-    sc.defer(window.NBUKernel.input.bind({ id: 'weapon_tab', code: 'Tab', priority: 800, repeat: true, allowInModal: true, run(e, { blocked, modal }) {
-      if (blocked) return wheelOpen && modal.top()?.id === 'weapon_wheel' && !hasBlockingModal();
-      if (e.repeat) return tabHeld;
-      if (isInside() || hasBlockingModal() || /^(BUTTON|A)$/.test(e.target?.tagName)) return false;
-      tabHeld = openWheel();
-      return tabHeld;
-    }}));
-    sc.defer(window.NBUKernel.input.bind({ id: 'weapon_fire', code: 'KeyQ', priority: 650, run() {
-      if (!armed() || hasBlockingModal()) return false;
-      window.fireActiveWeapon?.();
-      return true;
-    }}));
-    sc.defer(window.NBUKernel.input.bind({ id: 'weapon_reload', code: 'KeyR', priority: 640, run(e) {
-      if (!armed() || e?.shiftKey || hasBlockingModal()) return false;
-      reload(); window.NBUPlayfeelPolish?.playUiClick?.(420); return true;
-    }}));
-    sc.defer(window.NBUKernel.input.bind({ id: 'weapon_slots', priority: 550, allowInModal: true,
-      codes: ['Digit1','Digit2','Digit3','Digit4','Digit5','Digit6'], run(e, { blocked, modal }) {
-        if (blocked && (!wheelOpen || modal.top()?.id !== 'weapon_wheel')) return false;
-        const inside = typeof lastCtx?.inside === "boolean" ? lastCtx.inside : isInside();
-        if (inside || hasBlockingModal() || (!wheelOpen && window.NBUSocialAI?.isBarOpen?.())) return false;
-        return selectSlot(Number(e.code[5]) - 1);
-      }
-    }));
-    sc.defer(window.NBUKernel.input.bind({ id: 'weapon_escape', code: 'Escape', priority: 850, allowInModal: true, run() {
-      if (!wheelOpen) return false;
-      tabHeld = false; closeWheel(false); return true;
-    }}));
-    sc.listen(window, "keyup", (e) => { if (e.code === "Tab" && tabHeld) { tabHeld = false; closeWheel(true); } });
-    sc.listen(window, "blur", () => { if (tabHeld) { tabHeld = false; closeWheel(false); } });
+    const uiScope = window.NBUKernel?.scope?.("photo_share_ui");
+    uiScope?.listen?.(window, "resize", () => { if (studioOpen) updateFrame(); });
+    uiScope?.listen?.(window, "orientationchange", () => { if (studioOpen) timers().timeout(updateFrame, 80); });
   }
-
-  window.NBUWeaponWheel = {
-    WEAPONS, openWheel, closeWheel, toggleWheel: () => (wheelOpen ? closeWheel(true) : openWheel()),
-    isWheelOpen: () => wheelOpen, isOpen: () => wheelOpen, isAiming: () => !!(wheelOpen || empActive || slotCd[activeSlot] > 0),
-    disarm() { equipped = false; closeWheel(false); refreshWheelUI(); },
-    selectSlot, getActiveSlot: () => armed() ? activeSlot : -1, getActiveWeapon: () => armed() ? WEAPONS[activeSlot] : null,
-    getAmmo: () => !armed() ? null : ({ cur: ammo[activeSlot], mag: WEAPONS[activeSlot].mag, reloading: reloadTimer > 0 }),
-    isUnlocked, fire, reload, update, reset
-  };
+  function updateFrame() {
+    const f = byId("nbu-ps-frame"), topEl = byId("nbu-ps-top"), barEl = byId("nbu-ps-bar");
+    if (!f) return;
+    const vh = window.innerHeight || 667, vw = window.innerWidth || 375;
+    const topRect = topEl ? topEl.getBoundingClientRect() : null;
+    const barRect = barEl ? barEl.getBoundingClientRect() : null;
+    const topSafe = (topRect && topRect.height > 0 ? topRect.bottom : ((topEl?.offsetHeight || 52) + 14)) + 10;
+    const botSafe = (barRect && barRect.height > 0 ? (vh - barRect.top) : ((barEl?.offsetHeight || 150) + 18)) + 10;
+    const availH = Math.max(140, vh - topSafe - botSafe), availW = Math.max(160, vw - 28);
+    const ratio = (FORMATS[fmtIdx] || FORMATS[1]).ratio;
+    let w = availW, h = w / ratio;
+    if (h > availH) { h = availH; w = h * ratio; }
+    f.style.width = `${Math.round(w)}px`; f.style.height = `${Math.round(h)}px`;
+    f.style.top = `${Math.round(topSafe + availH / 2)}px`;
+  }
+  function renderStudioPills() {
+    const wi = getActiveWeatherIdx();
+    const bindRow = (id, items, activeIdx, onPick) => {
+      const el = byId(id); if (!el) return;
+      el.innerHTML = items.map((lbl, i) => `<button type="button" class="ps-pill${i === activeIdx ? " on" : ""}" data-i="${i}">${lbl}</button>`).join("");
+      el.querySelectorAll("button").forEach((b) => { b.onclick = () => onPick(Number(b.dataset.i)); });
+    };
+    bindRow("nbu-ps-weather", WEATHER_LABELS, wi, (i) => { curWeather = i; window.setWeather?.(i); renderStudioPills(); });
+    bindRow("nbu-ps-fmt", FORMATS.map((f) => f.label), fmtIdx, (i) => { fmtIdx = i; renderStudioPills(); updateFrame(); });
+    bindRow("nbu-ps-tag", TAGLINES, tagIdx, (i) => { tagIdx = i; renderStudioPills(); });
+  }
+  function showPreview(dataUrl, filename, shareUrl, title) {
+    ensureUI(); if (!previewEl) return;
+    previewEl.dataset.filename = filename || "nbu_postcard.jpg";
+    previewEl.dataset.title = title || "宁波大学 3D 校园明信片";
+    byId("nbu-ps-mtitle").textContent = title || "我的宁大 3D 明信片";
+    byId("nbu-ps-img").src = dataUrl;
+    const canShare = !isWeChat() && typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof navigator.canShare === "function";
+    const dlBtn = byId("nbu-ps-dl"), againBtn = byId("nbu-ps-again");
+    if (dlBtn) dlBtn.textContent = isWeChat() ? "长按保存相册" : (canShare ? "一键分享 / 保存" : "保存原图");
+    if (againBtn) againBtn.textContent = studioOpen ? "继续拍照" : "返回";
+    byId("nbu-ps-hint").textContent = isWeChat() ? "长按上方明信片即可「保存图片」或直接转发朋友圈" : "长按或点击按钮分享/保存原图 · 扫码直达同款 3D 机位";
+    lastShareUrl = shareUrl || lastShareUrl;
+    if (!previewEl.classList.contains('open')) window.NBUKernel?.modal?.push?.({ id: 'photo_preview', onEscape: closePreview });
+    previewEl.classList.add("open");
+  }
+  function closePreview() {
+    previewEl?.classList?.remove('open');
+    window.NBUKernel?.modal?.pop?.('photo_preview');
+  }
+  function open() {
+    if (window.NBUArcade?.isBusted?.()) return;
+    studioSession++; ensureUI(); window.closeMoreZones?.();
+    if (window.NBUGTAPhoneMap?.isPhoneOpen?.()) window.NBUGTAPhoneMap.togglePhone(false);
+    if (window.NBUGTAPhoneMap?.isMapOpen?.()) window.NBUGTAPhoneMap.toggleMap(false);
+    const tm = byId("tool-menu"); if (tm) tm.hidden = true;
+    if (!studioOpen) window.NBUKernel?.modal?.push?.({ id: 'photo_studio', onEscape: close });
+    studioOpen = true; document.body?.classList?.add("nbu-photo-mode");
+    window.NBUDroneCam?.setPause?.(true);
+    closePreview();
+    renderStudioPills(); studioEl?.classList?.add("open");
+    updateFrame();
+    timers().raf(updateFrame);
+  }
+  function close() {
+    studioSession++; studioOpen = false; document.body?.classList?.remove("nbu-photo-mode");
+    pending?.dispose(); pending = toastT = null; toastEl?.classList.remove("show"); flashEl?.classList.remove("pop");
+    window.NBUDroneCam?.setPause?.(false); studioEl?.classList?.remove('open'); closePreview(); window.NBUKernel?.modal?.pop?.('photo_studio');
+  }
+  if (typeof window !== "undefined") { window.addEventListener("nbu:ready", () => { readyFired = true; }, { once: true }); applyDeepLink(); }
+  window.NBUPhotoShare = { open, close, capturePostcard, copyShareLink, applyDeepLink, isOpen: () => studioOpen, renderChaosCard, encodeQR, buildShareUrl, updateFrame };
 })();
 ;
 /* === nbu_hd_buildings.js === */
@@ -9970,6 +10151,7 @@
       footprints.push({ box: new THREE.Box3(new THREE.Vector3(-96, -2, -680), new THREE.Vector3(-22, 12, -612)), poly: null });
     }
     campusRoot.attach(model);
+    window.NBUCollision?.bindMeshByPrefix?.(entry.id, model);
     hideLegacyMeshes(originals, names, pruneZones, hiddenSet);
     addEntryStairsAndApron(entry, model, gnd, state);
     window.NBURealFacades?.mountForHDBuilding?.(entry, model, box);
@@ -10915,7 +11097,7 @@
       root.add(merged); const occBoxes = []; merged.userData._occBox = merged.geometry.boundingBox.clone(); merged.userData._occBoxes = occBoxes;
       for (let i = 0; i < b.list.length; i++) {
         const o = b.list[i], p = o.parent, box = b.boxes[i];
-        if (b.solid[i] && window.NBUCollision) window.NBUCollision.registerAABB("osm_" + osmIdx + "_" + i, box.min.x, box.max.x, box.min.z, box.max.z, box.min.y, box.max.y, window.NBUCollision.LAYER.BUILDING);
+        if (b.solid[i] && window.NBUCollision) window.NBUCollision.registerAABB("osm_" + osmIdx + "_" + i, box.min.x, box.max.x, box.min.z, box.max.z, box.min.y, box.max.y, window.NBUCollision.LAYER.BUILDING, merged);
         if (b.over[i]) overheadGrid.add({ mesh: merged, box }, box.min.x, box.max.x, box.min.z, box.max.z); if (b.occ[i]) { occBoxes.push(box); camOccGrid.add({ mesh: merged, box }, box.min.x, box.max.x, box.min.z, box.max.z); }
         if (p) { p.remove(o); if (p !== root && /^OSM_Real_/.test(p.name || "") && !p.children.length && p.parent) p.parent.remove(p); } o.geometry.dispose();
       }
@@ -11386,14 +11568,16 @@ class SpatialGrid2D {
 }
 const $ = (id) => document.getElementById(id), wrap = $("canvas-wrap"), scene = new THREE.Scene(), isCaptureRun = /capture/i.test(window.location.search), isMobile = /Android|iPhone|iPad|iPod|Mobile|MicroMessenger/i.test(navigator.userAgent || "") || (Math.min(window.innerWidth || 9999, window.innerHeight || 9999) <= 768 && "ontouchstart" in window), DAY_BG = new THREE.Color(0x2472d4), NIGHT_BG = new THREE.Color(0x050b18), COL_BULB = new THREE.Color(0xffc966), COL_PROJ = new THREE.Color(0xfff4d6);
 window._nbuScene = scene; window._nbuIsMobile = isMobile; scene.background = DAY_BG; scene.fog = new THREE.FogExp2(0x6baee8, 0.00028);
-const camera = new THREE.PerspectiveCamera(isMobile ? 52 : 45, wrap.clientWidth / Math.max(1, wrap.clientHeight), 0.35, 6200); camera.position.set(...ZONES[0].pos);
-let renderer; try { renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: isMobile ? "default" : "high-performance", preserveDrawingBuffer: isCaptureRun }); } catch (e) { window._nbuWebGLFailed = true; const sp = $("gta-splash"); if (sp && sp.open) sp.close(); const ld = $("loading"); if (ld) ld.innerHTML = '<div style="text-align:center;padding:24px;color:#fff;max-width:360px"><h3 style="margin-bottom:8px">浏览器未开启 WebGL 3D 加速</h3><p style="font-size:13px;opacity:.8;margin-bottom:14px">请开启硬件加速，或点击右上角“用系统浏览器打开”体验完整 1:1 宁大 3D 校园。</p><button onclick="document.getElementById(\'loading\').style.display=\'none\';document.getElementById(\'gallery\').style.display=\'block\'" style="padding:10px 18px;border:none;border-radius:10px;background:#a7202c;color:#fff;font-weight:700;cursor:pointer">浏览高清校园实景图库</button></div>'; throw e; }
-renderer.setSize(wrap.clientWidth, wrap.clientHeight); renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.15 : (isCaptureRun ? 2.0 : 1.5))); renderer.outputEncoding = THREE.sRGBEncoding; renderer.shadowMap.enabled = !isMobile; renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = !isMobile; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.04; renderer.localClippingEnabled = false; renderer.info.autoReset = false; renderer.domElement.setAttribute("role", "img");
-renderer.domElement.setAttribute("aria-label", "宁波大学三维校园，可切换鸟瞰、漫步与无人机视角"); wrap.appendChild(renderer.domElement);
+const camera = new THREE.PerspectiveCamera(isMobile ? 52 : 45, Math.max(1, wrap.clientWidth) / Math.max(1, wrap.clientHeight), 0.35, 6200); camera.position.set(...ZONES[0].pos);
+let renderer; try { renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: isMobile ? "default" : "high-performance", preserveDrawingBuffer: isCaptureRun }); } catch (e) { window._nbuWebGLFailed = true; const sp = $("gta-splash"); if (sp && sp.open) sp.close(); const ld = $("loading"); if (ld) ld.innerHTML = '<div style="text-align:center;padding:24px;color:#0f172a;max-width:360px"><h3 style="margin-bottom:8px">浏览器未开启 WebGL 3D 加速</h3><p style="font-size:13px;opacity:.8;margin-bottom:14px">请开启硬件加速，或点击右上角“用系统浏览器打开”体验完整 1:1 宁大 3D 校园。</p><button onclick="const g=document.getElementById(\'gallery\');if(g&&g.children.length){document.getElementById(\'loading\').style.display=\'none\';g.hidden=false;g.style.display=\'block\';}else location.href=\'nbu_gta6_showcase.html?nosplash=1\'" style="padding:10px 18px;border:none;border-radius:10px;background:#a7202c;color:#fff;font-weight:700;cursor:pointer">浏览高清校园实景图库</button></div>'; throw e; }
+renderer.setSize(Math.max(1, wrap.clientWidth), Math.max(1, wrap.clientHeight)); renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.15 : (isCaptureRun ? 2.0 : 1.5))); renderer.outputEncoding = THREE.sRGBEncoding; renderer.shadowMap.enabled = !isMobile; renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = !isMobile; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.04; renderer.localClippingEnabled = false; renderer.info.autoReset = false; renderer.domElement.setAttribute("role", "img"); renderer.domElement.setAttribute("aria-label", "宁波大学三维校园，可切换鸟瞰、漫步与无人机视角"); wrap.appendChild(renderer.domElement);
 const maxAniso = Math.min(isMobile ? 4 : 16, renderer.capabilities.getMaxAnisotropy()), controls = new THREE.OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.dampingFactor = 0.08; controls.maxPolarAngle = Math.PI * 0.488; controls.target.set(...ZONES[0].target);
-const pmrem = isMobile ? null : new THREE.PMREMGenerator(renderer), texLoader = new THREE.TextureLoader(), SH = window.createNBUShaders(renderer, texLoader, maxAniso), postFX = SH.createPostPipeline(wrap.clientWidth, wrap.clientHeight);
+const texLoader = new THREE.TextureLoader(), SH = window.createNBUShaders(renderer, texLoader, maxAniso), postFX = SH.createPostPipeline(Math.max(1, wrap.clientWidth), Math.max(1, wrap.clientHeight));
 const criticalTexPromises = (SH.criticalTexPromises || []).slice(), loadTrackedTex = (url) => { let done = null; criticalTexPromises.push(new Promise((r) => { done = r; })); const t = texLoader.load(url, () => done && done(), undefined, () => done && done()); t.encoding = THREE.sRGBEncoding; t.anisotropy = maxAniso; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; return t; };
-const prcFlagTex = loadTrackedTex("assets/custom_tex/flag_prc.png"), nbuFlagTex = loadTrackedTex("assets/custom_tex/flag_nbu.png"), eastGateTex = loadTrackedTex("assets/custom_tex/east_gate_hd.jpg"), { env: dayEnvTex } = SH.buildDaySkyAndEnv(pmrem), { env: nightEnvTex } = SH.buildNightSkyAndEnv(pmrem); if (pmrem) pmrem.dispose();
+const prcFlagTex = loadTrackedTex("assets/custom_tex/flag_prc.png"), nbuFlagTex = loadTrackedTex("assets/custom_tex/flag_nbu.png"), eastGateTex = loadTrackedTex("assets/custom_tex/east_gate_hd.jpg");
+const bakeEnv = (night) => { if (isMobile) return null; const p = new THREE.PMREMGenerator(renderer); try { return (night ? SH.buildNightSkyAndEnv(p) : SH.buildDaySkyAndEnv(p)).env; } finally { p.dispose(); } };
+let dayEnvTex = bakeEnv(false), nightEnvTex = null;
+const ensureEnvTex = (night) => night ? (nightEnvTex || (nightEnvTex = bakeEnv(true))) : (dayEnvTex || (dayEnvTex = bakeEnv(false)));
 const skyDome = SH.createSkyDome(), nightStars = SH.createNightStarDome(), hemi = new THREE.HemisphereLight(0xa8cef5, 0x7c7468, isMobile ? 0.82 : 1.02), sun = new THREE.DirectionalLight(0xfff4e4, 2.38);
 sun.position.set(-320, 242, 220); sun.castShadow = !isMobile; sun.shadow.mapSize.set(isMobile ? 1024 : (isCaptureRun ? 4096 : 2048), isMobile ? 1024 : (isCaptureRun ? 4096 : 2048)); sun.shadow.camera.near = 15; sun.shadow.camera.far = 820;
 scene.add(skyDome, nightStars, hemi, sun, sun.target); scene.environment = dayEnvTex;
@@ -11475,8 +11659,8 @@ function renderWaterReflection(exp, forceFull = false) {
   if (!poolVis && camera.position.y <= 125) { for (let i = 0; i < waterBoxes.length; i++) { const wb = waterBoxes[i]; if (!_frustum.intersectsBox(wb)) continue; wb.clampPoint(camera.position, _wTmpC); if (_wTmpC.distanceToSquared(camera.position) < 67600 || !!shotCamOverride) { canalVis = true; break; } } }
   const wy = poolVis && (!canalVis || dPool < 95) ? poolWaterY : canalWaterY;
   if ((!poolVis && !canalVis) || camera.position.y <= wy + 0.05 || (camera.position.y > 125 && !poolVis)) { SH.realWaterMat.uniforms.uHasRefl.value = 0.0; return; }
-  const camMoved = camera.position.distanceToSquared(_lastReflPos) > 1e-5 || Math.abs(camera.quaternion.dot(_lastReflQuat)) < 0.999999, hasRefl = SH.realWaterMat.uniforms.uHasRefl.value > 0.5;
-  if (!forceFull && !reflDirty && hasRefl && (camMoved ? ((++reflMoveTick & 7) !== 0) : ((++reflIdleTick % 96) !== 0))) return;
+  const camMoved = camera.position.distanceToSquared(_lastReflPos) > 1e-5 || Math.abs(camera.quaternion.dot(_lastReflQuat)) < 0.999999, hasRefl = SH.realWaterMat.uniforms.uHasRefl.value > 0.5, rStep = (window.NBUKernel?.perf?.getTier?.() || 0) >= 1 ? 15 : 7;
+  if (!forceFull && !reflDirty && hasRefl && (camMoved ? ((++reflMoveTick & rStep) !== 0) : ((++reflIdleTick % 96) !== 0))) return;
   if (camMoved) reflIdleTick = 0; reflDirty = false; _lastReflPos.copy(camera.position); _lastReflQuat.copy(camera.quaternion); _wFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
   reflCam.fov = camera.fov + 4.5; reflCam.aspect = camera.aspect; reflCam.near = camera.near; reflCam.far = Math.min(camera.far, 750); reflCam.position.set(camera.position.x, 2 * wy - camera.position.y, camera.position.z); reflCam.up.set(0, 1, 0);
   reflCam.lookAt(camera.position.x + _wFwd.x * 100, 2 * wy - (camera.position.y + _wFwd.y * 100), camera.position.z + _wFwd.z * 100);
@@ -11492,21 +11676,23 @@ function renderWaterReflection(exp, forceFull = false) {
   skyDome.position.copy(camera.position); nightStars.position.copy(camera.position); for (let i = 0; i < _reflHid.length; i++) _reflHid[i].visible = true; for (let i = 0; i < waterMeshes.length; i++) waterMeshes[i].visible = true;
 }
 function renderFrame(inside, forceFull = false) {
-  if (ctxLost) return; renderer.info.reset();
+  if (ctxLost) return; renderer.info.reset(); const pf = window.NBUKernel?.perf, t0 = pf ? performance.now() : 0;
   if (!inside && SH.updateSkyRT) SH.updateSkyRT(renderer, forceFull);
   for (let i = 0; i < archUplights.length; i++) archUplights[i].visible = isNight && !inside;
   updateNearestLamps(inside, forceFull);
   const wantH = pickShadowH(camera.position.y); if (wantH !== curShadowH || isNight !== curShadowNight) setShadowBounds(wantH);
-  const focus = shotCamOverride ? shotCamOverride.target : (walkMode ? playerPos : (droneMode ? camera.position : controls.target)), snap = Math.max(0.08, (curShadowH * 2) / (isMobile ? 1024 : 4096)), sx = Math.round(focus.x / snap) * snap, sy = Math.round(focus.y / snap) * snap, sz = Math.round(focus.z / snap) * snap, nowMs = performance.now();
+  const focus = shotCamOverride ? shotCamOverride.target : (walkMode ? playerPos : (droneMode ? camera.position : controls.target)), snap = Math.max(0.08, (curShadowH * 2) / (isMobile ? 1024 : 4096)), sx = Math.round(focus.x / snap) * snap, sy = Math.round(focus.y / snap) * snap, sz = Math.round(focus.z / snap) * snap, nowMs = performance.now(), shGap = [900, 1500, 2400][pf?.getTier?.() || 0] || 900;
   if (inside !== prevInside || Math.abs(playerPos.y - lastPlayerY) > 0.5) { shadowDirty = true; prevInside = inside; lastPlayerY = playerPos.y; }
-  const sunShift = Math.hypot(sx - lastSunX, sz - lastSunZ) > 6.0 || Math.abs(sy - lastSunY) > 6.0, isActiveMotion = _moveInfo.moving || (window.NBUVehicles?.getSpeed?.() ?? 0) > 0.1 || droneAuto, dynTick = !inside && isActiveMotion && (nowMs - lastShadowMs >= 900);
+  const sunShift = Math.hypot(sx - lastSunX, sz - lastSunZ) > 6.0 || Math.abs(sy - lastSunY) > 6.0, isActiveMotion = _moveInfo.moving || (window.NBUVehicles?.getSpeed?.() ?? 0) > 0.1 || droneAuto, dynTick = !inside && isActiveMotion && (nowMs - lastShadowMs >= shGap);
   if (forceFull || shadowDirty || sunShift || dynTick) { const sd = SH.atmoUniforms.uSunDir.value; sun.target.position.set(sx, sy, sz); sun.position.set(sx + sd.x * 460, sy + Math.max(48, sd.y * 460), sz + sd.z * 460); renderer.shadowMap.needsUpdate = true; shadowDirty = false; lastSunX = sx; lastSunY = sy; lastSunZ = sz; lastShadowMs = nowMs; }
-  const exp = SH.getLookdevExposure ? SH.getLookdevExposure(isNight, inside) : (inside ? 1.02 : (isNight ? 1.04 : 0.96)); if (!inside) renderWaterReflection(exp, forceFull); else SH.realWaterMat.uniforms.uHasRefl.value = 0.0;
-  postFX.render(scene, camera, isNight, !!inside, exp);
+  const exp = SH.getLookdevExposure ? SH.getLookdevExposure(isNight, inside) : (inside ? 1.02 : (isNight ? 1.04 : 0.96)), tRefl = pf ? performance.now() : 0;
+  if (!inside) renderWaterReflection(exp, forceFull); else SH.realWaterMat.uniforms.uHasRefl.value = 0.0;
+  const tPost = pf ? performance.now() : 0; postFX.render(scene, camera, isNight, !!inside, exp);
+  if (pf) { pf.markPhase("reflMs", tPost - tRefl); pf.markPhase("renderMs", performance.now() - tPost); }
 }
-window._nbuCaptureDataURL = (w = 1280, h = 720) => { if (ctxLost) return null; const prevDpr = renderer.getPixelRatio(), pw = wrap.clientWidth || window.innerWidth, ph = wrap.clientHeight || window.innerHeight; isCapturingShot = true; try { renderer.setPixelRatio(1); SH.atmoUniforms.uDpr.value = 1; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); postFX.resize(w, h); renderFrame(!!(window.isInsideBuilding && window.isInsideBuilding()), true); return renderer.domElement.toDataURL("image/jpeg", 0.92); } finally { renderer.setPixelRatio(prevDpr); SH.atmoUniforms.uDpr.value = prevDpr; renderer.setSize(pw, ph, false); camera.aspect = pw / Math.max(1, ph); camera.updateProjectionMatrix(); postFX.resize(pw, ph); isCapturingShot = false; shadowDirty = true; } };
+window._nbuCaptureDataURL = (w = 1280, h = 720) => { if (ctxLost) return null; const prevDpr = renderer.getPixelRatio(), pw = Math.max(1, wrap.clientWidth || window.innerWidth), ph = Math.max(1, wrap.clientHeight || window.innerHeight); isCapturingShot = true; try { renderer.setPixelRatio(1); SH.atmoUniforms.uDpr.value = 1; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); postFX.resize(w, h); renderFrame(!!(window.isInsideBuilding && window.isInsideBuilding()), true); return renderer.domElement.toDataURL("image/jpeg", 0.92); } finally { renderer.setPixelRatio(prevDpr); SH.atmoUniforms.uDpr.value = prevDpr; renderer.setSize(pw, ph, false); camera.aspect = pw / Math.max(1, ph); camera.updateProjectionMatrix(); postFX.resize(pw, ph); isCapturingShot = false; shadowDirty = true; } };
 window._nbuSaveShot = async function (name) {
-  const prevDpr = renderer.getPixelRatio(), pw = wrap.clientWidth || window.innerWidth, ph = wrap.clientHeight || window.innerHeight; isCapturingShot = true; let blob;
+  if (ctxLost) throw new Error("WebGL context lost"); const prevDpr = renderer.getPixelRatio(), pw = Math.max(1, wrap.clientWidth || window.innerWidth), ph = Math.max(1, wrap.clientHeight || window.innerHeight); isCapturingShot = true; let blob;
   try { renderer.setPixelRatio(1); SH.atmoUniforms.uDpr.value = 1; renderer.setSize(1440, 900, false); camera.aspect = 1440 / 900; camera.updateProjectionMatrix(); postFX.resize(1440, 900); renderFrame(!!(window.isInsideBuilding && window.isInsideBuilding()), true); blob = await new Promise((res) => renderer.domElement.toBlob(res, "image/jpeg", 0.92)); }
   finally { renderer.setPixelRatio(prevDpr); SH.atmoUniforms.uDpr.value = prevDpr; renderer.setSize(pw, ph, false); camera.aspect = pw / Math.max(1, ph); camera.updateProjectionMatrix(); postFX.resize(pw, ph); isCapturingShot = false; shadowDirty = true; }
   const r = await fetch(`/__save_shot?name=${encodeURIComponent(name)}`, { method: "POST", body: blob }); const result = r.ok && await r.json(); if (!result?.ok) throw new Error("Screenshot save failed: " + name); return result;
@@ -11520,7 +11706,7 @@ const CAM_SKIP_RX = /^(ground|urban_base|horizon_haze)|road|asphalt|pave|plaza|g
 const WALKABLE_RX = /^(Ground_Base|Axis_Stone_Deck|Axis_Main_Lawn|Plaza_Central_Asphalt|South_Island_Pave|South_Island_Grass|South_OvalIsland_Lawn|South_R4_BoulderBerm|South_WaveGrass_|South_ExtPlaza_|Solid_Lawn_Slope|Slope_Walk_|Lib_R11_EntryApronSteps|CT_Plaza|LXQ_Plaza|MUS_Plaza|BYS_Plaza|XS_Plaza|LS_Plaza|PTS_PlazaStone|PTS_AsphaltBase|PTS_NorthBridge|Baihe_R6_PromenadeAndBridge|Bridge_Deck_|EastGate_Plaza|NG_RoadPlaza|NG_LawnIsland|NG_OvalIsland_Lawn|NG_R19_FlagTerrace|NG_R19_FlagStep|SG_R19_TurnstileAprons|(?:SG|NG|EG)_R\d+_.*(?:Apron|Asphalt|Road|Driveway|Walk|Sidewalk)|LXQ_R\d+_.*Road|Viaduct_R6_(?:ParallelRoads|Sidewalks)|Roads_R\d+_|R\d+_.*Walk|OSM_All_Roads|OSM_All_Walkways|OSM_All_Bridges|Road_)/i;
 const HIDE_NAMES = new Set(["NG_EmblemOuter", "NG_EmblemRing", "NG_EmblemCore", "NG_TitleCN", "NG_TitleEN", "SouthGate_NBU_Title", "SouthGate_R19_BoulderRearCap", "EastGate_WallSign"]), CLOCK_HAND_NAMES = new Set(["CT_HandH", "CT_HandM", "Polish_CT_Ticks", "Polish_CT_ClockHub"]);
 const gRay = new THREE.Raycaster(), gOri = new THREE.Vector3(), gDir = new THREE.Vector3(0, -1, 0);
-window._nbuGroundY = function (x, z, fallbackY = 0) { if (!walkGrid.cells.size) return fallbackY;
+window._nbuGroundY = function (x, z, fallbackY = 0) { if (!walkGrid.cells.size || !Number.isFinite(x) || !Number.isFinite(z)) return fallbackY;
   const qx = Math.round(x * 4), qz = Math.round(z * 4), ck = (qx + 16384) * 32768 + (qz + 16384);
   if (groundCache.has(ck)) { const v = groundCache.get(ck); return v === null ? fallbackY : v; }
   walkGrid.query(x, x, z, z, _gCands); if (!_gCands.length) { groundCache.set(ck, null); return fallbackY; }
@@ -11598,41 +11784,30 @@ async function onModelLoaded(gltf) { window._nbuCamera = camera;
   else if (hv) waitReady(1800).then(async () => { if (hv === "night") { window.setWeather(3); await wait(800); } else if (hv === "lib1f" || hv === "lib2f") { window.syncZoneHighlight(1); window.enterBuildingQuick("library"); await wait(1600); if (hv === "lib2f") { window.goInteriorFloor(2); await wait(900); } } document.title = `宁波大学 3D [HUDREADY:${hv}]`; });
 }
 const _mainLoader = new THREE.GLTFLoader(); if (window.MeshoptDecoder && _mainLoader.setMeshoptDecoder) _mainLoader.setMeshoptDecoder(window.MeshoptDecoder);
-_mainLoader.load("nbu_campus_web.glb?v=r102", onModelLoaded, (xhr) => { const p = xhr.total > 0 ? Math.min(99, Math.round((xhr.loaded / xhr.total) * 100)) : Math.min(95, Math.round((xhr.loaded / 19860000) * 95)); $("bar-fg").style.width = p + "%"; $("load-txt").innerText = `${p}%`; const sp = $("splash-load-pct"); if (sp) sp.innerText = `场景加载 ${p}%`; }, (err) => { console.error("GLB load failed:", err); $("load-txt").innerText = "场景加载失败，请刷新重试"; });
+let _mainLoaded = false, _mainTimer = null;
+function loadMainCampus() {
+  clearTimeout(_mainTimer);
+  _mainTimer = setTimeout(() => { if (!_mainLoaded) { const lt = $("load-txt"); if (lt) lt.innerHTML = '场景加载较慢 <button onclick="location.reload()" style="margin-left:6px;padding:3px 10px;border:none;border-radius:6px;background:#d91b4c;color:#fff;font-weight:700;cursor:pointer">重试</button>'; } }, 30000);
+  _mainLoader.load("nbu_campus_web.glb?v=r102", (g) => { _mainLoaded = true; clearTimeout(_mainTimer); onModelLoaded(g); }, (xhr) => { const p = xhr.total > 0 ? Math.min(99, Math.round((xhr.loaded / xhr.total) * 100)) : Math.min(95, Math.round((xhr.loaded / 19860000) * 95)); $("bar-fg").style.width = p + "%"; $("load-txt").innerText = `${p}%`; const sp = $("splash-load-pct"); if (sp) sp.innerText = `场景加载 ${p}%`; }, (err) => { clearTimeout(_mainTimer); console.error("GLB load failed:", err); $("load-txt").innerHTML = '场景加载失败 <button onclick="location.reload()" style="margin-left:6px;padding:3px 10px;border:none;border-radius:6px;background:#d91b4c;color:#fff;font-weight:700;cursor:pointer">重试</button>'; });
+}
+loadMainCampus();
 let flyAnim = null, droneMode = false, droneAuto = false, droneSpeedMul = 1, walkMode = false, uiHidden = false, currentZone = 0, walkYaw = 0, walkPitch = 0.08, otsBlend = 0, draggingCam = false, camPtrId = null, ptrDownX = 0, ptrDownY = 0, lastMX = 0, lastMY = 0, lastFrameT = 0;
 const playerPos = new THREE.Vector3(0, 0, 106), keys = {}, keyPulse = {}, keyOn = (code) => !window.NBUKernel?.modal?.blocked?.() && (keys[code] || (keyPulse[code] > 0 && (keyPulse[code]--, true)));
-window._nbuPlayerPos = playerPos; window._nbuWalkMode = false; window._nbuKeys = keys;
+window._nbuPlayerPos = playerPos; window._nbuWalkMode = false; window._nbuKeys = keys; window._nbuKeyPulse = keyPulse; window._nbuIsCaptureRun = isCaptureRun;
 const viewModes = window.NBUKernel?.mode, viewInput = window.NBUKernel?.input; viewInput?.syncLegacyKeys(keys, keyPulse);
 const bindEngineKey = binding => engScope.defer(viewInput.bind(binding));
-bindEngineKey({ id: "hud_toggle", code: "KeyH", priority: 100, run: (e) => {
-  if (viewModes.is("vehicle") && !e?.shiftKey) return false;
-  window.toggleUI(); return true;
-} });
+bindEngineKey({ id: "hud_toggle", code: "KeyH", priority: 100, run: (e) => { if (viewModes.is("vehicle") && !e?.shiftKey) return false; window.toggleUI(); return true; } });
 bindEngineKey({ id: "weather_toggle", code: "KeyN", priority: 100, run: () => { window.toggleWeather(); return true; } });
-bindEngineKey({ id: "drone_toggle", code: "KeyF", priority: 200, run: () => {
-  if (!window.NBUDroneCam || activeMode === "gallery") return false;
-  if (droneMode) window.toggleDroneAuto();
-  else { window.toggleDrone(); window.toggleDroneAuto(true); }
-  return true;
-} });
-bindEngineKey({ id: "movement_scroll", codes: ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"],
-  priority: 350, preventDefault: true, repeat: true,
-  run: e => !(e.code === 'Space' && e.target?.closest?.('button'))
-});
-const clearInputs = () => { Object.keys(keys).forEach((k) => { keys[k] = false; }); Object.keys(keyPulse).forEach((k) => { keyPulse[k] = 0; }); draggingCam = false; camPtrId = null; };
-engScope.listen(window, "blur", clearInputs); engScope.listen(window, "contextmenu", clearInputs); engScope.listen(document, "visibilitychange", () => { if (document.hidden) clearInputs(); });
-engScope.listen(document, "click", (e) => { const b = e.target && e.target.closest && e.target.closest("button"); if (b && e.detail) b.blur(); });
-const fpv = window.NBUFPV;
-let dragged = false;
-fpv.attach(renderer.domElement, (dx, dy) => { walkYaw += dx; walkPitch = fpv.clampPitch(walkPitch + dy); },
-  () => { if (walkMode) walkPitch = Math.max(-0.35, Math.min(0.42, walkPitch)); });
+bindEngineKey({ id: "drone_toggle", code: "KeyF", priority: 200, run: () => { if (!window.NBUDroneCam || activeMode === "gallery") return false; if (droneMode) window.toggleDroneAuto(); else { window.toggleDrone(); window.toggleDroneAuto(true); } return true; } });
+bindEngineKey({ id: "movement_scroll", codes: ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"], priority: 350, preventDefault: true, repeat: true, run: e => !(e.code === 'Space' && e.target?.closest?.('button')) });
+const fpv = window.NBUFPV; let dragged = false;
+const clearInputs = () => { Object.keys(keys).forEach((k) => { keys[k] = false; }); Object.keys(keyPulse).forEach((k) => { keyPulse[k] = 0; }); draggingCam = false; camPtrId = null; fpv?.setDragging?.(false); };
+engScope.defer(viewInput?.onClear?.(clearInputs)); engScope.listen(window, "blur", clearInputs); engScope.listen(window, "contextmenu", clearInputs); engScope.listen(document, "visibilitychange", () => { if (document.hidden) clearInputs(); }); engScope.listen(document, "click", (e) => { const b = e.target?.closest?.("button"); if (b && e.detail) b.blur(); });
+fpv.attach(renderer.domElement, (dx, dy) => { walkYaw += dx; walkPitch = fpv.clampPitch(walkPitch + dy); }, () => { if (walkMode) walkPitch = Math.max(-0.35, Math.min(0.42, walkPitch)); });
 engScope.listen(renderer.domElement, "pointerdown", (e) => { if (camPtrId !== null) return; camPtrId = e.pointerId; dragged = false; fpv.setDragging(true); ptrDownX = lastMX = e.clientX; ptrDownY = lastMY = e.clientY; if (walkMode || droneMode) draggingCam = true; });
-const endCamPtr = (e, ok) => { if (e.pointerId !== camPtrId) return; const moved = Math.hypot(e.clientX - ptrDownX, e.clientY - ptrDownY); camPtrId = null; draggingCam = false; fpv.setDragging(false); const canTapFire = window.NBUDestruction?.isActive?.() || (!isMobile && walkMode); if (ok && !dragged && e.button === 0 && moved < 7 && canTapFire && !window.isInsideBuilding?.() && !window.NBUVehicles?.isDriving?.() && !window.NBUPhotoShare?.isOpen?.() && !window.NBUWeaponWheel?.isWheelOpen?.() && (performance.now() - (window._nbuLastClickHitNpc || 0) >= 200)) { if (window.fireActiveWeapon) window.fireActiveWeapon(fpv.isActive() ? innerWidth / 2 : e.clientX, fpv.isActive() ? innerHeight / 2 : e.clientY); else if (window.fireCampusBlast) window.fireCampusBlast(scene, camera, e.clientX, e.clientY); } }; engScope.listen(window, "pointerup", (e) => endCamPtr(e, true)); engScope.listen(window, "pointercancel", (e) => endCamPtr(e, false)); engScope.listen(window, "pointermove", (e) => { if ((!walkMode && !droneMode) || !draggingCam || e.pointerId !== camPtrId || flyAnim) return; if (fpv.isActive()) {
-    if (Math.hypot(e.clientX - ptrDownX, e.clientY - ptrDownY) >= 7) dragged = true;
-    if (!fpv.isLocked()) fpv.drag(e.clientX - lastMX, e.clientY - lastMY);
-    lastMX = e.clientX; lastMY = e.clientY; return;
-  } walkYaw -= (e.clientX - lastMX) * 0.0042; walkPitch = Math.max(-0.82, Math.min(0.65, walkPitch - (e.clientY - lastMY) * 0.0035)); lastMX = e.clientX; lastMY = e.clientY; });
-engScope.listen(renderer.domElement, "webglcontextlost", (e) => { e.preventDefault(); ctxLost = true; clearInputs(); window.NBUAudioFX?.setRain?.(false); let ov = $("ctx-lost-ov"); if (!ov) { ov = document.createElement("div"); ov.id = "ctx-lost-ov"; ov.style.cssText = "position:fixed;inset:0;z-index:99;display:flex;align-items:center;justify-content:center;background:rgba(10,12,24,.88);color:#fff;text-align:center;padding:24px"; ov.innerHTML = '<div><h3 style="margin-bottom:8px">画面显存被系统回收</h3><p style="font-size:13px;opacity:.8;margin-bottom:14px">移动端切换应用或内存紧张时会暂停 3D 渲染</p><button onclick="location.reload()" style="padding:10px 20px;border:none;border-radius:10px;background:#a7202c;color:#fff;font-weight:700;cursor:pointer">点击立即恢复</button></div>'; document.body.appendChild(ov); } ov.style.display = "flex"; }); engScope.listen(renderer.domElement, "webglcontextrestored", () => { ctxLost = false; const ov = $("ctx-lost-ov"); if (ov) ov.style.display = "none"; shadowDirty = true; reflDirty = true; postFX.resize(wrap.clientWidth, wrap.clientHeight); if (window.NBURage9Lookdev) window.NBURage9Lookdev.setPreset(weatherIdx, { sun, hemi, scene, renderer, SH }); if (SH.updateSkyRT) SH.updateSkyRT(renderer, true); });
+const endCamPtr = (e, ok) => { if (e.pointerId !== camPtrId) return; const moved = Math.hypot(e.clientX - ptrDownX, e.clientY - ptrDownY); camPtrId = null; draggingCam = false; fpv.setDragging(false); const canTapFire = window.NBUDestruction?.isActive?.() || (!isMobile && walkMode); if (ok && !dragged && e.button === 0 && moved < 7 && canTapFire && !window.isInsideBuilding?.() && !window.NBUVehicles?.isDriving?.() && !window.NBUPhotoShare?.isOpen?.() && !window.NBUWeaponWheel?.isWheelOpen?.() && (performance.now() - (window._nbuLastClickHitNpc || 0) >= 200)) { if (window.fireActiveWeapon) window.fireActiveWeapon(fpv.isActive() ? innerWidth / 2 : e.clientX, fpv.isActive() ? innerHeight / 2 : e.clientY); else if (window.fireCampusBlast) window.fireCampusBlast(scene, camera, e.clientX, e.clientY); } }; engScope.listen(window, "pointerup", (e) => endCamPtr(e, true)); engScope.listen(window, "pointercancel", (e) => endCamPtr(e, false)); engScope.listen(window, "pointermove", (e) => { if ((!walkMode && !droneMode) || !draggingCam || e.pointerId !== camPtrId || flyAnim) return; if (fpv.isActive()) { if (Math.hypot(e.clientX - ptrDownX, e.clientY - ptrDownY) >= 7) dragged = true; if (!fpv.isLocked()) fpv.drag(e.clientX - lastMX, e.clientY - lastMY); lastMX = e.clientX; lastMY = e.clientY; return; } walkYaw -= (e.clientX - lastMX) * 0.0042; walkPitch = Math.max(-0.82, Math.min(0.65, walkPitch - (e.clientY - lastMY) * 0.0035)); lastMX = e.clientX; lastMY = e.clientY; });
+engScope.listen(renderer.domElement, "webglcontextlost", (e) => { e.preventDefault(); ctxLost = true; clearInputs(); window.NBUAudioFX?.setRain?.(false); let ov = $("ctx-lost-ov"); if (!ov) { ov = document.createElement("div"); ov.id = "ctx-lost-ov"; ov.style.cssText = "position:fixed;inset:0;z-index:99;display:flex;align-items:center;justify-content:center;background:rgba(10,12,24,.88);color:#fff;text-align:center;padding:24px"; ov.innerHTML = '<div><h3 style="margin-bottom:8px">画面显存被系统回收</h3><p style="font-size:13px;opacity:.8;margin-bottom:14px">正在自动重建 3D 渲染上下文…</p><button onclick="location.reload()" style="padding:10px 20px;border:none;border-radius:10px;background:#a7202c;color:#fff;font-weight:700;cursor:pointer">点击立即刷新</button></div>'; document.body.appendChild(ov); } ov.style.display = "flex"; });
+engScope.listen(renderer.domElement, "webglcontextrestored", () => { ctxLost = false; const ov = $("ctx-lost-ov"); if (ov) ov.style.display = "none"; dayEnvTex?.dispose?.(); nightEnvTex?.dispose?.(); dayEnvTex = nightEnvTex = null; scene.environment = ensureEnvTex(isNight); scene.traverse((o) => { if (!o.material) return; (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { ["map", "emissiveMap", "alphaMap", "roughnessMap", "normalMap"].forEach((k) => { const tx = m[k]; if (tx && (tx.isCanvasTexture || tx.isDataTexture)) tx.needsUpdate = true; }); }); }); shadowDirty = reflDirty = true; postFX.resize(Math.max(1, wrap.clientWidth), Math.max(1, wrap.clientHeight)); window.NBURage9Lookdev?.setPreset?.(weatherIdx, { sun, hemi, scene, renderer, SH }); SH.updateSkyRT?.(renderer, true); });
 function applyViewMode(mode) {
   activeMode = mode; walkMode = (mode === "walk"); droneMode = (mode === "drone"); droneAuto = false; window._nbuWalkMode = walkMode; document.body.classList.toggle("walk-active", walkMode); controls.enabled = (mode === "3d"); setShadowBounds(walkMode ? 85 : 165);
   if (!droneMode && window.NBUDroneCam) window.NBUDroneCam.reset(camera);
@@ -11641,28 +11816,11 @@ function applyViewMode(mode) {
   const daBtn = $("btn-drone-auto"); if (daBtn) { daBtn.classList.toggle("active", droneAuto); daBtn.innerText = droneAuto ? "巡航中" : "自动巡航"; }
   $("gallery").style.display = isGal ? "block" : "none"; const zd = $("zone-dock") || $("zone-bar"); if (zd) zd.style.display = isGal ? "none" : "flex"; if (isGal && window.closeMoreZones) window.closeMoreZones(); $("minimap-wrap").style.display = isGal ? "none" : "block"; if (window.NBUMobileControls) window.NBUMobileControls.syncMode(mode);
 }
-function enterView(name) {
-  flyAnim = null; applyViewMode(name === "orbit" ? "3d" : name);
-  if (droneMode) { camera.position.y = Math.max(24, camera.position.y); walkPitch = -0.22; window.NBUDroneCam?.syncManualAngles(walkYaw, walkPitch, camera); }
-}
+function enterView(name) { flyAnim = null; applyViewMode(name === "orbit" ? "3d" : name); if (droneMode) { camera.position.y = Math.max(24, camera.position.y); walkPitch = -0.22; window.NBUDroneCam?.syncManualAngles(walkYaw, walkPitch, camera); } }
 for (const name of ["orbit", "walk", "drone", "gallery"]) viewModes?.define(name, { enter: () => enterView(name), exit: clearInputs });
-engScope.defer(viewModes.subscribe(({ current }) => {
-  clearInputs(); if (current === "vehicle" || current === "interior") enterView("walk");
-  if (current === "metro") { flyAnim = null; walkMode = false; droneMode = false; controls.enabled = false; window._nbuWalkMode = false; $("btn-walk")?.classList?.remove("active"); $("btn-3d")?.classList?.remove("active"); }
-}));
-function requestView(name, skipTeleport = false) {
-  window.standUpFromBench?.(); if (viewModes) return viewModes.request(name, { skipTeleport }).ok;
-  if (window.NBUMetroTrain?.isRiding?.()) window.NBUMetroTrain.toggleRide(camera, skipTeleport);
-  window.exitCampusCar?.(); if (window.isInsideBuilding?.()) window.exitBuilding(playerPos);
-  enterView(name); return true;
-}
-window._nbuRenderInteriorEntry = (pos) => {
-  flyAnim = null; controls.enabled = false; walkYaw = 0; walkPitch = 0.04;
-  camera.position.set(pos.x, pos.y + 1.836, pos.z + 5.3);
-  window.clampInteriorCamera(pos, camera.position);
-  camera.lookAt(pos.x, pos.y + 1.32, pos.z - 2);
-  renderFrame(true, true);
-};
+engScope.defer(viewModes.subscribe(({ current }) => { clearInputs(); if (current === "vehicle" || current === "interior") enterView("walk"); if (current === "metro") { flyAnim = null; walkMode = droneMode = controls.enabled = window._nbuWalkMode = false; $("btn-walk")?.classList?.remove("active"); $("btn-3d")?.classList?.remove("active"); } }));
+function requestView(name, skipTeleport = false) { window.standUpFromBench?.(); if (viewModes) return viewModes.request(name, { skipTeleport }).ok; if (window.NBUMetroTrain?.isRiding?.()) window.NBUMetroTrain.toggleRide(camera, skipTeleport); window.exitCampusCar?.(); if (window.isInsideBuilding?.()) window.exitBuilding(playerPos); enterView(name); return true; }
+window._nbuRenderInteriorEntry = (pos) => { flyAnim = null; controls.enabled = false; walkYaw = 0; walkPitch = 0.04; camera.position.set(pos.x, pos.y + 1.836, pos.z + 5.3); window.clampInteriorCamera(pos, camera.position); camera.lookAt(pos.x, pos.y + 1.32, pos.z - 2); renderFrame(true, true); };
 window.enterBuildingQuick = (doorId) => { if (!requestView("walk", true)) return; window.NBUWeaponWheel?.closeWheel?.(false); if (window.NBUDestruction?.isActive?.()) window.NBUDestruction.toggle?.(false); flyAnim = null; if (window.enterBuilding) { window.enterBuilding(doorId, playerPos, walkYaw, true); walkYaw = 0; walkPitch = 0.04; } if (doorId === "library") window.syncZoneHighlight(1); else drawMiniMap(true); };
 window.syncZoneHighlight = (idx) => { currentZone = idx; const moreBtn = $("btn-more-zones"), moreLbl = $("more-zone-lbl"); let isSec = false; document.querySelectorAll(".zbtn[data-zone]").forEach((b) => { const hit = Number(b.getAttribute("data-zone")) === idx; b.classList.toggle("active", hit); if (hit && b.closest("#zone-more-menu")) isSec = true; }); if (moreBtn) moreBtn.classList.toggle("active", isSec); if (moreLbl) moreLbl.innerText = isSec && ZONES[idx] ? `更多 · ${ZONES[idx].name}` : "更多"; drawMiniMap(true); };
 window.goZone = (idx) => { if (!ZONES[idx] || !requestView(walkMode ? "walk" : "orbit", true)) return; currentZone = idx; droneAuto = false; window.syncZoneHighlight(idx); const z = ZONES[idx]; shadowDirty = true; if (walkMode) { walkYaw = z.walkYaw; walkPitch = 0.08; let tx = z.walkPos[0], tz = z.walkPos[2], ty = window._nbuGroundY(tx, tz, 0); if (window.NBUCollision?.findSafeSpot) { const s = window.NBUCollision.findSafeSpot(tx, tz, ty, 0.52, 1 | 2 | 4 | 8 | 16 | 32, 8.0); if (s?.found) { tx = s.x; tz = s.z; ty = window._nbuGroundY(tx, tz, 0); } } playerPos.set(tx, ty, tz); flyAnim = null; } else { flyAnim = { startPos: camera.position.clone(), endPos: new THREE.Vector3(...z.pos), startTgt: controls.target.clone(), endTgt: new THREE.Vector3(...z.target), t: 0 }; } };
@@ -11675,7 +11833,7 @@ window.setWeather = (idx) => { if (!Number.isInteger(idx) || idx < 0 || idx > 3)
   const wIcon = $("weather-icon"); if (wIcon) wIcon.innerHTML = isNight ? '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>' : '<circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2"/>';
   SH.atmoUniforms.uNight.value = isNight ? 1.0 : 0.0; SH.atmoUniforms.uSunset.value = isDusk ? 1.0 : 0.0; SH.atmoUniforms.uRain.value = isRain ? 1.0 : 0.0; SH.atmoUniforms.uCloudCov.value = isRain ? 1.85 : 1.0;
   if (window.setExternalNightMode) window.setExternalNightMode(isNight); if (window.NBURealFacades) window.NBURealFacades.setNight(isNight || isDusk); if (window.NBUCampusLife?.setNight) window.NBUCampusLife.setNight(isNight); if (window.NBULivingWorld) { window.NBULivingWorld.setNight(isNight || isDusk); window.NBULivingWorld.setRain(isRain); } if (window.NBUAudioFX) window.NBUAudioFX.setRain(isRain);
-  scene.background = bgs[weatherIdx]; scene.environment = isNight ? nightEnvTex : dayEnvTex;
+  scene.background = bgs[weatherIdx]; scene.environment = ensureEnvTex(isNight);
   if (window.NBURage9Lookdev) window.NBURage9Lookdev.setPreset(weatherIdx, { sun, hemi, scene, renderer, SH }); setShadowBounds(curShadowH || 165); applyNightMaterials(); updateNearestLamps(!!(window.isInsideBuilding && window.isInsideBuilding()), true); floodHalos.forEach((s) => { s.visible = isNight; }); reflDirty = true; if (SH.updateSkyRT) SH.updateSkyRT(renderer, true); drawMiniMap(true);
   window.NBURageCore?.emit?.("weather:change", { index: weatherIdx, name: ["day", "dusk", "rain", "night"][weatherIdx], isNight, isRain, isDusk });
 };
@@ -11690,47 +11848,20 @@ let lastDroneAltTxt = "", minimap;
 const drawMiniMap = force => minimap?.drawMiniMap(force);
 let _orthoImg = null;
 window._nbuCaptureOrthoMap = () => {
-  if (_orthoImg) return _orthoImg;
-  if (!renderer || !scene) return null;
+  if (_orthoImg || !renderer || !scene) return _orthoImg;
   const b = window.NBUCampusRegistry?.getBounds?.(), x0 = b?.minimap_x?.[0] ?? -1050, x1 = b?.minimap_x?.[1] ?? 680, z0 = b?.minimap_z?.[0] ?? -1260, z1 = b?.minimap_z?.[1] ?? 320;
-  const cx = (x0 + x1) * 0.5, cz = (z0 + z1) * 0.5, hw = (x1 - x0) * 0.5, hh = (z1 - z0) * 0.5;
-  const oCam = new THREE.OrthographicCamera(-hw, hw, hh, -hh, 1, 1400);
+  const cx = (x0 + x1) * 0.5, cz = (z0 + z1) * 0.5, oCam = new THREE.OrthographicCamera(-(x1 - x0) * 0.5, (x1 - x0) * 0.5, (z1 - z0) * 0.5, -(z1 - z0) * 0.5, 1, 1400);
   oCam.position.set(cx, 520, cz); oCam.up.set(0, 0, -1); oCam.lookAt(cx, 0, cz);
-  const rt = new THREE.WebGLRenderTarget(1024, 1024); const prevRT = renderer.getRenderTarget(), prevFog = scene.fog;
-  const prevHemi = hemi.intensity, prevSun = sun.intensity, prevExposure = renderer.toneMappingExposure;
-  const buf = new Uint8Array(1024 * 1024 * 4);
-  try {
-    scene.fog = null;
-    hemi.intensity = Math.max(prevHemi, 1.55);
-    sun.intensity = Math.max(prevSun, 1.85);
-    if (prevExposure !== undefined) renderer.toneMappingExposure = Math.max(prevExposure || 1.0, 1.32);
-    renderer.setRenderTarget(rt);
-    renderer.render(scene, oCam);
-    renderer.readRenderTargetPixels(rt, 0, 0, 1024, 1024, buf);
-  } finally {
-    scene.fog = prevFog;
-    hemi.intensity = prevHemi;
-    sun.intensity = prevSun;
-    if (prevExposure !== undefined) renderer.toneMappingExposure = prevExposure;
-    renderer.setRenderTarget(prevRT);
-    rt.dispose();
-  }
-  const cv = document.createElement("canvas"); cv.width = 1024; cv.height = 1024; const ctx = cv.getContext("2d"), img = ctx.createImageData(1024, 1024);
+  const rt = new THREE.WebGLRenderTarget(1024, 1024), prevRT = renderer.getRenderTarget(), prevFog = scene.fog, prevHemi = hemi.intensity, prevSun = sun.intensity, prevExposure = renderer.toneMappingExposure, buf = new Uint8Array(1024 * 1024 * 4);
+  try { scene.fog = null; hemi.intensity = Math.max(prevHemi, 1.55); sun.intensity = Math.max(prevSun, 1.85); if (prevExposure !== undefined) renderer.toneMappingExposure = Math.max(prevExposure || 1.0, 1.32); renderer.setRenderTarget(rt); renderer.render(scene, oCam); renderer.readRenderTargetPixels(rt, 0, 0, 1024, 1024, buf); }
+  finally { scene.fog = prevFog; hemi.intensity = prevHemi; sun.intensity = prevSun; if (prevExposure !== undefined) renderer.toneMappingExposure = prevExposure; renderer.setRenderTarget(prevRT); rt.dispose(); }
+  const cv = document.createElement("canvas"); cv.width = cv.height = 1024; const ctx = cv.getContext("2d"), img = ctx.createImageData(1024, 1024);
   for (let y = 0; y < 1024; y++) img.data.set(buf.subarray((1023 - y) * 4096, (1024 - y) * 4096), y * 4096);
-  ctx.putImageData(img, 0, 0); _orthoImg = cv; return cv;
+  ctx.putImageData(img, 0, 0); return (_orthoImg = cv);
 };
 const engineAuxReady = auxReady.then(() => {
-  minimap = window.NBUEngineAux.createMinimapController({
-    mmCanvas: $("minimap"), camera, playerPos, ZONES,
-    state: { get walkMode() { return walkMode; }, get currentZone() { return currentZone; }, get isNight() { return isNight; } }
-  });
-  return window.NBUEngineAux.createCaptureRunner({
-    SH, scene, camera, controls, playerPos, ZONES, criticalTexPromises, tuneExternalAssets, wait, _telemetry,
-    camOccGrid, overheadGrid, treeGrid, get extRoot() { return extRoot; }, get campusRoot() { return campusRoot; },
-    get isNight() { return isNight; }, cancelFlight() { flyAnim = null; },
-    get shotCamOverride() { return shotCamOverride; }, set shotCamOverride(value) { shotCamOverride = value; },
-    setWalkAngles(yaw, pitch) { window._nbuWalkYaw = walkYaw = yaw; walkPitch = pitch; }
-  });
+  minimap = window.NBUEngineAux.createMinimapController({ mmCanvas: $("minimap"), camera, playerPos, ZONES, state: { get walkMode() { return walkMode; }, get currentZone() { return currentZone; }, get isNight() { return isNight; } } });
+  return window.NBUEngineAux.createCaptureRunner({ SH, scene, camera, controls, playerPos, ZONES, criticalTexPromises, tuneExternalAssets, wait, _telemetry, camOccGrid, overheadGrid, treeGrid, get extRoot() { return extRoot; }, get campusRoot() { return campusRoot; }, get isNight() { return isNight; }, cancelFlight() { flyAnim = null; }, get shotCamOverride() { return shotCamOverride; }, set shotCamOverride(v) { shotCamOverride = v; }, setWalkAngles(y, p) { window._nbuWalkYaw = walkYaw = y; walkPitch = p; } });
 });
 engScope.listen(window, "resize", () => { const w = wrap.clientWidth, h = wrap.clientHeight; if (w <= 0 || h <= 0) return; const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.15 : (isCaptureRun ? 2.0 : 1.5)); renderer.setPixelRatio(dpr); SH.atmoUniforms.uDpr.value = dpr; camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setSize(w, h); postFX.resize(w, h); shadowDirty = true; reflDirty = true; });
 window._nbuRegisterSolidBox = (box, id) => { if (!box || box.isEmpty()) return; if (window.NBUCollision) window.NBUCollision.registerAABB(id || ("box_" + Math.round(box.min.x) + "_" + Math.round(box.min.z)), box.min.x, box.max.x, box.min.z, box.max.z, box.min.y, box.max.y, window.NBUCollision.LAYER.BUILDING); }; window._nbuRegisterWalkable = (mesh) => { if (!mesh || !mesh.isMesh) return; const b = new THREE.Box3().setFromObject(mesh); if (!b.isEmpty()) { walkGrid.add({ mesh }, b.min.x - 0.5, b.max.x + 0.5, b.min.z - 0.5, b.max.z + 0.5); if (groundCache.size) { const x0 = Math.floor((b.min.x - 0.5) * 4), x1 = Math.ceil((b.max.x + 0.5) * 4), z0 = Math.floor((b.min.z - 0.5) * 4), z1 = Math.ceil((b.max.z + 0.5) * 4); if ((x1 - x0) * (z1 - z0) < 4000) { for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) groundCache.delete((gx + 16384) * 32768 + (gz + 16384)); } else groundCache.clear(); } } }; window._nbuPruneTreeGrid = (boxes) => { if (!boxes || !boxes.length) return; treeGrid.cells.forEach((arr) => { for (let i = arr.length - 1; i >= 0; i--) { const b = arr[i].box; if (boxes.some((tb) => b.max.x >= tb.min.x - 2 && b.min.x <= tb.max.x + 2 && b.max.z >= tb.min.z - 2 && b.min.z <= tb.max.z + 2)) arr.splice(i, 1); } }); window.NBUCollision?.pruneTreesInBoxes?.(boxes); };
@@ -11743,6 +11874,7 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
 (function animate(now) {
   requestAnimationFrame(animate); const rawDt = lastFrameT ? (now - lastFrameT) * 0.001 : 0.016; lastFrameT = now || performance.now();
   if (window._nbuCinemaManual || isCapturingShot || ctxLost || document.hidden || (activeMode === "gallery" && !isCaptureRun) || (_splashDlg && _splashDlg.open && campusRoot && !isCaptureRun)) return;
+  const _pf = window.NBUKernel?.perf, _tSim = _pf ? performance.now() : 0; _pf?.beginFrame?.(lastFrameT);
   if (window.NBUCombatFeel) window.NBUCombatFeel.beginFrame(camera); const clampedDt = (isCaptureRun || shotCamOverride) ? 0.016 : Math.min(0.05, Math.max(0.001, rawDt)), _ts = window.NBURageCore ? window.NBURageCore.stepTime(clampedDt) : null, realDt = _ts ? _ts.realDt : clampedDt, dt = _ts ? _ts.simDt : clampedDt, dtScale = dt * 60, tNow = SH.atmoUniforms.uTime.value + dt, inside = !!(window.isInsideBuilding && window.isInsideBuilding()); SH.atmoUniforms.uTime.value = tNow;
   if (scene.children.length !== lastSceneChildCount) { lastSceneChildCount = scene.children.length; extRoot = scene.getObjectByName("External_Hero_Props_3D") || null; tuneExternalAssets(false); }
   const extLen = extRoot ? extRoot.children.length : 0; if (extLen !== lastExtChildCount) { lastExtChildCount = extLen; tuneExternalAssets(true); }
@@ -11786,7 +11918,7 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
     }
   }
   if (window.updateGTA6Gameplay) window.updateGTA6Gameplay(tNow, walkMode, playerPos, camera, _moveInfo, scene); if (window.NBUNaiFamilyRoster) window.NBUNaiFamilyRoster.update(dt, playerPos, camera.position, camera); if (window.NBUDestruction) window.NBUDestruction.update(dt, camera); if (window.NBURageCore) { _rageCtx.campusRoot = campusRoot; _rageCtx.walkMode = walkMode; _rageCtx.inside = inside; _rageCtx.isNight = isNight; window.NBURageCore.tick(realDt, _rageCtx); }
-  const overview = !walkMode && !droneMode && !shotCamOverride && !(window.NBUMetroTrain?.isRiding?.()); if (overview) controls.update(); window.NBUCampusRegistry?.frameOverview(camera, campusRoot, overview ? ZONES[currentZone] : null, currentZone); if (window.NBUCombatFeel) window.NBUCombatFeel.applyShake(camera, realDt); renderFrame(inside); if (window.NBUCombatFeel) window.NBUCombatFeel.endFrame(camera); if (!inside) drawMiniMap();
+  const overview = !walkMode && !droneMode && !shotCamOverride && !(window.NBUMetroTrain?.isRiding?.()); if (overview) controls.update(); window.NBUCampusRegistry?.frameOverview(camera, campusRoot, overview ? ZONES[currentZone] : null, currentZone); if (window.NBUCombatFeel) window.NBUCombatFeel.applyShake(camera, realDt); if (_pf) _pf.markPhase("simMs", performance.now() - _tSim); renderFrame(inside); if (window.NBUCombatFeel) window.NBUCombatFeel.endFrame(camera); if (!inside) { const _tMm = _pf ? performance.now() : 0; drawMiniMap(); if (_pf) _pf.markPhase("minimapMs", performance.now() - _tMm); }
 })(performance.now());
 ;
 /* === nbu_road_nav.js === */
@@ -11976,279 +12108,6 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
   })();
 
   window.NBURoadNav = { ready, isReady: () => loaded, findPath, pathLength };
-})();
-;
-/* === nbu_vice_races.js === */
-(() => {
-  "use strict";
-  const w = window;
-  const inVice = () => document.documentElement.dataset.theme === "vice";
-  if (!inVice()) {
-    w.NBUViceRaces = {
-      list: () => [], start: () => false, stop() {}, isActive: () => false,
-      getBest: () => null, getNextWaypoint: () => null, dispose() {}
-    };
-    return;
-  }
-
-  const routes = [
-    { id: "race_south_axis", name: "向南向江 · 甬江滨江极速线", zones: [0, 1, 2, 3, 23, 32, 11], limit: 190 },
-    { id: "race_clocktower", name: "宁波帮红砖史诗线 · 10:29钟楼", zones: [0, 1, 7, 8, 9], limit: 165 },
-    { id: "race_stadium", name: "白鹭林天使之路 · 东区环道", zones: [1, 5, 6, 12, 17, 15], limit: 210 },
-    { id: "gig_early_class", name: "赶早八冲刺 · 南门→包玉书", zones: [0, 1, 2], limit: 95 },
-    { id: "gig_library_book", name: "限时还书 · 甬江餐厅→图书馆", zones: [17, 30, 1], limit: 115 },
-    { id: "gig_campus_express", name: "校园闪送 · 体育场→林杏琴", zones: [12, 7, 8], limit: 155 }
-  ];
-  const radius = 12;
-  const records = new Map();
-  const storageKey = id => "nbu_vice_race_best_" + id;
-  const banner = text => w.NBUGTAPhoneMap?.showZoneBanner?.(text);
-  let race = null, frame = 0, fovFrame = 0, hud, progress, clock, marker, audio, passedTimer;
-  let baseFov = null, adjusting = false, previous = performance.now();
-
-  function getBest(id) {
-    if (!routes.some(route => route.id === id)) return null;
-    let best = records.get(id) ?? Infinity;
-    try {
-      const saved = Number(w.localStorage.getItem(storageKey(id)));
-      if (Number.isFinite(saved) && saved > 0) best = Math.min(best, saved);
-    } catch {}
-    return Number.isFinite(best) ? best : null;
-  }
-
-  function format(seconds, countdown = false) {
-    const ticks = (countdown ? Math.ceil : Math.floor)(Math.max(0, seconds) * 10);
-    const pad = n => String(n).padStart(2, "0");
-    return pad(Math.floor(ticks / 600)) + ":" + pad(Math.floor(ticks / 10) % 60) + "." + ticks % 10;
-  }
-
-  function waypoints(route) {
-    const zones = w.NBUWorld?.zones?.();
-    if (!zones?.length) return null;
-    const points = route.zones.map((index, i) => {
-      const zone = zones[Math.max(0, Math.min(index, zones.length - 1))];
-      const pos = [zone?.walkPos, zone?.target].find(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[2]));
-      if (!pos) return null;
-      const x = pos[0], z = pos[2], y = w._nbuGroundY?.(x, z, 0) ?? 0;
-      return { x, y, z, name: zone.name || "检查点 " + (i + 1) };
-    });
-    return points.every(Boolean) ? points : null;
-  }
-
-  function createHud() {
-    hud = document.createElement("div");
-    hud.id = "vice-race-hud";
-    hud.setAttribute("role", "region");
-    hud.setAttribute("aria-label", "校园计时赛");
-    hud.style.cssText = `
-      position:fixed;top:calc(env(safe-area-inset-top, 0px) + 64px);left:50%;
-      transform:translateX(-50%);z-index:24;box-sizing:border-box;width:max-content;
-      max-width:94vw;padding:7px 9px 7px 15px;align-items:center;gap:clamp(8px,1.2vw,16px);
-      color:#0f172a;background:rgba(255,252,248,0.94);border:1.5px solid rgba(244,63,94,0.45);border-radius:14px;
-      box-shadow:0 10px 28px rgba(15,23,42,0.14);backdrop-filter:blur(14px);
-      font:700 clamp(12px,1.5vw,14px)/1.3 "PingFang SC","Microsoft YaHei",sans-serif;
-      font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:auto`;
-    hud.innerHTML = `
-      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;color:#0f172a"></span>
-      <span aria-label="当前检查点" style="color:#f43f5e"></span>
-      <span role="timer" aria-label="剩余时间" style="color:#d97706;font:800 1.14em monospace"></span>
-      <button type="button" aria-label="放弃本场竞速" style="cursor:pointer;color:#fff;
-        background:#f43f5e;border:none;border-radius:8px;padding:5px 11px;
-        font:inherit;outline-offset:2px">放弃</button>`;
-    progress = hud.children[1];
-    clock = hud.children[2];
-    const button = hud.querySelector("button");
-    button.onfocus = () => { button.style.outline = "2px solid #73faff"; };
-    button.onblur = () => { button.style.outline = ""; };
-    button.onclick = () => { stop(); banner("已放弃竞速"); };
-    document.body.appendChild(hud);
-  }
-
-  function createMarker() {
-    const group = new THREE.Group();
-    const disposables = [];
-    function glow(geometry, color, opacity, height) {
-      const material = new THREE.MeshBasicMaterial({
-        color, opacity, transparent: true, blending: THREE.AdditiveBlending,
-        side: THREE.DoubleSide, depthWrite: false, toneMapped: false
-      });
-      disposables.push(geometry, material);
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.position.y = height;
-      group.add(mesh);
-      return mesh;
-    }
-    const beam = glow(new THREE.CylinderGeometry(2.2, 3.6, 52, 36, 1, true), 0xff168e, 0.22, 26);
-    const ring = glow(new THREE.RingGeometry(radius - 0.9, radius, 64), 0xffcc48, 0.85, 0.16);
-    ring.rotation.x = -Math.PI / 2;
-    const diamond = glow(new THREE.OctahedronGeometry(1.5), 0xffdf62, 0.95, 6);
-    diamond.scale.y = 1.6;
-    return { group, beam, ring, diamond, disposables };
-  }
-
-  function aim() {
-    const { points, index } = race;
-    const p = points[index];
-    marker.group.position.set(p.x, p.y, p.z);
-    marker.beam.material.color.setHex(index === 0 ? 0x22d3ee : index === points.length - 1 ? 0xffb126 : 0xff168e);
-    const pos = w._nbuPlayerPos;
-    const distM = pos ? Math.round(Math.hypot(pos.x - p.x, pos.z - p.z)) : 0;
-    progress.textContent = race.armed ? `${p.name} · ${distM}m (${index + 1}/${points.length})` : `起点 ${p.name} · ${distM}m`;
-    if (!race.armed) clock.textContent = "前往起点";
-  }
-
-  function chime(finish) {
-    if (w.NBUAudioFX?.isMuted?.()) return;
-    if (finish) w.NBUAudioFX?.playLevelUp?.();
-    else w.NBUPlayfeelPolish?.playUiClick?.(820);
-  }
-
-  function stop() {
-    if (!race) return;
-    cancelAnimationFrame(frame);
-    race = null;
-    if (hud) hud.style.display = "none";
-    marker?.group.parent?.remove(marker.group);
-  }
-
-  function complete(elapsed) {
-    const { id, name } = race.route;
-    stop();
-    w.NBURageCore?.setTimedSlowMo?.(1200, 0.28);
-    w.NBURageCore?.emit?.("xp:gain", { amount: 120, reason: name });
-    const best = getBest(id);
-    if (best === null || elapsed < best) {
-      records.set(id, elapsed);
-      try { w.localStorage.setItem(storageKey(id), String(elapsed)); } catch {}
-    }
-    const result = "用时 " + format(elapsed) + "　最佳纪录 " + format(Math.min(best ?? Infinity, elapsed));
-    const passed = document.getElementById("passed");
-    if (!passed) return banner("MISSION PASSED!  " + result);
-    clearTimeout(passedTimer);
-    const small = passed.querySelector("small") || document.createElement("small");
-    small.textContent = result;
-    passed.hidden = true;
-    passed.replaceChildren("MISSION PASSED!", small);
-    void passed.offsetWidth;
-    passed.hidden = false;
-    passedTimer = setTimeout(() => { if (small.textContent === result) passed.hidden = true; }, 2800);
-  }
-
-  function tick(now) {
-    if (!race || !inVice()) return stop();
-    const rawDt = Math.max(0, (now - race.lastNow) / 1000);
-    race.lastNow = now;
-    if (!document.hidden) {
-      if (race.armed) {
-        race.elapsed += Math.min(2.0, rawDt);
-        const left = race.route.limit - race.elapsed;
-        if (left <= 0) { stop(); return banner("竞速超时，挑战失败"); }
-        const time = format(left, true);
-        if (clock.textContent !== time) clock.textContent = time;
-      }
-      const pulse = Math.sin(now * 0.004);
-      marker.beam.material.opacity = 0.2 + pulse * 0.06;
-      marker.ring.scale.setScalar(1 + pulse * 0.035);
-      marker.ring.material.opacity = 0.76 + pulse * 0.18;
-      marker.diamond.position.y = 6 + pulse * 0.45;
-      marker.diamond.rotation.y = now * 0.0018;
-
-      const pos = w._nbuPlayerPos, point = race.points[race.index];
-      if (pos) {
-        const distM = Math.round(Math.hypot(pos.x - point.x, pos.z - point.z));
-        const label = race.armed ? `${point.name} · ${distM}m (${race.index + 1}/${race.points.length})` : `起点 ${point.name} · ${distM}m`;
-        if (progress.textContent !== label) progress.textContent = label;
-      }
-      if (pos && Math.hypot(pos.x - point.x, pos.z - point.z) <= radius) {
-        if (!race.armed) {
-          race.armed = true;
-          race.elapsed = 0;
-          banner("竞速开始！");
-        }
-        const finish = ++race.index === race.points.length;
-        chime(finish);
-        if (finish) return complete(race.elapsed);
-        aim();
-      }
-    }
-    frame = requestAnimationFrame(tick);
-  }
-
-  function start(id) {
-    if (!inVice()) return false;
-    const route = routes.find(item => item.id === id);
-    if (!route) return false;
-    const points = waypoints(route);
-    if (!points || !w._nbuScene || !w.THREE || !document.body) {
-      banner("校园路线尚未就绪，请稍后再试");
-      return false;
-    }
-    stop();
-    if (!hud) createHud();
-    if (!marker) marker = createMarker();
-    if (id.startsWith("race_") && !w.NBUVehicles?.isDriving?.()) {
-      w.NBUPlayfeelPolish?.showToast?.("按 E / F 驾驶附近跑车或单车，冲刺更快！", 3600);
-    }
-    const pos = w._nbuPlayerPos;
-    const atStart = !!(pos && Math.hypot(pos.x - points[0].x, pos.z - points[0].z) <= radius * 1.4);
-    race = { route, points, index: atStart ? 1 : 0, armed: atStart, elapsed: 0, lastNow: performance.now() };
-    hud.firstElementChild.textContent = route.name;
-    hud.style.display = "flex";
-    aim();
-    w._nbuScene.add(marker.group);
-    frame = requestAnimationFrame(tick);
-    return true;
-  }
-
-  function getNextWaypoint() {
-    if (!race) return null;
-    const { x, z, name } = race.points[race.index];
-    return { x, z, name };
-  }
-
-  function updateFov(now) {
-    fovFrame = requestAnimationFrame(updateFov);
-    const dt = Math.min(0.1, Math.max(0, now - previous) / 1000);
-    previous = now;
-    if (document.hidden || !inVice() || w.NBUFPV?.isActive?.()) return;
-    const camera = w._nbuCamera;
-    if (!camera) return;
-    const driving = !!w.NBUVehicles?.isDriving?.();
-    if (!driving && !adjusting) return;
-    if (driving && baseFov === null) baseFov = camera.fov;
-    const baseline = baseFov ?? (w._nbuIsMobile ? 52 : 45);
-    const speedKmh = driving ? Math.abs(w.NBUVehicles?.getSpeed?.() || 0) * 3.6 : 0;
-    const target = baseline + (driving ? 7 * Math.min(1, speedKmh / 100) : 0);
-    const delta = target - camera.fov;
-    if (!driving && Math.abs(delta) <= 0.02) {
-      camera.fov = baseline;
-      camera.updateProjectionMatrix();
-      adjusting = false;
-      baseFov = null;
-      return;
-    }
-    adjusting = true;
-    camera.fov = Math.abs(delta) <= 0.02 ? target : camera.fov + delta * (1 - Math.exp(-5.5 * dt));
-    camera.updateProjectionMatrix();
-  }
-
-  function dispose() {
-    stop();
-    cancelAnimationFrame(fovFrame);
-    clearTimeout(passedTimer);
-    marker?.disposables?.forEach(d => d.dispose?.());
-    marker = null;
-    hud?.remove();
-    hud = null;
-    audio?.close?.().catch?.(() => {});
-    audio = null;
-  }
-
-  w.NBUViceRaces = {
-    list: () => routes.map(route => ({ ...route, zones: route.zones.slice() })),
-    start, stop, isActive: () => !!race, getBest, getNextWaypoint, clearRecords: () => records.clear(), dispose
-  };
-  fovFrame = requestAnimationFrame(updateFov);
 })();
 ;
 /* === nbu_campus_map_draw.js === */
@@ -12534,8 +12393,11 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
     return radarZones;
   }
 
+  const _txtW = new Map();
+  const measW = (ctx, px, txt) => { const k = px + "|" + txt; let v = _txtW.get(k); if (v === undefined) { v = ctx.measureText(txt).width; if (_txtW.size > 512) _txtW.clear(); _txtW.set(k, v); } return v; };
+
   function drawLocalRadar(ctx, w, h, px, pz, ang, isCozy, wantedOverlay, navOverlay) {
-    const isNight = document.body.classList.contains("night-mode");
+    const isNight = document.documentElement.dataset.weather === "night" || document.body.classList.contains("night-mode");
     const atlas = getRadarAtlas(isCozy, isNight);
     if (!atlas) return false;
     const s = Math.max(1, Math.min(3, w / 224));
@@ -12571,12 +12433,13 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
         { x: w - 32 * s, y: 0, w: 32 * s, h: 28 * s },
         { x: cx - 10 * s, y: cy - 10 * s, w: 20 * s, h: 20 * s }
       ];
-      ctx.font = `700 ${Math.round(12 * s)}px 'PingFang SC','Microsoft YaHei',sans-serif`;
+      const fPx = Math.round(12 * s);
+      ctx.font = `700 ${fPx}px 'PingFang SC','Microsoft YaHei',sans-serif`;
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       let drawn = 0;
       for (let i = 0; i < near.length && drawn < 5; i++) {
         const { z, rx, ry } = near[i];
-        const tw = ctx.measureText(z.short).width + 6 * s, th = 15 * s;
+        const tw = measW(ctx, fPx, z.short) + 6 * s, th = 15 * s;
         const lx = Math.max(4 * s, Math.min(w - tw - 4 * s, rx - tw * 0.5));
         const ly = Math.max(22 * s, Math.min(h - 30 * s - th, ry - th - 4 * s));
         if (placed.some((b) => lx < b.x + b.w + 2 * s && lx + tw + 2 * s > b.x && ly < b.y + b.h + 2 * s && ly + th + 2 * s > b.y)) continue;
@@ -12605,9 +12468,9 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
     ctx.fillStyle = isNight ? "#f1f5f9" : "#1e293b"; ctx.font = `800 ${Math.round(11.5 * s)}px Arial`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillText("N", 17 * s, 17.5 * s);
     if (nearestName) {
-      const tag = "附近 · " + nearestName;
-      ctx.font = `700 ${Math.round(12 * s)}px 'PingFang SC','Microsoft YaHei',sans-serif`;
-      const tw = Math.min(w - 14 * s, ctx.measureText(tag).width + 16 * s), bh = 23 * s;
+      const tag = "附近 · " + nearestName, nPx = Math.round(12 * s);
+      ctx.font = `700 ${nPx}px 'PingFang SC','Microsoft YaHei',sans-serif`;
+      const tw = Math.min(w - 14 * s, measW(ctx, nPx, tag) + 16 * s), bh = 23 * s;
       ctx.fillStyle = "rgba(15,23,42,0.84)"; ctx.beginPath(); ctx.roundRect((w - tw) * 0.5, h - bh - 5 * s, tw, bh, 8 * s); ctx.fill();
       ctx.fillStyle = "#ffffff"; ctx.fillText(tag, w * 0.5, h - bh * 0.5 - 4.5 * s, tw - 10 * s);
     }
@@ -12641,15 +12504,21 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
     cv.setAttribute("tabindex", "0");
     cv.setAttribute("role", "region");
     cv.setAttribute("aria-label", "宁波大学交互式校园地图，可用方向键平移、加减号缩放");
-    cv.addEventListener("keydown", (e) => {
-      const r = cv.getBoundingClientRect(), step = 56;
-      if (e.key === "+" || e.key === "=") { e.preventDefault(); zoomAt(1.25, r.width * 0.5, r.height * 0.5); }
-      else if (e.key === "-" || e.key === "_") { e.preventDefault(); zoomAt(1 / 1.25, r.width * 0.5, r.height * 0.5); }
-      else if (e.key === "0") { e.preventDefault(); state.zoom = 1; state.panX = 0; state.panY = 0; onRender(); }
-      else if (e.key === "ArrowLeft") { e.preventDefault(); state.panX += step; clampPan(); onRender(); }
-      else if (e.key === "ArrowRight") { e.preventDefault(); state.panX -= step; clampPan(); onRender(); }
-      else if (e.key === "ArrowUp") { e.preventDefault(); state.panY += step; clampPan(); onRender(); }
-      else if (e.key === "ArrowDown") { e.preventDefault(); state.panY -= step; clampPan(); onRender(); }
+    window.NBUKernel?.input?.bind?.({
+      id: "map_canvas_nav", codes: ["Equal", "NumpadAdd", "Minus", "NumpadSubtract", "Digit0", "Numpad0", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"],
+      priority: 920, allowInModal: true, repeat: true, preventDefault: true,
+      run: (e) => {
+        if (document.activeElement !== cv) return false;
+        const r = cv.getBoundingClientRect(), step = 56;
+        if (e.code === "Equal" || e.code === "NumpadAdd") zoomAt(1.25, r.width * 0.5, r.height * 0.5);
+        else if (e.code === "Minus" || e.code === "NumpadSubtract") zoomAt(1 / 1.25, r.width * 0.5, r.height * 0.5);
+        else if (e.code === "Digit0" || e.code === "Numpad0") { state.zoom = 1; state.panX = 0; state.panY = 0; onRender(); }
+        else if (e.code === "ArrowLeft") { state.panX += step; clampPan(); onRender(); }
+        else if (e.code === "ArrowRight") { state.panX -= step; clampPan(); onRender(); }
+        else if (e.code === "ArrowUp") { state.panY += step; clampPan(); onRender(); }
+        else if (e.code === "ArrowDown") { state.panY -= step; clampPan(); onRender(); }
+        return true;
+      }
     });
     cv.addEventListener("wheel", (e) => {
       e.preventDefault();
@@ -13021,11 +12890,7 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
         <div><b>${o.z.name === "西区学生公寓" ? "西区公寓4号楼" : o.z.name}</b><small>${o.cat}</small></div>
         <div class="mp-row-r"><span class="mp-dist">${o.d}m</span><button type="button" class="mp-tp-btn" data-tp="${o.i}">传送</button></div>
       </div>`).join("");
-    listEl.querySelectorAll("[data-zi]").forEach(b => {
-      b.onclick = () => setNav(Number(b.dataset.zi));
-      b.ondblclick = () => teleportToZone(Number(b.dataset.zi));
-      b.onkeydown = (e) => { if (!e.target?.closest?.("button") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setNav(Number(b.dataset.zi)); } };
-    });
+    listEl.querySelectorAll("[data-zi]").forEach(b => { b.onclick = () => setNav(Number(b.dataset.zi)); b.ondblclick = () => teleportToZone(Number(b.dataset.zi)); });
     listEl.querySelectorAll("[data-tp]").forEach(b => { b.onclick = (e) => { e.stopPropagation(); teleportToZone(Number(b.dataset.tp)); }; });
   }
 
@@ -13222,24 +13087,18 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
   }
 
   function init() {
-    phoneScope = window.NBUKernel?.scope?.("phone_map") || null;
-    injectStyles();
-    buildDOM();
-    startTick(phoneScope);
+    phoneScope = window.NBUKernel?.scope?.("phone_map") || null; injectStyles(); buildDOM(); startTick(phoneScope);
     phoneScope?.defer?.(() => { clearTimeout(zoneToastTimer); clearTimeout(arrivalTimer); });
     const onResize = () => { if (mapOpen) renderMapCanvas(); };
-    if (phoneScope?.listen) phoneScope.listen(window, "resize", onResize);
-    else { window.addEventListener("resize", onResize); phoneScope?.defer?.(() => window.removeEventListener("resize", onResize)); }
+    if (phoneScope?.listen) phoneScope.listen(window, "resize", onResize); else { window.addEventListener("resize", onResize); phoneScope?.defer?.(() => window.removeEventListener("resize", onResize)); }
     window._nbuNavOverlay = (ctx, toXY) => drawNavRoute(ctx, toXY, nextWaypoint(), true);
     const b1 = window.NBUKernel?.input?.bind?.({ id: "gta_phone_key", code: "KeyP", priority: 650, run: () => { togglePhone(); return true; } });
     const b2 = window.NBUKernel?.input?.bind?.({ id: "gta_map_key", code: "KeyM", priority: 650, run: () => { toggleMap(); return true; } });
-    if (b1) phoneScope?.defer?.(b1);
-    if (b2) phoneScope?.defer?.(b2);
+    const b3 = window.NBUKernel?.input?.bind?.({ id: "gta_map_loc_act", codes: ["Enter", "Space"], priority: 910, allowInModal: true, run: (e) => { const el = e.target?.closest?.("[data-zi]"); if (!el || e.target?.closest?.("button")) return false; setNav(Number(el.dataset.zi)); return true; } });
+    if (b1) phoneScope?.defer?.(b1); if (b2) phoneScope?.defer?.(b2); if (b3) phoneScope?.defer?.(b3);
   }
-
-  window.NBUGTAPhoneMap = { togglePhone, toggleMap, toggleTeleport: (f) => quickTp?.toggle?.(f), teleportToZone, setNav, clearNav, showZoneBanner, dispose: () => phoneScope?.dispose?.() };
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
-  else init();
+  window.NBUGTAPhoneMap = { togglePhone, toggleMap, isPhoneOpen: () => phoneOpen, isMapOpen: () => mapOpen, toggleTeleport: (f) => quickTp?.toggle?.(f), teleportToZone, setNav, clearNav, showZoneBanner, dispose: () => phoneScope?.dispose?.() };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();
 ;
 /* === nbu_playfeel_polish.js === */
@@ -13263,37 +13122,13 @@ window._nbuGetState = () => ({ zone: currentZone, zoneName: ZONES[currentZone]?.
   let lastSkidMs = 0, lastUiMs = 0, lastCrashMs = 0, lastNitroMs = 0;
   let busBound = false, domBound = false, hintMounted = false, introShown = false;
 
-  function showToast(text, ms, onClick) {
-    const el = document.getElementById("stamp-toast");
-    if (!el) return;
-    clearTimeout(toastTimer);
-    el.textContent = text;
-    el.classList.toggle("clickable", typeof onClick === "function");
-    el.onclick = typeof onClick === "function" ? () => { el.hidden = true; onClick(); } : null;
-    el.hidden = false;
-    toastTimer = setTimeout(() => { el.hidden = true; el.classList.remove("clickable"); el.onclick = null; }, ms || 3400);
-  }
+  function showToast(text, ms, onClick) { window.NBUKernel?.toast?.(text, ms || 3400, onClick); }
 
   function synthTone(freq0, freq1, dur, gainPeak, type) {
     try {
       const fx = window.NBUAudioFX;
-      if (fx?.isMuted?.()) return;
-      if (typeof fx?.playTone === "function") { fx.playTone(freq0, freq1, dur, type || "sine", gainPeak || 0.055); return; }
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      if (!window._nbuPolishAC || window._nbuPolishAC.state === "closed") window._nbuPolishAC = new AC();
-      const ac = window._nbuPolishAC;
-      if (ac.state === "suspended") ac.resume().catch(() => {});
-      if (ac.state !== "running") return;
-      const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();
-      o.type = type || "sine";
-      o.frequency.setValueAtTime(freq0, t);
-      o.frequency.exponentialRampToValueAtTime(Math.max(40, freq1), t + dur);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(gainPeak || 0.055, t + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      o.connect(g).connect(ac.destination);
-      o.start(t); o.stop(t + dur + 0.02);
+      if (fx?.isMuted?.() || typeof fx?.playTone !== "function") return;
+      fx.playTone(freq0, freq1, dur, type || "sine", gainPeak || 0.055);
     } catch (_) {}
   }
   function playUiClick(pitch) {
